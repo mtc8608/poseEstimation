@@ -1,10 +1,10 @@
 """
 user_interface.py
 
-A small Tkinter window for the pose sandbox:
+A small Tkinter window for the pose sandbox, with two tabs. Live:
 
     +-----------------------------------------------------------+
-    |  [Capture]  [Load]  [Settings]   [x] MediaPipe             |  controls
+    |  [Capture]  [Load]  [Settings]   [x] MediaPipe   P001 ...  |  controls
     +------------------------------+----------------------------+
     |                              |  arm table: wrist / elbow  |
     |  live video: MediaPipe panel |  x, y, z (m), elbow angle, |
@@ -15,17 +15,25 @@ A small Tkinter window for the pose sandbox:
     |  fps, inference times, recording time, frames, file name  |  status
     +-----------------------------------------------------------+
 
+Individuals: the people who are recorded and their data, see subjects_tab.py.
+Leaving the Live tab stops a playing file and releases the camera; returning
+opens the camera again. The tabs are locked during the Capture prompt, the
+countdown and the take, and while the Load dialog or Settings window is open.
+
 Run it from the project folder with the project venv:
 
     .venv/bin/python user_interface.py
 
 What each control does
     (camera)             opens when the window does.
-    Capture              switches to the camera if a file was loaded, then runs
+    Capture              asks who is recorded (the individual selected on the
+                         Individuals tab is suggested; a new one can be added),
+                         switches to the camera if a file was loaded, then runs
                          a constants.COUNTDOWN_S countdown (big digit over the
                          video); pressing it again during the countdown
                          cancels. At zero a take starts: landmarks
-                         go to a new CSV in recordings/ and the raw camera
+                         go to a new CSV in the individual's folder in
+                         recordings/ and the raw camera
                          frames (unmirrored, no overlays) to an .mp4 with the
                          same name. The take always runs for
                          constants.CAPTURE_DURATION_S seconds; the last
@@ -64,9 +72,9 @@ Arm table and plots
     on the take until Capture or Load is used again. A loaded file is plotted
     against its own time.
 
-All the pose work lives in the lib/ folder, all fixed values in constants.py and
-the Settings window in settings_window.py; this file only builds the main window
-and calls them.
+All the pose work lives in the lib/ folder, all fixed values in constants.py, the
+Settings window in settings_window.py and the Individuals tab in subjects_tab.py;
+this file only builds the main window and calls them.
 
 How the loop works (and why there are no threads)
     Tkinter must be driven from one thread, its "main loop". Instead of a
@@ -84,7 +92,7 @@ import time                     # timestamps and fps measurement
 import tkinter as tk            # the standard-library GUI toolkit
 from datetime import datetime   # names each recording after its start time
 from pathlib import Path
-from tkinter import filedialog  # the Load dialog
+from tkinter import filedialog, ttk  # the Load dialog; the tabs
 
 import cv2                      # colour conversion, flipping, joining panels
 import numpy as np
@@ -100,6 +108,7 @@ from lib.arm_metrics import ArmTracker
 from lib.models import MediaPipePose, MoveNetPose, PoseResult
 from lib.utils import Ema, draw_skeleton, open_camera, put_label, write_rows
 from settings_window import SettingsWindow
+from subjects_tab import CapturePrompt, SubjectsTab
 
 
 class ArmTable:
@@ -285,8 +294,9 @@ class PoseApp:
         self.file_path = None       # last loaded file
         self.file_t_start = None    # perf_counter time of the file's t = 0
         self.frame_idx = 0          # frames read from the current source
-        self.dialog_open = False    # the Load dialog is showing
+        self.dialog_open = False    # the Load dialog or Capture prompt is showing
         self.settings_open = False  # the Settings window is open
+        self.closing = False        # the window is being closed
         self.tick_job = None        # id of the scheduled _tick, to cancel it
         self.t_app_start = time.perf_counter()  # base for MediaPipe timestamps
         self.t_prev = None          # time of the previous frame, for fps
@@ -300,6 +310,7 @@ class PoseApp:
         self.video_path = None
         self.rec_t_start = None     # perf_counter time the take started
         self.rec_frames = 0         # frames written in the current take
+        self.rec_subject = None     # Subject chosen in the Capture prompt
 
         # perf_counter time at which a pending countdown ends; None when no
         # countdown is running. Checked on every tick, so no extra timers.
@@ -328,8 +339,13 @@ class PoseApp:
     def _build_widgets(self):
         pad = C.UI_PADDING
 
+        self.notebook = ttk.Notebook(self.root)
+        self.notebook.pack(side=tk.TOP, fill=tk.BOTH, expand=True)
+        self.live = tk.Frame(self.notebook)
+        self.notebook.add(self.live, text="Live")
+
         # Top row: buttons and checkboxes.
-        controls = tk.Frame(self.root)
+        controls = tk.Frame(self.live)
         controls.pack(side=tk.TOP, fill=tk.X, padx=pad, pady=pad)
 
         self.btn_capture = tk.Button(controls, text="Capture", width=14,
@@ -347,9 +363,11 @@ class PoseApp:
         tk.Checkbutton(controls, text="MediaPipe", variable=self.show_mp).pack(side=tk.LEFT, padx=pad)
         if C.UI_RUN_MOVENET:
             tk.Checkbutton(controls, text="MoveNet", variable=self.show_mn).pack(side=tk.LEFT, padx=pad)
+        self.active_label = tk.Label(controls, text="")
+        self.active_label.pack(side=tk.LEFT, padx=pad)
 
         # Middle row: live video on the left, arm table on the right.
-        middle = tk.Frame(self.root)
+        middle = tk.Frame(self.live)
         middle.pack(side=tk.TOP, fill=tk.X, padx=pad, pady=pad)
 
         # A Label can display an image; we replace its image on every frame.
@@ -362,15 +380,21 @@ class PoseApp:
         self.table.frame.pack(side=tk.LEFT, anchor="n", padx=(3 * pad, pad))
 
         # Plots strip, full width.
-        self.plot = ArmPlot(self.root)
+        self.plot = ArmPlot(self.live)
         self.plot.widget.pack(side=tk.TOP, fill=tk.X, padx=pad)
 
         # Bottom: two status lines, performance and recording.
-        self.status_perf = tk.Label(self.root, text="", anchor="w", font=("monospace", 10))
+        self.status_perf = tk.Label(self.live, text="", anchor="w", font=("monospace", 10))
         self.status_perf.pack(side=tk.TOP, fill=tk.X, padx=pad)
-        self.status_rec = tk.Label(self.root, text="Not recording", anchor="w",
+        self.status_rec = tk.Label(self.live, text="Not recording", anchor="w",
                                    font=("monospace", 10))
         self.status_rec.pack(side=tk.TOP, fill=tk.X, padx=pad, pady=(0, pad))
+
+        self.subjects_tab = None     # not there yet when it first reports
+        self.subjects_tab = SubjectsTab(self.notebook, self._active_changed)
+        self.notebook.add(self.subjects_tab.frame, text="Individuals")
+        self.current_tab = self.notebook.select()
+        self.notebook.bind("<<NotebookTabChanged>>", self._on_tab_changed)
 
     # ------------------------------------------------------------------
     # Button handlers
@@ -392,6 +416,32 @@ class PoseApp:
         self.btn_capture.config(text=text, fg=colour, state=capture)
         self.btn_load.config(state=load)
         self.btn_settings.config(state=settings)
+        # Leaving the Live tab would release the camera.
+        locked = (self.csv_writer is not None or self.countdown_end is not None
+                  or self.dialog_open or self.settings_open)
+        self.notebook.tab(self.subjects_tab.frame, state=tk.DISABLED if locked else tk.NORMAL)
+
+    def _active_changed(self):
+        active = self.subjects_tab.active if self.subjects_tab is not None else None
+        self.active_label.config(text=active.label if active else "No individual selected")
+
+    def _on_tab_changed(self, _event=None):
+        """Hand the camera over between the tabs."""
+        tab = self.notebook.select()
+        if tab == self.current_tab:
+            return
+        if tab == str(self.live):
+            if not self.subjects_tab.confirm_discard():
+                self.notebook.select(self.current_tab)
+                return
+            self.current_tab = tab
+            self.subjects_tab.cancel()
+            self.start_camera()
+        else:
+            self.current_tab = tab
+            self.close_source()
+            self.status_rec.config(text="Not recording")
+            self.subjects_tab.reload()
 
     def start_camera(self) -> bool:
         """Open the webcam and start the frame loop. False if it cannot open."""
@@ -435,10 +485,29 @@ class PoseApp:
         self._sync_buttons()
 
     def toggle_capture(self):
-        """Counting: cancel. Otherwise go live if needed and start counting."""
+        """Counting: cancel. Otherwise ask whom to record, go live if needed, count."""
         if self.countdown_end is not None:
             self.cancel_countdown()
-        elif self.cap is not None or self.start_camera():
+            return
+
+        self.subjects_tab.reload()
+        active = self.subjects_tab.active
+        # The frame loop keeps running behind the prompt, so lock the buttons.
+        self.dialog_open = True
+        self._sync_buttons()
+        try:
+            person = CapturePrompt(self.root, self.subjects_tab.people,
+                                   active.id if active else None).result
+        finally:
+            self.dialog_open = False
+            if not self.closing:
+                self._sync_buttons()
+        if self.closing or person is None:
+            return
+        self.subjects_tab.reload()       # it may have been added in the prompt
+        self.subjects_tab.select(person.id)
+        self.rec_subject = person
+        if self.cap is not None or self.start_camera():
             # The button is disabled while a file plays, so an open source
             # here is always the camera.
             self.start_countdown()
@@ -465,6 +534,7 @@ class PoseApp:
         SettingsWindow(self.root, self._settings_saved, self._settings_closed)
 
     def _settings_saved(self, waiting: int):
+        self.subjects_tab.reload()       # the recordings folder may have changed
         text = "Settings saved"
         if waiting:
             text += f"; {waiting} change{'s' if waiting > 1 else ''} at next launch"
@@ -510,15 +580,23 @@ class PoseApp:
         self.status_rec.config(text="Countdown cancelled")
 
     def start_capture(self, w, h, t_now):
-        """Open the CSV and the video for a new take; w, h is the frame size."""
+        """
+        Open the CSV and the video for a new take in the folder of rec_subject;
+        w, h is the frame size. If the CSV cannot be opened there is no take.
+        """
         self.countdown_end = None
-        C.RECORDINGS_DIR.mkdir(parents=True, exist_ok=True)
+        folder = self.rec_subject.folder
         stem = f"pose_{datetime.now():%Y%m%d_%H%M%S}"
-        self.csv_path = C.RECORDINGS_DIR / f"{stem}.csv"
-        self.csv_file = open(self.csv_path, "w", newline="")
+        self.csv_path = folder / f"{stem}.csv"
+        try:
+            self.csv_file = open(self.csv_path, "w", newline="")
+        except OSError as err:
+            self._sync_buttons()
+            self.status_rec.config(text=f"Could not start the take: {err}")
+            return
         self.csv_writer = csv.writer(self.csv_file)
         self.csv_writer.writerow(C.CSV_HEADER)
-        self.video_path = C.RECORDINGS_DIR / f"{stem}{C.VIDEO_EXT}"
+        self.video_path = folder / f"{stem}{C.VIDEO_EXT}"
         self.video_writer = cv2.VideoWriter(
             str(self.video_path), cv2.VideoWriter_fourcc(*C.VIDEO_FOURCC),
             C.VIDEO_FPS, (w, h))
@@ -722,6 +800,9 @@ class PoseApp:
     # ------------------------------------------------------------------
     def _on_close(self):
         """Window closed: finish any take, free the source and the models."""
+        if not self.subjects_tab.confirm_discard():
+            return
+        self.closing = True
         self.close_source()         # also stops and saves a running capture
         self.mp_pose.close()
         self.root.destroy()
