@@ -7,9 +7,8 @@ description: Structured brainstorm lifecycle - explore an idea (feature, model, 
 
 One lifecycle, three stages. Enter at whichever stage the request names: a
 brainstorm request starts at **Explore**; "record this" jumps to **Record**;
-"make a plan for X" jumps to **Plan** (or use the `plan` skill). This skill
-writes only ledger and plan files under `.claude/memory/`: never code, and never
-the harness auto-memory.
+"make a plan for X" jumps to **Plan**. This skill
+writes only ledger and plan files under `.claude/memory/`: never code.
 
 ## Stage 1: Explore
 
@@ -21,16 +20,12 @@ Ground the discussion before opining:
 - In-repo structure: read the source; use `pattern-scout` for the closest
   existing pattern.
 - Existing direction: read the relevant memory in full, and the `artifacts/`
-  document it derives from. [[kinematic-model-proposal]], [[candidate-pose-models]],
-  [[open-datasets-shortlist]] and [[rom-anthropometry-references]] record design
-  direction, known gaps and unreliable values; raise those gaps.
+  document it derives from; raise the gaps it records.
 - External topics: web search, or the `deep-research` skill when the user wants
   depth.
 
 Standing constraints:
-- Fixed values live in `constants.py` only (`.claude/rules/constants.md`).
-- Coordinate and recording conventions hold (`.claude/rules/coordinates.md`,
-  `.claude/rules/recording-csv.md`).
+- `.claude/rules/` hold.
 - Download nothing (models, datasets) and build nothing unless asked.
 
 Close the stage explicitly: list the verdicts reached and ask which to record.
@@ -58,13 +53,5 @@ Entry template (absolute dates):
 
 ## Stage 3: Plan
 
-Grow an **Adopted** entry into `.claude/memory/<topic>-plan.md`: memory
-frontmatter (`type: project`), goal, decisions already made (link the ledger
-entry), design at implement-from-this detail, open decisions, implementation
-order.
-
-Quality bar: a session months later that never saw the discussion can execute
-from it, so it carries the intent and the judgment calls.
-
-After writing: add the plan's line to `MEMORY.md` and point the ledger entry's
-`Next:` at the plan file.
+Grow an **Adopted** entry with the `plan` skill: the plan links the ledger
+entry, and the entry's `Next:` points at the plan file.

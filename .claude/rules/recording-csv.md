@@ -19,8 +19,7 @@ paths:
 - **Empty cells**: `z_rel` and `world_*` are empty for MoveNet and YOLO. A take holds
   one model. A point it cannot give (hands and feet with MoveNet or YOLO) has only
   empty cells.
-- **Older takes** are long in `<stem>.csv` too (33 MediaPipe joints or 18 points),
-  and the oldest have no `_raw.csv`. They must still play.
+- **Older layout** (long `<stem>.csv`, maybe no `_raw.csv`) must still play.
 - **Time**: `frame` and `t_s` count from the start of the take. `t_s` is the true frame time; `C.VIDEO_FPS` is only nominal.
 - **Individuals**: each has a folder `recordings/P###/` with their takes and
   `subject.json`. A take goes to the folder of the person chosen at Capture.

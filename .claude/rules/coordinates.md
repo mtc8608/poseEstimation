@@ -27,5 +27,5 @@ paths:
 - **Score** is MediaPipe visibility or MoveNet/YOLO confidence. In arm metrics, a
   joint below `C.ARM_SCORE_THRESHOLD` is NaN ("-" in the table, a gap in plots).
 - **Elbow angle** is unsigned with 180 = straight, so flexion = 180 - angle.
-- **Speed** smoothing restarts after a gap and across a source switch.
+- **Speed** smoothing restarts after a gap and across a source or model switch.
 - **Draw on copies.** The original frame is recorded and must not be modified.
