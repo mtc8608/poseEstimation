@@ -1,181 +1,147 @@
 ---
 name: reduced-skeleton-plan
-description: "Design and implementation plan (2026-11-29): 18-point skeleton, wide pose CSV with 39 empty kinematic-state columns, raw long CSV beside each take; plan awaiting approval"
+description: "Design and remaining plan (remade 2026-11-29 against b05fa99): turn the 18-point pose CSV into one row per frame with 39 blank kinematic-state columns; built in df7dee4, existing takes converted, webcam check pending"
 metadata:
   type: project
 ---
 
-# Reduced Skeleton and Pose CSV Implementation Plan
+# Wide Pose CSV Implementation Plan
 
-> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development or superpowers:executing-plans to implement this plan task by task. Steps use checkbox (`- [ ]`) syntax. The user picks the method; spawn no agents unless they choose it.
+> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:executing-plans. Steps use checkbox (`- [ ]`) syntax. Work inline on `main`; spawn no agents unless the user asks.
 
-**Goal:** Show and record 18 body points instead of 33 landmarks, in a one-row-per-frame CSV that already has the columns of the future kinematic model.
+**Goal:** Write each take's 18 points as one row per frame, with columns reserved for the state of the future kinematic model.
 
-**Architecture:** Models still return raw results. `reduce_pose` in `lib/models.py` makes the 18-point result used for drawing and the pose CSV. The raw result still feeds the arm metrics and goes to a second CSV in today's long layout.
+**Architecture:** `to_common` already gives every model's result as 18 points. A new `write_pose_row` writes that result to `<stem>.csv`. `write_rows` keeps writing `<stem>_raw.csv` in the long layout.
 
-**Tech stack:** Python 3.12 (project `.venv`), NumPy, OpenCV, Tkinter. No new dependencies.
+**Tech stack:** Python 3.12 (project `.venv`), NumPy, Tkinter. No new dependencies.
 
 **Spec:** the Design section below.
 
+## Already built (commits fcd5662, 734afb9, b05fa99; do not redo)
+
+- 18 points: `C.POINT_NAMES` (`head`, `neck`, then left, then right: shoulder, elbow, wrist, hand, hip, knee, ankle, foot), `C.POINT_EDGES`, `C.POINT_SOURCES`. Head is the ear mean, neck the shoulder mean, hand the pinky/index mean, foot is `foot_index`; score is the lowest of the sources.
+- `to_common` in `lib/models.py`; `PoseResult.raw` has the model's own joints. MediaPipe, MoveNet and YOLO are selectable, one per take.
+- `<stem>_raw.csv` (`C.RAW_CSV_SUFFIX`); no take if either CSV cannot be opened; `subjects.takes` skips raw files; drawing, table and plots use the 18 points.
+- UI in `interface/`, started with `run.py`.
+
+## Status (2026-11-29)
+
+Both tasks are built (df7dee4). At the user's request the two existing takes (P001, P002) were converted: the old long CSV was renamed `_raw.csv` unchanged and the wide CSV built from it. Tested with those recordings, including as the camera; a capture from a physical webcam is still unchecked. The sections below describe the state before the change.
+
 ## Design
 
-**Why:** head detail, fingers and toes are not wanted: head+neck, each hand and each foot are single rigid blocks. The file structure is set now; [[kinematic-model-proposal]] fills the state columns later.
+**Why:** set the file structure now; [[kinematic-model-proposal]] fills the state columns later. Head+neck, hands and feet are single rigid blocks.
 
-| Point (in column order) | MediaPipe sources | MoveNet sources |
+**`<stem>.csv`**, 204 columns: `frame`, `t_s`, `model`; 18 points x 9 fields (162), named `<point>_<field>`; 39 state columns, always blank for now. Exactly one row per frame. A frame without a person has blank point cells.
+
+| Per 300-frame take | Today | After |
 |---|---|---|
-| head_neck | left_ear, right_ear | same |
-| neck_base | left_shoulder, right_shoulder | same |
-| left/right shoulder, elbow, wrist, hip, knee, ankle | same name | same name |
-| left/right hand | pinky + index of that side | none |
-| left/right foot | foot_index of that side | none |
+| `<stem>.csv` | 5,400 | **300** |
+| `<stem>_raw.csv`, MediaPipe (33 joints) | 9,900 | 9,900 |
+| `<stem>_raw.csv`, MoveNet or YOLO (17 joints) | 5,100 | 5,100 |
 
-Order: head_neck, neck_base, then for left, then right: shoulder, elbow, wrist, hand, hip, knee, ankle, foot.
+Header rows are not counted. Long-file counts assume a person in every frame.
 
-- A derived point is the mean of its sources (xy, z and world); its score is their minimum. A point with no source is NaN with score 0.
-- Edges: head_neck-neck_base, neck_base-shoulder, shoulder-elbow-wrist-hand, shoulder-hip, hip-hip, hip-knee-ankle-foot.
-
-**`pose_<time>.csv`**, wide, 204 columns: `frame`, `t_s`, `model`; 18 points x 9 fields (162); 39 state columns, always blank for now. One row per model per frame, so a 10 s take at 30 fps is 300 rows plus the header (MediaPipe only). A frame without a person keeps its row, with all point cells blank.
-
-**`pose_<time>_raw.csv`**: today's long layout and `write_rows`, unchanged (9,900 rows for 300 frames with a person). Kept because the model's inverse kinematics needs knuckles and heels for twist.
-
-State columns, in order (`q_` prefix; degrees unless `_m` or quaternion):
-- root: `q_root_x_m`, `_y_m`, `_z_m`; `q_root_qw`, `_qx`, `_qy`, `_qz`
-- `q_trunk_` and `q_neck_` + `swing_x_deg`, `swing_y_deg`, `twist_deg`
-- per side (left, then right): shoulder swing_x, swing_y, twist; elbow_flexion; forearm_twist; wrist_flexion, wrist_deviation; hip swing_x, swing_y, twist; knee_flexion; ankle_flexion, ankle_inversion
+**State columns**, in order (prefix `q_`; degrees unless `_m` or quaternion):
+- `root_x_m`, `root_y_m`, `root_z_m`, `root_qw`, `root_qx`, `root_qy`, `root_qz`
+- `trunk_`, then `neck_`: `swing_x_deg`, `swing_y_deg`, `twist_deg`
+- left, then right: `<side>_shoulder_swing_x_deg`, `_shoulder_swing_y_deg`, `_shoulder_twist_deg`, `_elbow_flexion_deg`, `_forearm_twist_deg`, `_wrist_flexion_deg`, `_wrist_deviation_deg`, `_hip_swing_x_deg`, `_hip_swing_y_deg`, `_hip_twist_deg`, `_knee_flexion_deg`, `_ankle_flexion_deg`, `_ankle_inversion_deg`
 
 39 columns are 38 degrees of freedom (the quaternion has one redundant value).
 
-**Approaches:** A, one reducer after the models (picked by the user: one definition, raw stays available). B, reduce in the wrappers (arm tracker and raw file need rework). C, filter at each output (two definitions drift).
+**Approaches:** A, a second writer for the wide file beside `write_rows` (picked: the raw file and its writer stay as they are). B, keep the long file and convert to wide afterwards (two layouts of the same data, nowhere to store the state). C, one long file with point and state rows (empty columns; the user chose wide).
 
-**User decisions:** 18 points; 9 fields per point; swing/twist for ball joints; 39 state columns; raw in a second CSV; rows for undetected frames.
+**User decisions:** wide; 9 fields per point; swing/twist ball joints; 39 state columns; raw in a second CSV; a row for every frame.
 
-**My calls, to check:** degrees; quaternion order w, x, y, z; minimum score; `_raw.csv` suffix; hand = pinky/index knuckle mean; foot = foot_index; if either CSV cannot be opened there is no take.
+**My calls, to check:** degrees; quaternion order w, x, y, z; `CSV_HEADER` renamed `RAW_CSV_HEADER`; a point the model cannot give has nine blank cells.
 
-**Non-goals:** computing any angle, the kinematic model, axes/signs/neutral pose, bone lengths for hand, foot, torso or neck, converting old takes, speeding up inference (MediaPipe always computes 33 landmarks).
+**Non-goals:** computing any state value, the kinematic model, its axes, signs and neutral pose, bone lengths for hand, foot, torso or neck, converting old takes.
 
-**Known limits:** hip-centred world data cannot observe root translation; trunk flexion and pelvic tilt are not separable from landmarks; the references have no neck ROM.
+**Known limits:** only MediaPipe has world coordinates, so MoveNet and YOLO takes cannot feed the 3D fit as designed. Hip-centred data cannot observe root translation. MediaPipe `presence` is not in the raw file (the proposal allows it as a fit weight; visibility is there).
 
 ## Global Constraints
 
-- Follow `.claude/rules/`. Fixed values in `constants.py`. `MP_JOINT_NAMES` and `MN_JOINT_NAMES` are not reordered or shortened.
-- Existing files in `recordings/` are never changed. Old long takes must still play with their own frame times.
-- Arm table and plots unchanged; they use the raw result.
+- Follow `.claude/rules/`. Fixed values in `constants.py`.
+- [[always-use-main]]: work and commit on `main`, no branch or worktree. Remote `origin` is `git@github.com:mtc8608/poseEstimation.git`; `gh` is not installed.
+- Before starting: `git fetch`, then stop and ask if `main` is behind `origin/main`, or if files this plan touches have uncommitted changes.
+- Existing files in `recordings/` are never changed. Old takes (33-joint long `.csv`, no raw) must still play with their own frame times.
 - Tests are scratch scripts in `$S` (session scratchpad), run from there with `PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=/home/cabsman/Documents/projects/poseSandbox <project>/.venv/bin/python <script>`, writing only to temp folders.
-- No commits unless the user asks. Any step not pinned here: ask the user first.
+- Any step not pinned here: ask the user first.
 
 ## Review Focus
 
-1. MoveNet switched on: hand/foot cells blank, no crash or NaN cast warning when drawing (Tasks 1, 2).
-2. No person in view: blank row in the pose CSV, nothing in the raw CSV (Task 2).
-3. Raw CSV cannot be opened: no take, no leftover files, frame loop continues (Task 3).
-4. Takes list and Load: `_raw.csv` is not a separate take; frame times come from the pose CSV (Task 3).
-5. Old long take loaded: frame times unchanged (Task 3).
+1. No person in view: a blank row in `<stem>.csv`, none in the raw file (Tasks 1, 2).
+2. MoveNet or YOLO: hand, foot, `z_rel` and `world_*` cells blank (Task 1).
+3. A frame with no person at the start or end of a take still has its `t_s` (Task 2).
+4. Load on an old long take and on a new wide take: frame times equal the CSV's (Task 2).
+5. Raw CSV cannot be opened: still no take and no leftover file (Task 2).
 
 ---
 
-### Task 1: Points and reducer
+### Task 1: Wide layout and writer
 
-**Files:** Modify `constants.py` (Skeleton region), `lib/models.py`, `lib/utils.py` (`draw_skeleton`). Test `$S/test_reduce.py`.
+**Files:** Modify `constants.py` (CSV region, module docstring if it names the header), `lib/utils.py`. Test `$S/test_csv.py`.
 
 **Interfaces (produces):**
 
 ```python
 # constants.py
-POINT_NAMES: list[str]                        # the 18, in order
-POINT_EDGES: list[tuple[int, int]]            # indices into POINT_NAMES
-MP_POINT_SOURCES: dict[str, tuple[int, ...]]  # point -> indices in MP_JOINT_NAMES
-MN_POINT_SOURCES: dict[str, tuple[int, ...]]  # () = the model has no such point
-# lib/models.py
-def reduce_pose(res: PoseResult, sources: dict[str, tuple[int, ...]]) -> PoseResult
-```
-
-`reduce_pose` keeps `infer_ms`; a result that is not `found` gives an empty `PoseResult`. `z`/`world` stay None when the model has none. Indices are looked up by name, as `ARM_JOINT_IDX` does. `draw_skeleton` must tolerate NaN in points it does not draw.
-
-- [ ] **Step 1: Write the failing test** (raw = 33 random landmarks):
-
-```python
-assert len(C.POINT_NAMES) == 18 and len(C.POINT_EDGES) == 18
-r = reduce_pose(raw, C.MP_POINT_SOURCES); P = C.POINT_NAMES.index
-assert r.xy_norm.shape == (18, 2) and r.world.shape == (18, 3)
-assert np.allclose(r.world[P("head_neck")], raw.world[[7, 8]].mean(0))
-assert np.allclose(r.world[P("neck_base")], raw.world[[11, 12]].mean(0))
-assert np.allclose(r.xy_norm[P("left_hand")], raw.xy_norm[[17, 19]].mean(0))
-assert np.allclose(r.world[P("right_foot")], raw.world[32])
-assert np.allclose(r.world[P("right_elbow")], raw.world[14])
-assert r.score[P("right_hand")] == raw.score[[18, 20]].min()
-assert r.infer_ms == raw.infer_ms and not reduce_pose(PoseResult(), C.MP_POINT_SOURCES).found
-m = reduce_pose(mn_raw, C.MN_POINT_SOURCES)      # 17 joints, no z/world
-assert m.world is None and m.z is None
-assert np.isnan(m.xy_norm[P("left_hand")]).all() and m.score[P("left_hand")] == 0
-with warnings.catch_warnings():
-    warnings.simplefilter("error")
-    draw_skeleton(np.zeros((480, 640, 3), np.uint8), m, C.POINT_NAMES, C.POINT_EDGES)
-```
-
-The 18 edges: head 1, neck_base-shoulders 2, per side shoulder-elbow, elbow-wrist, wrist-hand, shoulder-hip, hip-knee, knee-ankle, ankle-foot (14), hip-hip 1.
-
-- [ ] **Step 2: Run it.** Expected: `ImportError` for `reduce_pose`.
-- [ ] **Step 3: Implement.**
-- [ ] **Step 4: Run it.** Expected: exits 0.
-
-### Task 2: CSV layouts
-
-**Files:** Modify `constants.py` (CSV region), `lib/utils.py`. Test `$S/test_csv.py`.
-
-**Interfaces:** Consumes Task 1. Produces:
-
-```python
-# constants.py
-RAW_CSV_HEADER      # today's CSV_HEADER, renamed, same columns
-RAW_CSV_SUFFIX = "_raw.csv"
+RAW_CSV_HEADER                # today's CSV_HEADER, renamed, same 14 columns
 POINT_FIELDS = ("x_norm", "y_norm", "x_px", "y_px", "z_rel", "score",
                 "world_x_m", "world_y_m", "world_z_m")
-STATE_COLUMNS: list[str]      # the 39
-POSE_CSV_HEADER: list[str]    # 204; point columns are f"{point}_{field}"
+STATE_COLUMNS: list[str]      # the 39, in the order above
+POSE_CSV_HEADER: list[str]    # 204
 # lib/utils.py
-def write_pose_row(writer, frame_idx, t_s, model_name, res, w, h)   # res is reduced
+def write_pose_row(writer, frame_idx, t_s, model_name, res: PoseResult, w, h)
 ```
 
-Number formats as in `write_rows`. NaN, or a field the model lacks, is an empty cell; a point without a source has an empty score too.
+Number formats as in `write_rows`. `res` is the 18-point result. The NaN branch of `write_rows` is then unused (raw joints are never NaN): remove it and its docstring sentence. Until Task 2 the UI still needs the old header, so commit both tasks together.
 
-- [ ] **Step 1: Write the failing test** (through `csv.DictReader`):
+- [x] **Step 1: Write the failing test** (`csv.DictReader` on a `StringIO`; `res = to_common(...)` of random MediaPipe, and of COCO, joints):
 
 ```python
-assert len(C.STATE_COLUMNS) == 39 and len(C.POSE_CSV_HEADER) == 204
-assert len(set(C.POSE_CSV_HEADER)) == 204
-assert C.POSE_CSV_HEADER[:4] == ["frame", "t_s", "model", "head_neck_x_norm"]
-assert C.STATE_COLUMNS[3] == "q_root_qw" and C.STATE_COLUMNS[-1] == "q_right_ankle_inversion_deg"
-assert len(C.RAW_CSV_HEADER) == 14
-# found: row["left_hand_world_x_m"] == f"{world:.5f}", x_px == f"{x_norm * 640:.1f}"
-# every state cell is ""
-# not found: one row, frame/t_s/model filled, the other 201 cells ""
-# MoveNet: left_hand_* all "", left_wrist_score filled, left_wrist_world_x_m ""
-# write_rows for a not-found result writes nothing
+assert len(C.STATE_COLUMNS) == 39 and len(C.RAW_CSV_HEADER) == 14
+assert len(C.POSE_CSV_HEADER) == len(set(C.POSE_CSV_HEADER)) == 204
+assert C.POSE_CSV_HEADER[:4] == ["frame", "t_s", "model", "head_x_norm"]
+assert C.POSE_CSV_HEADER[-39:] == C.STATE_COLUMNS
+assert C.STATE_COLUMNS[3] == "q_root_qw"
+assert C.STATE_COLUMNS[-1] == "q_right_ankle_inversion_deg"
+P = C.POINT_NAMES.index
+# MediaPipe
+assert row["left_hand_world_x_m"] == f"{res.world[P('left_hand'), 0]:.5f}"
+assert row["neck_x_px"] == f"{res.xy_norm[P('neck'), 0] * 640:.1f}"
+assert all(row[c] == "" for c in C.STATE_COLUMNS)
+# not found: exactly one row
+assert [row["frame"], row["t_s"], row["model"]] == ["7", "0.2500", "mediapipe"]
+assert sum(v != "" for v in row.values()) == 3
+# COCO
+assert all(coco[f"left_hand_{f}"] == "" for f in C.POINT_FIELDS)
+assert coco["left_wrist_score"] != "" and coco["left_wrist_world_x_m"] == ""
+assert coco["left_wrist_z_rel"] == ""
 ```
 
-- [ ] **Step 2: Run it.** Expected: `AttributeError` for `STATE_COLUMNS`.
-- [ ] **Step 3: Implement.**
-- [ ] **Step 4: Run it.** Expected: exits 0.
+- [x] **Step 2: Run it.** Expected: `AttributeError` for `STATE_COLUMNS`.
+- [x] **Step 3: Implement.**
+- [x] **Step 4: Run it.** Expected: exits 0.
 
-### Task 3: Recording, drawing and takes list
+### Task 2: Record the wide file
 
-**Files:** Modify `interface/user_interface.py` (`__init__`, `start_capture`, `stop_capture`, `_tick`, `_compose`, `FileClock` docstring, module docstring), `lib/subjects.py` (`takes`), `.claude/rules/recording-csv.md`, `.claude/rules/code-reuse.md`. Test `$S/test_take.py`.
+**Files:** Modify `interface/user_interface.py` (import, `start_capture`, `_tick`, `FileClock` docstring, module docstring), `.claude/rules/recording-csv.md`, `.claude/rules/code-reuse.md`. Test `$S/test_take.py`, `$S/test_video.py`.
 
-**Interfaces:** Consumes Tasks 1 and 2. Produces on `PoseApp`: `raw_file`, `raw_writer`.
+**Interfaces:** Consumes Task 1.
 
-- `_tick` reduces each result once. `_compose` draws the reduced results with `POINT_NAMES`/`POINT_EDGES`. `ArmTracker` and `write_rows` get the raw ones.
-- `start_capture` opens both CSVs before the video. On `OSError` it closes and removes whatever this call created, then reports as it does today. `stop_capture` closes both.
-- `subjects.takes` skips names ending in `RAW_CSV_SUFFIX`.
+- `start_capture` writes `POSE_CSV_HEADER` to the main file and `RAW_CSV_HEADER` to the raw one. `_tick` calls `write_pose_row` on every recorded frame; the raw call is unchanged. `FileClock`'s code needs no change.
 
-- [ ] **Step 1: Write the failing test**: `open_camera` (noise frames), `MediaPipePose` (stub returning 33 random landmarks, and `PoseResult()` on every fifth frame) and `CapturePrompt` replaced by stubs; temp recordings folder with P001; `COUNTDOWN_S=0`, `CAPTURE_DURATION_S=0.5`; pump with `root.update()`. Cases:
-  - a take leaves exactly `.csv`, `_raw.csv` and `.mp4`; pose rows == mp4 frame count; raw rows == 33 x frames with a person.
+- [x] **Step 1: Write the failing test `test_take.py`**: replace `open_camera` (noise frames), `load_model` (stub with `unit`, `joint_names`, `close`; `process` returns `to_common` of random joints, and `PoseResult()` on the first, every fifth and all late frames) and `CapturePrompt` in `interface.user_interface`; temp recordings folder with P001; `COUNTDOWN_S=0`, `CAPTURE_DURATION_S=0.5`; pump `root.update()`. Cases:
+  - files are exactly `.csv`, `_raw.csv`, `.mp4` and `subject.json`; `.csv` rows == mp4 frames, with `frame` 0..N-1; raw rows == 33 x frames with a person.
+  - `FileClock(mp4, 30).times` equals the `.csv` `t_s` values, to 1e-9.
   - `subjects.takes` gives one name.
-  - `FileClock` on the new mp4 has one time per pose row, equal to its `t_s`.
-  - raw open fails (patch `open` in `interface.user_interface` to raise `OSError` for `_raw.csv`): no files left, status message, frame count still rising, Individuals tab enabled.
-  - `FileClock` on a copy of `recordings/P001/pose_20261129_115727.*`: 300 times, equal to the CSV's `t_s`.
-  - `draw_skeleton` is called with `C.POINT_NAMES`.
-- [ ] **Step 2: Run it.** Expected: fails on the missing `_raw.csv`.
-- [ ] **Step 3: Implement**, and update the docstrings. Remove `MP_EDGES` and `MN_EDGES` from `constants.py` once `grep` shows no use.
-- [ ] **Step 4: Update the two rules**: recording-csv (both files, their headers and writers, blank rows, blank state columns, old takes are long-format); code-reuse (`reduce_pose`; a new model also needs its point sources).
-- [ ] **Step 5: Run all three scripts.** Expected: each exits 0.
-- [ ] **Step 6: Check with the user on the real camera**: 18 points drawn, a take gives about 300 rows and both CSVs, Load plays it. Report as unverified until they have.
+  - `open` patched in `interface.user_interface` to raise `OSError` for `_raw.csv`: no new files, status starts "Could not start the take", `frame_idx` still rising.
+  - `FileClock` on a temp copy of `recordings/P001/pose_20261129_115727.*`: 300 times, equal to its CSV's.
+- [x] **Step 2: Write `test_video.py`**: real `MediaPipePose` over a temp copy of that mp4, `write_pose_row` per frame (timestamps from `FileClock`) to a temp CSV: 300 rows, 204 columns, and more than 290 rows with a `left_wrist_score`.
+- [x] **Step 3: Run both.** Expected: `test_take.py` fails on the row count; `test_video.py` passes (it needs only Task 1).
+- [x] **Step 4: Implement**, and update the docstrings. `grep -rnw CSV_HEADER --include=*.py .` (excluding `.venv`) finds nothing.
+- [x] **Step 5: Update the rules.** recording-csv: the two layouts, their headers and writers; a frame without a person has a blank row in `.csv` and none in the raw file; state columns are blank; takes from before this are long. code-reuse: `write_pose_row`, `write_rows`.
+- [x] **Step 6: Run all three scripts.** Expected: each exits 0. Check `git status` shows only the planned files.
+- [x] **Step 7: Commit on `main`**: "Write the pose CSV as one row per frame with kinematic-state columns". Stage only the planned files.
+- [ ] **Step 8: Check with the user on the real camera** (one take per model, then Load it). Report as unverified until they have. Push to `origin/main` only after they say so.

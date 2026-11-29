@@ -3,5 +3,5 @@
 - [ROM/anthropometry references](rom-anthropometry-references.md): how to use the md + CSV pack, bad rows, doc errors, missing norms
 - [Open datasets shortlist](open-datasets-shortlist.md): ground-truth dataset options, recommendation conflicts with its own criterion
 - [Individuals plan](individuals-plan.md): approved design and task plan for tabs, P### folders with subject.json, Capture routing; built on branch individuals, real-camera check pending
-- [Reduced skeleton plan](reduced-skeleton-plan.md): design and task plan for 18 points, 204-column pose CSV, raw CSV; awaiting approval
+- [Reduced skeleton plan](reduced-skeleton-plan.md): 18 points, 204-column one-row-per-frame pose CSV with blank kinematic-state columns, raw CSV; built, webcam check pending
 - [Always use main](always-use-main.md): work and commit on main; never create a branch unless the user explicitly instructs it
