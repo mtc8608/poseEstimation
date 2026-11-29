@@ -25,7 +25,19 @@ paths:
   `subject.json`. A take goes to the folder of the person chosen at Capture.
 - **UI takes**: the `.csv` and `.mp4` share a stem, and CSV frame N is video
   frame N. The video is the raw frame: unmirrored, no overlays.
-- **Take length**: frames with 0 <= t_s < `C.CAPTURE_DURATION_S`.
+- **Kind of take**: the stem's prefix is the `C.TAKE_KINDS` key chosen at Capture,
+  `pose_` or `calib_` (calibration, recorded with `C.CALIB_MODEL`).
+- **Take length**: webcam takes hold frames with 0 <= t_s < `C.CAPTURE_DURATION_S`;
+  imported takes hold the whole video.
+- **Imports** (Individuals tab, `PoseApp.import_take`): the video is copied unchanged
+  if it is an `.mp4`, else converted to H.264 (`lib/video.py`). `t_s` is the file's own
+  time. `<stem>_info.json` holds the camera's horizontal field of view, which the fit
+  uses instead of `C.CAMERA_HFOV_DEG`, and the original file name. Takes without one
+  are normal.
+- **Exports** go to `C.EXPORTS_DIR` as `P###_<stem>[_skeleton]_<format>.mp4`; an
+  existing one is never overwritten. The takes themselves are not changed.
 - **Closing**: release the video writer and close both CSVs on every exit path.
 - **`recordings/` is data**: never overwrite, edit or delete existing files. The
-  one editable file is `subject.json`, written only by `lib/subjects.py`.
+  one editable file is `subject.json`, written only by `lib/subjects.py`. The one
+  exception to deleting: the user's Delete button on the Individuals tab, through
+  `lib.subjects.delete_files`. It is permanent.

@@ -16,7 +16,11 @@ A small Tkinter window for the pose sandbox, with two tabs. Live:
     |  fps, inference time, recording time , frames, file name  |  status
     +-----------------------------------------------------------+
 
-Individuals: the people who are recorded and their data, see interface/subjects_tab.py.
+Individuals: the people who are recorded, their data and their takes, see
+interface/subjects_tab.py. Play there shows a take on the Live tab, as Load does.
+Import there makes a take of a video file (import_take), with constants.CALIB_MODEL
+for a calibration and the selected model for a pose take. Export there writes copies
+of takes' videos to constants.EXPORTS_DIR.
 Leaving the Live tab stops a playing file and releases the camera; returning
 opens the camera again. The tabs are locked during the Capture prompt, the
 countdown and the take, and while the Load dialog or Settings window is open.
@@ -28,7 +32,10 @@ Run it from the project folder with the project venv:
 What each control does
     (camera)             opens when the window does.
     Capture              asks who is recorded (the individual selected on the
-                         Individuals tab is suggested; a new one can be added),
+                         Individuals tab is suggested; a new one can be added)
+                         and for what: a pose or a calibration take
+                         (constants.TAKE_KINDS, also the file name's prefix; a
+                         calibration selects constants.CALIB_MODEL). It then
                          switches to the camera if a file was loaded, then runs
                          a constants.COUNTDOWN_S countdown (big digit over the
                          video); pressing it again during the countdown
@@ -93,6 +100,7 @@ How the loop works (and why there are no threads)
 
 import csv                      # writing the landmark recording
 import math                     # ceil for the countdown digit
+import shutil                   # copies an imported video
 import time                     # timestamps and fps measurement
 import tkinter as tk            # the standard-library GUI toolkit
 from datetime import datetime   # names each recording after its start time
@@ -109,6 +117,7 @@ from matplotlib.figure import Figure
 from matplotlib.backends.backend_tkagg import FigureCanvasTkAgg
 
 import constants as C
+from lib import subjects, video
 from lib.arm_metrics import ArmTracker
 from lib.models import load_model
 from lib.utils import Ema, draw_skeleton, open_camera, put_label, write_pose_row, write_rows
@@ -332,6 +341,7 @@ class PoseApp:
         self.rec_t_start = None     # perf_counter time the take started
         self.rec_frames = 0         # frames written in the current take
         self.rec_subject = None     # Subject chosen in the Capture prompt
+        self.rec_kind = next(iter(C.TAKE_KINDS))    # kind of take chosen there
 
         # perf_counter time at which a pending countdown ends; None when no
         # countdown is running. Checked on every tick, so no extra timers.
@@ -420,7 +430,8 @@ class PoseApp:
         self.status_rec.pack(side=tk.TOP, fill=tk.X, padx=pad, pady=(0, pad))
 
         self.subjects_tab = None     # not there yet when it first reports
-        self.subjects_tab = SubjectsTab(self.notebook, self._active_changed)
+        self.subjects_tab = SubjectsTab(self.notebook, self._active_changed, self._play_take,
+                                        self.import_take)
         self.notebook.add(self.subjects_tab.frame, text="Individuals")
         self.current_tab = self.notebook.select()
         self.notebook.bind("<<NotebookTabChanged>>", self._on_tab_changed)
@@ -482,6 +493,76 @@ class PoseApp:
         active = self.subjects_tab.active if self.subjects_tab is not None else None
         self.active_label.config(text=active.label if active else "No individual selected")
 
+    def _play_take(self, path: Path):
+        """Show the Live tab and play a take on it, without opening the camera first."""
+        self.current_tab = str(self.live)     # so _on_tab_changed has nothing to do
+        self.notebook.select(self.live)
+        self.play_file(path)
+        if self.cap is None:     # it could not be opened; the status says why
+            self.start_camera()
+
+    def import_take(self, person, path: Path, name: str, hfov_deg: float):
+        """
+        Generator of (fraction done, text) that makes a take of a video file, whole: a
+        copy of the video (converted if it is not an .mp4), both CSVs and the info
+        file. Returns a text. If it fails or is closed, nothing is left behind. A video
+        that is already the take's own stays where it is.
+        """
+        folder = person.folder
+        final = folder / f"{name}{C.VIDEO_EXT}"
+        in_place = final.resolve() == path.resolve()
+        # In the order they appear: the pose CSV last, as it makes the take complete.
+        targets = [folder / f"{name}{C.RAW_CSV_SUFFIX}", subjects.info_path(folder, name),
+                   *([] if in_place else [final]), folder / f"{name}.csv"]
+        for target in targets:
+            if target.exists():
+                raise FileExistsError(f"{target.name} already exists")
+        parts = {t: t.with_name(f"{t.name}{C.PART_SUFFIX}") for t in targets}
+        made = []      # final files put in place by this import
+        key = C.CALIB_MODEL if subjects.take_kind(name) == "calib" else self.model_key
+        model = None
+        try:
+            source, start = path, 0.0     # start: share of the work already done
+            if not in_place:
+                source = parts[final]
+                if path.suffix.lower() == C.VIDEO_EXT:
+                    yield 0.0, f"Copying {path.name}"
+                    shutil.copyfile(path, source)
+                else:
+                    start = 0.5
+                    for done in video.convert(path, source, C.IMPORT_FORMAT):
+                        yield start * done, f"Converting {path.name}"
+            yield start, f"Loading {C.POSE_MODELS[key]}"
+            model = load_model(key)      # its own, so that no tracking is carried over
+            n = found = 0
+            with open(parts[folder / f"{name}.csv"], "w", newline="") as pose_file, \
+                    open(parts[targets[0]], "w", newline="") as raw_file:
+                pose, raw = csv.writer(pose_file), csv.writer(raw_file)
+                pose.writerow(C.POSE_CSV_HEADER)
+                raw.writerow(C.RAW_CSV_HEADER)
+                for t, frame, done in video.frames(source):
+                    h, w = frame.shape[:2]
+                    res = model.process(frame, int(t * 1000))
+                    write_pose_row(pose, n, t, key, res, w, h)
+                    if res.found:
+                        write_rows(raw, n, t, key, res.raw, model.joint_names, w, h)
+                        found += 1
+                    n += 1
+                    yield start + (1 - start) * done, f"{C.POSE_MODELS[key]}   {n} frames"
+            parts[targets[1]].write_text(subjects.info_text(hfov_deg, path), encoding="utf-8")
+            for target in targets:
+                if target.exists():
+                    raise FileExistsError(f"{target.name} already exists")
+                parts[target].rename(target)
+                made.append(target)
+            made = []      # complete: keep them
+            return f"{name}: person in {found} of {n} frames"
+        finally:
+            if model is not None:
+                model.close()
+            for file in (*parts.values(), *made):
+                file.unlink(missing_ok=True)
+
     def _on_tab_changed(self, _event=None):
         """Hand the camera over between the tabs."""
         tab = self.notebook.select()
@@ -542,7 +623,7 @@ class PoseApp:
         self._sync_buttons()
 
     def toggle_capture(self):
-        """Counting: cancel. Otherwise ask whom to record, go live if needed, count."""
+        """Counting: cancel. Otherwise ask whom and what to record, go live if needed, count."""
         if self.countdown_end is not None:
             self.cancel_countdown()
             return
@@ -553,17 +634,24 @@ class PoseApp:
         self.dialog_open = True
         self._sync_buttons()
         try:
-            person = CapturePrompt(self.root, self.subjects_tab.people,
-                                   active.id if active else None).result
+            prompt = CapturePrompt(self.root, self.subjects_tab.people,
+                                   active.id if active else None)
         finally:
             self.dialog_open = False
             if not self.closing:
                 self._sync_buttons()
+        person = prompt.result
         if self.closing or person is None:
             return
         self.subjects_tab.reload()       # it may have been added in the prompt
         self.subjects_tab.select(person.id)
         self.rec_subject = person
+        self.rec_kind = prompt.kind
+        if self.rec_kind == "calib":
+            self.model_var.set(C.CALIB_MODEL)
+            self.select_model()
+            if self.model_key != C.CALIB_MODEL:    # could not be loaded; the status says why
+                return
         if self.cap is not None or self.start_camera():
             # The button is disabled while a file plays, so an open source
             # here is always the camera.
@@ -643,7 +731,7 @@ class PoseApp:
         """
         self.countdown_end = None
         folder = self.rec_subject.folder
-        stem = f"pose_{datetime.now():%Y%m%d_%H%M%S}"
+        stem = f"{self.rec_kind}_{datetime.now():%Y%m%d_%H%M%S}"
         self.csv_path = folder / f"{stem}.csv"
         csv_file = None
         try:
@@ -800,7 +888,7 @@ class PoseApp:
         elif self.csv_writer is not None:
             elapsed = t_now - self.rec_t_start
             self.status_rec.config(
-                text=(f"REC {elapsed:5.1f} / {C.CAPTURE_DURATION_S:.0f} s   "
+                text=(f"REC {C.TAKE_KINDS[self.rec_kind]} {elapsed:5.1f} / {C.CAPTURE_DURATION_S:.0f} s   "
                       f"{self.rec_frames} frames   -> {self.csv_path.name}"))
 
         self._schedule_tick()

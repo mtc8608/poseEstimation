@@ -39,6 +39,9 @@ YOLO_MODEL = PROJECT_DIR / "models" / "yolo26n_pose.onnx"
 
 # Default folder for the per-run landmark CSV files.
 RECORDINGS_DIR = PROJECT_DIR / "recordings"
+
+# Folder the exported videos go to.
+EXPORTS_DIR = PROJECT_DIR / "exports"
 # endregion
 
 
@@ -182,6 +185,13 @@ COUNTDOWN_THICKNESS = 12
 # A take stops by itself this many seconds after the countdown ends.
 CAPTURE_DURATION_S = 10.0
 
+# What a take is for, chosen in the Capture prompt: filename prefix -> name on
+# screen. The first one is preselected. Calibration takes set the person's fixed
+# body lengths; pose takes use them.
+TAKE_KINDS = {"pose": "Pose", "calib": "Calibration"}
+# POSE_MODELS key a calibration take is recorded with: the only 3D model.
+CALIB_MODEL = "mediapipe"
+
 # The last seconds of a take are counted down on screen with a big digit in
 # this colour (BGR; display only, the saved video stays clean).
 CAPTURE_HIGHLIGHT_S = 3
@@ -193,6 +203,29 @@ COLOUR_HIGHLIGHT = (0, 0, 255)   # red
 VIDEO_FOURCC = "mp4v"
 VIDEO_EXT = ".mp4"
 VIDEO_FPS = 30.0
+# endregion
+
+
+# region Importing and exporting videos (lib/video.py)
+# Export formats: key (also in the file name) -> name on screen, PyAV encoder, its
+# options (crf and q: quality, lower is better). Both are .mp4 files.
+VIDEO_FORMATS = {
+    "h264": ("H.264 (WhatsApp)", "libx264", {"crf": "18"}),
+    "mp4v": ("MPEG-4 (as recorded)", "mpeg4", {"qmin": "2", "qmax": "4"}),
+}
+# FFmpeg's codec name -> the format above that a file with it already has.
+VIDEO_CODECS = {"h264": "h264", "mpeg4": "mp4v"}
+# Files Import accepts; those that are not VIDEO_EXT are converted to this format.
+IMPORT_TYPES = (".mp4", ".mov", ".avi", ".mkv")
+IMPORT_FORMAT = "h264"
+PART_SUFFIX = ".part"    # of a file that is still being written
+# A take may have this file next to it: the camera's angle and the original file.
+INFO_SUFFIX = "_info.json"
+# Horizontal fields of view offered by Import, degrees. Assumptions: a 26 mm
+# equivalent phone lens filming 16:9 without crop, and a typical webcam.
+FOV_PRESETS = {"Phone, portrait": 41.0, "Phone, landscape": 67.0, "Webcam": 60.0}
+FOV_PORTRAIT, FOV_LANDSCAPE = "Phone, portrait", "Phone, landscape"    # preselected
+FOV_RANGE_DEG = (10, 170)
 # endregion
 
 
@@ -237,6 +270,71 @@ SUBJECT_HAND_CHOICES = ("left", "right", "both")
 SUBJECT_HEIGHT_RANGE_CM = (30, 250)
 SUBJECT_MASS_RANGE_KG = (1, 400)
 SUBJECT_LENGTH_RANGE_CM = (2, 100)   # body segments and widths
+# endregion
+
+
+# region Kinematic model and length fit (lib/kinematics.py)
+# Horizontal field of view of the camera, degrees. An assumption: the camera has
+# not been measured. It trades off against the person's distance.
+CAMERA_HFOV_DEG = 60.0
+
+# Joint limits, degrees, zero in the anatomical position (standing, arms at the
+# sides, palms forward). (low, high), or None where the reference pack
+# (artifacts/posesandbox_anthropometry_rom_references.csv) has no usable norm.
+# They are loose on purpose: the observed or textbook maximum, or mean + 3 SD. The
+# numbers in brackets are the pack's row_ids.
+KIN_LIMITS_DEG = {
+    "trunk_swing_x": (None, 110),       # flexion: lumbar 60 [550] + thoracic 50 [554]
+    "trunk_swing_y": (None, None),      # lateral flexion: lumbar norms only
+    "trunk_twist": (-37, 37),           # lumbar 7 [548] + thoracic 30 [555]
+    "neck_swing_x": (None, None),
+    "neck_swing_y": (None, None),
+    "neck_twist": (None, None),
+    "shoulder_swing_x": (-60, 180),     # extension [114], flexion [113]
+    "shoulder_swing_y": (None, 180),    # abduction [115]
+    "shoulder_twist": (-107, 90),       # external [63], internal rotation [126]
+    "elbow_flexion": (-22, 166),        # [292], [280]
+    "forearm_twist": (-40, 198),        # pronation from full supination (about 90):
+                                        #   131 - 90 [308], 90 + 108 [304]
+    "wrist_flexion": (-81, 93),         # mean + 3 SD [455-456], [453-454]
+    "wrist_deviation": (-45, 53),       # ulnar [467], radial mean + 3 SD [461-462]
+    "hip_swing_x": (-42, 159),          # extension [744], flexion [734]
+    "hip_swing_y": (-45, 84),           # adduction [700], abduction mean + 3 SD [717-718]
+    "hip_twist": (-56, 62),             # mean + 3 SD: external [723-724], internal [721-722]
+    "knee_flexion": (-10, 164),         # hyperextension [868], flexion [837]
+    "ankle_flexion": (-62, 58),         # plantar [939], dorsiflexion [1006]
+    "ankle_inversion": (-50, 50),       # eversion [976], inversion [982]
+}
+
+# Literature lengths as ratios to body, the shoulder-to-ankle length (torso + thigh +
+# shank), made by artifacts/build_ratio_references.py. The fit and its comparison
+# with the literature only use ratios; centimetres are an estimate.
+RATIO_REFERENCES = PROJECT_DIR / "artifacts" / "posesandbox_ratio_references.csv"
+# The literature measures from the acromion, the model from the shoulder joint
+# centre. This much of body (about 4 cm) is taken off the torso, upper arm and
+# shoulder width, and added to the neck. No source: an assumption.
+ACROMION_OFFSET_RATIO = 0.03
+# Extra spread of the priors for other differences between landmarks and joint
+# centres (an assumption).
+SD_ENDPOINT_RATIO = 0.02
+# (mean, SD) of the ratios that have no reference: rough guesses, loose.
+GUESSED_RATIOS = {"hip_width": (0.13, 0.03), "head_width": (0.11, 0.015),
+                  "hand": (0.06, 0.015), "heel": (0.04, 0.02), "foot": (0.11, 0.03)}
+SD_LEFT_RIGHT_RATIO = 0.0075
+Z_WARN = 2.0     # a length further than this from the literature, in SDs, is marked
+
+FIT_FRAMES = 30            # spread frames used per take
+FIT_EFFECTIVE_FRAMES = 5   # independent frames that they are worth, per take
+FIT_ITERATIONS = 150       # at most
+FIT_SD_PX = 4.0            # of an image point
+FIT_SD_DEPTH_M = 0.10      # of a world z relative to the hips: weak on purpose
+FIT_HUBER = 2.0            # residual, in SDs, beyond which a point counts less
+FIT_MIN_SCORE = 0.3        # points below this visibility are left out
+# Spread, degrees, of the joint angles about zero: settles what the points do not
+# show (twists) and the depth ambiguity of a single view. Others: the default.
+FIT_SD_POSE_DEG = {"trunk": 10.0, "knee_flexion": 20.0, "ankle_flexion": 15.0,
+                   "ankle_inversion": 15.0, "neck": 20.0, "wrist": 25.0}
+FIT_SD_POSE_DEFAULT_DEG = 60.0
 # endregion
 
 

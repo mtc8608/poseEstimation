@@ -9,7 +9,14 @@ individuals; there is no index file.
     parse, parse_all   check form or JSON values
     scan, load         read the individuals from disk
     create, save       write them
-    takes              names of an individual's recordings
+    save_model         writes a fitted kinematic model (lib.kinematics.fit)
+    takes, take_files  an individual's recordings, and the files of one
+    model_sources      names of the takes the model was fitted from
+    info, info_path    camera angle and source of a take, and the file they are in
+    info_text          contents of that file
+    import_time        when an outside video was made, as far as the file tells
+    take_name, take_kind  name of a take, and the kind it says
+    delete_files       deletes takes for good, only on the user's request
 
 Lengths are in cm, joint centre to joint centre; mass in kg; left and right are
 the person's own sides. Blank values are stored as null. Keys in subject.json
@@ -23,7 +30,7 @@ import json
 import os
 import re
 from dataclasses import dataclass
-from datetime import date
+from datetime import date, datetime
 from pathlib import Path
 
 import constants as C
@@ -54,6 +61,9 @@ FIELDS = [
     Field("hip_width_cm", "Hip width (cm)", "float", *C.SUBJECT_LENGTH_RANGE_CM),
     Field("notes", "Notes", "notes"),
 ]
+
+# Not a field of the person: the angle of an imported take.
+HFOV = Field("camera_hfov_deg", "Field of view (°)", "float", *C.FOV_RANGE_DEG, required=True)
 
 _ID = re.compile(re.escape(C.SUBJECT_ID_PREFIX) + r"([0-9]+)")
 
@@ -179,6 +189,75 @@ def takes(subject: Subject) -> list[str]:
                    and not p.name.endswith(C.RAW_CSV_SUFFIX)})
 
 
+def take_files(subject: Subject, name: str) -> list[Path]:
+    """The files of one take that exist, in the order to delete them."""
+    # The raw file first: alone it would not be listed by takes.
+    paths = [subject.folder / f"{name}{C.RAW_CSV_SUFFIX}"]
+    if not f"{name}.csv".endswith(C.RAW_CSV_SUFFIX):    # that is another take's raw file
+        paths.append(subject.folder / f"{name}.csv")
+    paths.append(info_path(subject.folder, name))
+    paths.append(subject.folder / f"{name}{C.VIDEO_EXT}")
+    return [p for p in paths if p.is_file()]
+
+
+def info_path(folder: Path, name: str) -> Path:
+    return folder / f"{name}{C.INFO_SUFFIX}"
+
+
+def info(folder: Path, name: str) -> dict:
+    """
+    What is stored about an imported take, {} if nothing is. OSError or ValueError
+    if it cannot be read or the angle is not valid.
+    """
+    path = info_path(folder, name)
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        if not isinstance(data, dict):
+            raise ValueError("not a JSON object")
+        if data.get("camera_hfov_deg") is not None:
+            data["camera_hfov_deg"] = parse(HFOV, data["camera_hfov_deg"])
+    except FileNotFoundError:
+        return {}
+    except (ValueError, RecursionError) as err:
+        raise ValueError(f"{path.name}: {err}") from None
+    return data
+
+
+def info_text(hfov_deg: float, source: Path) -> str:
+    return json.dumps({"camera_hfov_deg": hfov_deg, "source_file": source.name},
+                      indent=2, ensure_ascii=False) + "\n"
+
+
+def import_time(path: Path) -> datetime:
+    """The date and time in the file's name if it has them, else when it was modified."""
+    part = "([0-9]{2})"
+    found = re.search(f"([0-9]{{4}})-?{part}-?{part}[^0-9]{{0,4}}"
+                      f"{part}[^0-9]?{part}[^0-9]?{part}", path.stem)
+    if found:
+        try:
+            return datetime(*map(int, found.groups()))
+        except ValueError:
+            pass
+    return datetime.fromtimestamp(path.stat().st_mtime)
+
+
+def take_name(kind: str, when: datetime) -> str:
+    return f"{kind}_{when:%Y%m%d_%H%M%S}"
+
+
+def take_kind(name: str) -> str | None:
+    """Key of constants.TAKE_KINDS of a take's name, None if it is not such a name."""
+    found = re.fullmatch(f"({'|'.join(C.TAKE_KINDS)})_[0-9]{{8}}_[0-9]{{6}}", name)
+    return found[1] if found else None
+
+
+def model_sources(subject: Subject) -> set[str]:
+    """Names of the takes the individual's kinematic model was fitted from."""
+    names = _model(subject.data).get("source_takes")
+    return {n.removesuffix(C.RAW_CSV_SUFFIX).removesuffix(".csv")
+            for n in (names if isinstance(names, list) else []) if isinstance(n, str)}
+
+
 # ----------------------------------------------------------------------------
 # Writing
 # ----------------------------------------------------------------------------
@@ -212,6 +291,54 @@ def create(root: Path, values: dict) -> Subject:
     return load(folder)
 
 
+def length_key(length: str) -> str | None:
+    """The field that holds a length of the kinematic model, None if there is none."""
+    key = f"{length}_cm"
+    return key if any(f.key == key for f in FIELDS) else None
+
+
+def _model(data: dict) -> dict:
+    """The kinematic_model block, {} if there is none or it is not an object."""
+    model = data.get("kinematic_model")
+    return model if isinstance(model, dict) else {}
+
+
+def _filled(model: dict) -> list:
+    """Fields an older version of save_model copied fitted lengths into."""
+    filled = model.get("filled_fields")
+    return filled if isinstance(filled, list) else []
+
+
+def typed_lengths(data: dict) -> dict:
+    """The lengths in a subject's data, by field, that were not put there by a fit."""
+    model = _model(data)
+    filled, lengths = _filled(model), model.get("lengths_cm")
+    if not isinstance(lengths, dict):
+        lengths = {}
+    typed = {}
+    for field in FIELDS:
+        value = data.get(field.key)
+        if field.key == "height_cm" or not field.key.endswith("_cm") or value is None:
+            continue
+        if field.key not in filled or value != lengths.get(field.key.removesuffix("_cm")):
+            typed[field.key] = value
+    return typed
+
+
+def save_model(subject: Subject, model: dict) -> Subject:
+    """
+    Store a fitted model as the next version. The length fields hold typed values
+    only: copies of a fit, which older versions put there, are cleared.
+    ValueError or OSError, with the file untouched, as in save.
+    """
+    data = _read(subject.folder)
+    typed = typed_lengths(data)
+    old = _model(data)
+    values = {f.key: None for f in FIELDS if f.key in _filled(old) and f.key not in typed}
+    values["kinematic_model"] = {"version": old.get("version", 0) + 1, **model}
+    return save(subject, values)
+
+
 def save(subject: Subject, values: dict) -> Subject:
     """
     Store parsed values over those on disk, which are read again so that edits
@@ -219,5 +346,16 @@ def save(subject: Subject, values: dict) -> Subject:
     it cannot be read or written.
     """
     blank = {f.key: None for f in FIELDS}
-    _write(subject.folder, {**blank, **_read(subject.folder), **values})
+    data = _read(subject.folder)
+    model = _model(data)
+    if _filled(model):      # a length stored here is typed, even if it equals the fit
+        filled = [key for key in _filled(model) if key not in values]
+        data["kinematic_model"] = {**model, "filled_fields": filled}
+    _write(subject.folder, {**blank, **data, **values})
     return load(subject.folder)
+
+
+def delete_files(paths: list[Path]):
+    """Delete files of takes; they cannot be recovered. OSError at the first failure."""
+    for path in paths:
+        path.unlink(missing_ok=True)

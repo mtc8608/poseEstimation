@@ -1,0 +1,876 @@
+"""
+lib/kinematics.py
+
+The kinematic body model of a person and the fit of their body lengths:
+
+    Body             MuJoCo model with the person's lengths; forward kinematics
+    SwingTwistLimit  mink limit of the ball joints
+    ReprojectionTask mink task: image points
+    DepthTask        mink task: MediaPipe depth relative to the hips
+    clamp            put a configuration inside the joint limits
+    to_state         configuration -> the values of constants.STATE_COLUMNS
+    read_take        the calibration frames of a raw CSV
+    fit              lengths of a person from calibration takes, as ratios
+    comparison       a fitted model next to the literature
+
+World axes are the camera's: metres, x right, y down, z away from the camera.
+A body's axes at the zero pose of someone facing the camera are the same: x to the
+person's left, y down, z backwards. Zero is the anatomical position. Joint angles
+are positive for flexion (ankle: dorsiflexion), abduction, lateral flexion to the
+left, internal rotation, trunk or neck rotation to the left, pronation, radial
+deviation and inversion. Ball joints are R = swing * twist: the twist about the
+bone, the swing a rotation vector perpendicular to it.
+
+No user interface here, and no file is written. Fixed values are in constants.py.
+"""
+
+import csv
+import math
+from datetime import datetime
+from functools import lru_cache
+from pathlib import Path
+
+import mink
+import mujoco
+import numpy as np
+
+import constants as C
+
+SIDES = ("left", "right")
+
+# Image points the model is fitted to: raw MediaPipe joints, each also a site.
+SITES = [f"{side}_{part}" for side in SIDES for part in (
+    "ear", "shoulder", "elbow", "wrist", "pinky", "index", "hip", "knee", "ankle",
+    "heel", "foot_index")]
+
+# Body lengths, in the order of the fit's parameter vector (metres there).
+LENGTHS = ["shoulder_width", "hip_width", "torso", "neck", "head_width"] + [
+    f"{part}_{side}" for part in ("upper_arm", "forearm", "thigh", "shank")
+    for side in SIDES] + ["hand", "hand_width", "ankle_height", "heel", "foot"]
+
+
+def _part(name: str) -> str:
+    """Length or joint name without its side."""
+    for side in SIDES:
+        name = name.removesuffix(f"_{side}").removeprefix(f"{side}_")
+    return name
+
+
+# ----------------------------------------------------------------------------
+# Rotations
+# ----------------------------------------------------------------------------
+def _hat(v):
+    return np.array([[0, -v[2], v[1]], [v[2], 0, -v[0]], [-v[1], v[0], 0]])
+
+
+def _quat_to_rotvec(q):
+    """Rotation vector of a unit quaternion (w, x, y, z), angle in [0, pi]."""
+    q = q if q[0] >= 0 else -q
+    s = np.linalg.norm(q[1:])
+    return 2 * q[1:] if s < 1e-9 else q[1:] * (2 * math.atan2(s, q[0]) / s)
+
+
+def _rotvec_to_quat(v):
+    a = np.linalg.norm(v)
+    if a < 1e-12:
+        return np.array([1.0, 0, 0, 0])
+    return np.concatenate([[math.cos(a / 2)], math.sin(a / 2) * v / a])
+
+
+def _quat_mul(a, b):
+    out = np.empty(4)
+    mujoco.mju_mulQuat(out, a, b)
+    return out
+
+
+def _right_jacobian_inv(v):
+    """d rotvec / d right perturbation, at the rotation vector v."""
+    a = np.linalg.norm(v)
+    h = _hat(v)
+    if a < 1e-4:
+        return np.eye(3) + h / 2 + h @ h / 12
+    if a > math.pi - 1e-3:      # near the cut: the plain approximation
+        return np.eye(3)
+    return np.eye(3) + h / 2 + (1 / a ** 2 - (1 + math.cos(a)) / (2 * a * math.sin(a))) * h @ h
+
+
+def swing_twist(q):
+    """(swing rotation vector, twist angle) of q about y, with q = swing * twist."""
+    n = math.hypot(q[0], q[2])
+    if n < 1e-9:
+        return _quat_to_rotvec(q), 0.0
+    t = np.array([q[0] / n, 0, q[2] / n, 0])
+    if t[0] < 0:
+        t = -t
+    swing = _quat_mul(q, np.array([t[0], 0, -t[2], 0]))
+    return _quat_to_rotvec(swing), 2 * math.atan2(t[2], t[0])
+
+
+def _compose(swing, twist):
+    return _quat_mul(_rotvec_to_quat(swing),
+                     np.array([math.cos(twist / 2), 0, math.sin(twist / 2), 0]))
+
+
+# ----------------------------------------------------------------------------
+# Camera
+# ----------------------------------------------------------------------------
+class Camera:
+    """Pinhole camera without distortion, from the field of view."""
+
+    def __init__(self, w: int, h: int, hfov_deg: float):
+        self.f = w / 2 / math.tan(math.radians(hfov_deg) / 2)
+        self.c = np.array([w / 2, h / 2])
+
+    def project(self, p):
+        """Pixels of the points p (N, 3), and d pixel / d point (N, 2, 3)."""
+        z = np.maximum(p[:, 2], 0.1)
+        uv = self.f * p[:, :2] / z[:, None]
+        d = np.zeros((len(p), 2, 3))
+        d[:, 0, 0] = d[:, 1, 1] = self.f / z
+        d[:, :, 2] = -uv / z[:, None]
+        return uv + self.c, d
+
+
+# ----------------------------------------------------------------------------
+# The body
+# ----------------------------------------------------------------------------
+class Ball:
+    """
+    A ball joint: its addresses, and the signs that turn its (swing about x, swing
+    about z, twist about y) into the angles of the CSV (swing_x, swing_y, twist).
+    """
+
+    def __init__(self, model, name, signs):
+        jid = model.joint(name).id
+        self.name = name
+        self.qadr, self.dadr = model.jnt_qposadr[jid], model.jnt_dofadr[jid]
+        self.signs = np.array(signs, dtype=float)
+        key = _part(name)
+        lo, hi = zip(*(C.KIN_LIMITS_DEG[f"{key}_{dof}"] for dof in ("swing_x", "swing_y", "twist")))
+        self.lo = np.radians([-np.inf if v is None else v for v in lo])
+        self.hi = np.radians([np.inf if v is None else v for v in hi])
+
+    def angles(self, quat):
+        swing, twist = swing_twist(quat)
+        return self.signs * (swing[0], swing[2], twist)
+
+    def quat(self, angles):
+        a = self.signs * angles
+        return _compose(np.array([a[0], 0, a[1]]), a[2])
+
+    def swing_ratio(self, angles):
+        """Position in the elliptical swing cone; 1 is its edge."""
+        semi = np.where(angles[:2] >= 0, self.hi[:2], -self.lo[:2])
+        return float(np.hypot(*(angles[:2] / semi)))
+
+
+class Body:
+    """
+    The MuJoCo model. The lengths only enter through offsets that are linear in
+    them, kept in self.offsets, so they can be changed in place and differentiated.
+    """
+
+    def __init__(self, lengths: dict):
+        """lengths: the LENGTHS in metres."""
+        spec = mujoco.MjSpec()
+        self.offsets = []     # (element name, is it a body, length, direction)
+
+        def add(parent, name, joints, *offsets):
+            body = parent.add_body(name=name, mass=1.0, inertia=[0.01] * 3)
+            self.offsets += [(name, True, key, np.array(d, float)) for key, d in offsets]
+            for jname, axis, low_high in joints:
+                if axis is None:
+                    body.add_joint(name=jname, type=mujoco.mjtJoint.mjJNT_BALL)
+                else:
+                    lo, hi = low_high
+                    body.add_joint(name=jname, type=mujoco.mjtJoint.mjJNT_HINGE, axis=axis,
+                                   limited=mujoco.mjtLimited.mjLIMITED_TRUE,
+                                   range=[lo, hi])     # degrees: MjSpec's default
+            return body
+
+        def site(body, name, *offsets):
+            body.add_site(name=name)
+            self.offsets += [(name, False, key, np.array(d, float)) for key, d in offsets]
+
+        def hinge(side, name, axis):
+            return f"{side}_{name}", axis, C.KIN_LIMITS_DEG[name]
+
+        pelvis = spec.worldbody.add_body(name="pelvis", mass=1.0, inertia=[0.01] * 3)
+        pelvis.add_freejoint(name="root")
+        trunk = add(pelvis, "trunk", [("trunk", None, None)])
+        head = add(trunk, "head", [("neck", None, None)], ("torso", (0, -1, 0)))
+        for side, s in (("left", 1), ("right", -1)):
+            site(head, f"{side}_ear", ("neck", (0, -1, 0)), ("head_width", (s / 2, 0, 0)))
+
+            upper = add(trunk, f"{side}_upper_arm", [(f"{side}_shoulder", None, None)],
+                        ("torso", (0, -1, 0)), ("shoulder_width", (s / 2, 0, 0)))
+            site(upper, f"{side}_shoulder")
+            fore = add(upper, f"{side}_forearm",
+                       [hinge(side, "elbow_flexion", (-1, 0, 0)),
+                        hinge(side, "forearm_twist", (0, s, 0))],
+                       (f"upper_arm_{side}", (0, 1, 0)))
+            site(fore, f"{side}_elbow")
+            hand = add(fore, f"{side}_hand",
+                       [hinge(side, "wrist_flexion", (-1, 0, 0)),
+                        hinge(side, "wrist_deviation", (0, 0, -s))],
+                       (f"forearm_{side}", (0, 1, 0)))
+            site(hand, f"{side}_wrist")
+            for name, t in (("index", 1), ("pinky", -1)):    # the thumb side is lateral
+                site(hand, f"{side}_{name}", ("hand", (0, 1, 0)),
+                     ("hand_width", (s * t / 2, 0, 0)))
+
+            thigh = add(pelvis, f"{side}_thigh", [(f"{side}_hip", None, None)],
+                        ("hip_width", (s / 2, 0, 0)))
+            site(thigh, f"{side}_hip")
+            shank = add(thigh, f"{side}_shank", [hinge(side, "knee_flexion", (1, 0, 0))],
+                        (f"thigh_{side}", (0, 1, 0)))
+            site(shank, f"{side}_knee")
+            foot = add(shank, f"{side}_foot",
+                       [hinge(side, "ankle_flexion", (-1, 0, 0)),
+                        hinge(side, "ankle_inversion", (0, 0, s))],
+                       (f"shank_{side}", (0, 1, 0)))
+            site(foot, f"{side}_ankle")
+            site(foot, f"{side}_heel", ("ankle_height", (0, 1, 0)), ("heel", (0, 0, 1)))
+            site(foot, f"{side}_foot_index", ("ankle_height", (0, 1, 0)), ("foot", (0, 0, -1)))
+
+        self.model = spec.compile()
+        # Compiled with the sites at their bodies' origins, which MuJoCo remembers and
+        # would use instead of the positions that set_lengths gives them.
+        self.model.site_sameframe[:] = mujoco.mjtSameFrame.mjSAMEFRAME_NONE
+        self.data = mujoco.MjData(self.model)
+        m = self.model
+        self.nv = m.nv
+        self.site_ids = np.array([m.site(name).id for name in SITES])
+
+        # Angle signs: see the module docstring. (x, z, y) as in Ball.angles.
+        self.balls = [Ball(m, "trunk", (1, 1, -1)), Ball(m, "neck", (1, 1, -1))]
+        for side, s in (("left", 1), ("right", -1)):
+            for joint in ("shoulder", "hip"):
+                self.balls.append(Ball(m, f"{side}_{joint}", (-1, -s, s)))
+        self.hinges = [j for j in range(m.njnt) if m.jnt_type[j] == mujoco.mjtJoint.mjJNT_HINGE]
+        self.hinge_q = m.jnt_qposadr[self.hinges]
+        self.hinge_d = m.jnt_dofadr[self.hinges]
+        self.hinge_range = m.jnt_range[self.hinges]
+
+        # The body whose frame an offset is in, and whether it moves each site.
+        self._terms = []
+        for name, is_body, key, d in self.offsets:
+            if is_body:
+                bid = m.body(name).id
+                frame = m.body_parentid[bid]
+                moves = [self._below(m.site_bodyid[s], bid) for s in self.site_ids]
+            else:
+                sid = m.site(name).id
+                frame = m.site_bodyid[sid]
+                moves = [s == sid for s in self.site_ids]
+            self._terms.append((LENGTHS.index(key), frame, d, np.array(moves)))
+        self.set_lengths(np.array([lengths[k] for k in LENGTHS]))
+
+    def _below(self, body, ancestor):
+        while body > 0:
+            if body == ancestor:
+                return True
+            body = self.model.body_parentid[body]
+        return False
+
+    def set_lengths(self, x):
+        """x: the LENGTHS in metres, as a vector."""
+        self.x = np.array(x, float)
+        pos = {}
+        for name, is_body, key, d in self.offsets:
+            pos.setdefault((name, is_body), np.zeros(3))
+            pos[name, is_body] += self.x[LENGTHS.index(key)] * d
+        for (name, is_body), p in pos.items():
+            if is_body:
+                self.model.body(name).pos[:] = p
+            else:
+                self.model.site(name).pos[:] = p
+
+    def zero(self):
+        return self.model.qpos0.copy()
+
+    def points(self, q, jacobian=False, data=None):
+        """
+        Positions of SITES (N, 3); with jacobian also d / dq (N, 3, nv) and
+        d / d lengths (N, 3, len(LENGTHS)).
+        """
+        d = self.data if data is None else data
+        if data is None:
+            d.qpos[:] = q
+            mujoco.mj_kinematics(self.model, d)
+            mujoco.mj_comPos(self.model, d)
+        p = d.site_xpos[self.site_ids].copy()
+        if not jacobian:
+            return p
+        jq = np.empty((len(p), 3, self.nv))
+        for i, s in enumerate(self.site_ids):
+            mujoco.mj_jacSite(self.model, d, jq[i], None, s)
+        jl = np.zeros((len(p), 3, len(LENGTHS)))
+        for k, frame, direction, moves in self._terms:
+            jl[moves, :, k] += d.xmat[frame].reshape(3, 3) @ direction
+        return p, jq, jl
+
+    def integrate(self, q, dq):
+        out = q.copy()
+        mujoco.mj_integratePos(self.model, out, dq, 1.0)
+        return out
+
+
+# ----------------------------------------------------------------------------
+# Joint limits
+# ----------------------------------------------------------------------------
+def clamp(body: Body, q):
+    """q with every joint inside its limits."""
+    q = q.copy()
+    q[body.hinge_q] = np.clip(q[body.hinge_q], body.hinge_range[:, 0], body.hinge_range[:, 1])
+    for ball in body.balls:
+        old = q[ball.qadr:ball.qadr + 4]
+        a = ball.angles(old)
+        ratio = ball.swing_ratio(a)
+        new = a.copy()
+        if ratio > 1:
+            new[:2] /= ratio
+        new[2] = np.clip(a[2], ball.lo[2], ball.hi[2])
+        if not np.array_equal(new, a):
+            q[ball.qadr:ball.qadr + 4] = ball.quat(new)
+    return q
+
+
+class SwingTwistLimit(mink.Limit):
+    """First-order limits of the ball joints; clamp() removes what is left over."""
+
+    EPS = 1e-5
+
+    def __init__(self, body: Body):
+        self.body = body
+
+    def compute_qp_inequalities(self, configuration, dt):
+        del dt
+        rows, bounds = [], []
+
+        for ball in self.body.balls:
+            quat = configuration.q[ball.qadr:ball.qadr + 4]
+
+            def values(q):
+                a = ball.angles(q)
+                return np.array([ball.swing_ratio(a), a[2]])
+
+            at = values(quat)
+            grad = np.empty((2, 3))
+            for k in range(3):
+                step = np.zeros(3)
+                step[k] = self.EPS
+                grad[:, k] = (values(_quat_mul(quat, _rotvec_to_quat(step))) - at) / self.EPS
+            if np.abs(grad).max() > 100:      # at the wrap of an angle: no usable slope
+                continue
+            for sign, g, value, limit in ((1, grad[0], at[0], 1.0),
+                                          (1, grad[1], at[1], ball.hi[2]),
+                                          (-1, grad[1], at[1], ball.lo[2])):
+                if np.isfinite(limit):
+                    row = np.zeros(self.body.nv)
+                    row[ball.dadr:ball.dadr + 3] = sign * g
+                    rows.append(row)
+                    bounds.append(max(0.0, sign * (limit - value)))
+        if not rows:
+            return mink.Constraint()
+        return mink.Constraint(G=np.array(rows), h=np.array(bounds))
+
+
+# ----------------------------------------------------------------------------
+# One frame of observations, and its residuals
+# ----------------------------------------------------------------------------
+class Frame:
+    """Observed SITES: pixels (N, 2), world metres (N, 3) and score (N,)."""
+
+    def __init__(self, px, world, score):
+        self.px, self.world = px, world
+        self.weight = np.where(score >= C.FIT_MIN_SCORE, np.sqrt(np.clip(score, 0, 1)), 0.0)
+
+
+_HIPS = [SITES.index("left_hip"), SITES.index("right_hip")]
+
+
+def _pixel_residual(p, jq, jl, frame, camera):
+    """Residual in SDs (N, 2) and its derivatives."""
+    uv, d = camera.project(p)
+    k = frame.weight[:, None] / C.FIT_SD_PX
+    return (uv - frame.px) * k, (d @ jq) * k[..., None], (d @ jl) * k[..., None]
+
+
+def _depth_residual(p, jq, jl, frame):
+    """Depth relative to the hips against MediaPipe's, in SDs (N,)."""
+    k = frame.weight / C.FIT_SD_DEPTH_M
+    z, zq, zl = p[:, 2], jq[:, 2], jl[:, 2]
+    r = (z - z[_HIPS].mean()) - (frame.world[:, 2] - frame.world[_HIPS, 2].mean())
+    return (r * k, (zq - zq[_HIPS].mean(0)) * k[:, None], (zl - zl[_HIPS].mean(0)) * k[:, None])
+
+
+def _huber(r):
+    """Weights that make least squares robust; r is (N,) of residual sizes."""
+    return np.sqrt(np.minimum(1.0, C.FIT_HUBER / np.maximum(r, 1e-9)))
+
+
+def _huber_cost(r):
+    d = C.FIT_HUBER
+    return float(np.where(r <= d, r ** 2, 2 * d * r - d ** 2).sum())
+
+
+class _SiteTask(mink.Task):
+    """Shared part of the two tasks below; the target is set every frame."""
+
+    def __init__(self, body: Body, size: int, lm_damping: float = 1e-3):
+        super().__init__(cost=np.ones(size), gain=1.0, lm_damping=lm_damping)
+        self.body = body
+        self.frame = None
+
+    def _evaluate(self, configuration):
+        return self._residual(*self.body.points(configuration.q, True, configuration.data))
+
+    def compute_error(self, configuration):
+        return self._evaluate(configuration)[0]
+
+    def compute_jacobian(self, configuration):
+        return self._evaluate(configuration)[1]
+
+    def compute_qp_residual(self, configuration):
+        r, j = self._evaluate(configuration)     # once for both
+        return self._weighted_residual(r, j)
+
+
+class ReprojectionTask(_SiteTask):
+    """Distance in the image between the model's points and the observed ones."""
+
+    def __init__(self, body: Body, camera: Camera):
+        super().__init__(body, 2 * len(SITES))
+        self.camera = camera
+
+    def _residual(self, p, jq, jl):
+        r, j, _ = _pixel_residual(p, jq, jl, self.frame, self.camera)
+        w = _huber(np.linalg.norm(r, axis=1))
+        return (r * w[:, None]).ravel(), (j * w[:, None, None]).reshape(-1, self.body.nv)
+
+
+class DepthTask(_SiteTask):
+    """Depth of the points relative to the hips, weak and robust."""
+
+    def __init__(self, body: Body):
+        super().__init__(body, len(SITES))
+
+    def _residual(self, p, jq, jl):
+        r, j, _ = _depth_residual(p, jq, jl, self.frame)
+        w = _huber(np.abs(r))
+        return r * w, j * w[:, None]
+
+
+def _pose_prior(body: Body, q):
+    """Residual (n,) pulling the joint angles to zero, and d / dq (n, nv)."""
+    def sd(name):
+        part = _part(name)
+        for key, value in C.FIT_SD_POSE_DEG.items():
+            if part.startswith(key):
+                return math.radians(value)
+        return math.radians(C.FIT_SD_POSE_DEFAULT_DEG)
+
+    rows, jac = [], []
+    for ball in body.balls:
+        v = _quat_to_rotvec(q[ball.qadr:ball.qadr + 4])
+        j = np.zeros((3, body.nv))
+        j[:, ball.dadr:ball.dadr + 3] = _right_jacobian_inv(v)
+        rows.append(v / sd(ball.name))
+        jac.append(j / sd(ball.name))
+    j = np.zeros((len(body.hinges), body.nv))
+    scale = np.array([1 / sd(body.model.joint(h).name) for h in body.hinges])
+    j[np.arange(len(body.hinges)), body.hinge_d] = scale
+    rows.append(q[body.hinge_q] * scale)
+    jac.append(j)
+    return np.concatenate(rows), np.vstack(jac)
+
+
+def _init_root(body: Body, frame: Frame, camera: Camera):
+    """Configuration at the zero pose, put and turned where the torso is seen."""
+    w = {name: frame.world[SITES.index(name)] for name in SITES}
+    px = {name: frame.px[SITES.index(name)] for name in SITES}
+    hips = (w["left_hip"] + w["right_hip"]) / 2
+    x = w["left_hip"] - w["right_hip"] + w["left_shoulder"] - w["right_shoulder"]
+    y = hips - (w["left_shoulder"] + w["right_shoulder"]) / 2
+    y = y / np.linalg.norm(y)
+    x = x - (x @ y) * y
+    x = x / np.linalg.norm(x)
+    rot = np.column_stack([x, y, np.cross(x, y)])
+
+    mid_hip = (px["left_hip"] + px["right_hip"]) / 2
+    mid_shoulder = (px["left_shoulder"] + px["right_shoulder"]) / 2
+    # Image sizes of torso and shoulders together give the distance, also when
+    # one of them is foreshortened.
+    torso, width = body.x[LENGTHS.index("torso")], body.x[LENGTHS.index("shoulder_width")]
+    size = math.hypot(torso * np.linalg.norm(rot[:2, 1]), width * np.linalg.norm(rot[:2, 0]))
+    seen = math.hypot(np.linalg.norm(mid_hip - mid_shoulder),
+                      np.linalg.norm(px["left_shoulder"] - px["right_shoulder"]))
+    z = camera.f * size / max(seen, 1.0)
+    q = body.zero()
+    q[:3] = [*((mid_hip - camera.c) * z / camera.f), z]
+    mujoco.mju_mat2Quat(q[3:7], rot.ravel())
+    return q
+
+
+# ----------------------------------------------------------------------------
+# State columns
+# ----------------------------------------------------------------------------
+def to_state(body: Body, q) -> dict:
+    """The values of constants.STATE_COLUMNS for a configuration."""
+    out = dict(zip(C.STATE_COLUMNS[:3], q[:3]))
+    root = q[3:7] if q[3] >= 0 else -q[3:7]
+    out.update(zip(C.STATE_COLUMNS[3:7], root / np.linalg.norm(root)))
+    for ball in body.balls:
+        a = np.degrees(ball.angles(q[ball.qadr:ball.qadr + 4]))
+        out.update((f"q_{ball.name}_{dof}_deg", v)
+                   for dof, v in zip(("swing_x", "swing_y", "twist"), a))
+    for h, adr in zip(body.hinges, body.hinge_q):
+        out[f"q_{body.model.joint(h).name}_deg"] = math.degrees(q[adr])
+    return {name: float(out[name]) for name in C.STATE_COLUMNS}
+
+
+# ----------------------------------------------------------------------------
+# Reading calibration takes
+# ----------------------------------------------------------------------------
+class Take:
+    """
+    The spread frames of a calibration take, the size of its image and the camera's
+    horizontal field of view, None to use the one for all takes (fit's hfov_deg).
+    """
+
+    def __init__(self, name, frames, w, h, hfov_deg=None):
+        self.name, self.frames, self.w, self.h = name, frames, w, h
+        self.hfov_deg = hfov_deg
+
+
+def read_take(path) -> Take:
+    """
+    A take by its raw CSV. ValueError if it is not a usable MediaPipe take, OSError
+    if it cannot be read.
+    """
+    path = Path(path)
+    index = {name: i for i, name in enumerate(SITES)}
+    found = {}       # frame -> [px, world, score]
+    sizes = []       # image size, from pixels / normalised
+    with open(path, newline="") as f:
+        reader = csv.DictReader(f)
+        if reader.fieldnames != C.RAW_CSV_HEADER:
+            raise ValueError(f"{path.name}: not a raw CSV of a take")
+        try:
+            for row in reader:
+                if row["model"] != C.CALIB_MODEL:
+                    raise ValueError(f"recorded with {row['model']}, not MediaPipe")
+                i = index.get(row["joint"])
+                if i is None:
+                    continue
+                px, world, score = found.setdefault(int(row["frame"]), (
+                    np.full((len(SITES), 2), np.nan), np.full((len(SITES), 3), np.nan),
+                    np.zeros(len(SITES))))
+                px[i] = float(row["x_px"]), float(row["y_px"])
+                world[i] = [float(row[f"world_{a}_m"]) for a in "xyz"]
+                score[i] = float(row["score"])
+                if abs(float(row["x_norm"])) > 0.1 and abs(float(row["y_norm"])) > 0.1:
+                    sizes.append((px[i, 0] / float(row["x_norm"]),
+                                  px[i, 1] / float(row["y_norm"])))
+        except (KeyError, TypeError, ValueError) as err:
+            raise ValueError(f"{path.name}: {err}") from None
+    good = [k for k, (px, world, _) in sorted(found.items())
+            if np.isfinite(px).all() and np.isfinite(world).all()]
+    if len(good) < 2 or not sizes:
+        raise ValueError(f"{path.name}: no frames with a person")
+    picked = [good[i] for i in
+              np.unique(np.linspace(0, len(good) - 1, min(C.FIT_FRAMES, len(good))).astype(int))]
+    w, h = np.median(np.array(sizes), axis=0)
+    return Take(path.name, [Frame(*found[k]) for k in picked], round(float(w)), round(float(h)))
+
+
+# ----------------------------------------------------------------------------
+# Fitting the lengths
+# ----------------------------------------------------------------------------
+@lru_cache(maxsize=4)
+def _references(path):
+    """(measure, reference, sex) -> (mean, sd or None) of the ratio file."""
+    with open(path, newline="", encoding="utf-8") as f:
+        return {(r["measure"], r["reference"], r["sex"]):
+                (float(r["mean"]), float(r["sd"]) if r["sd"] else None)
+                for r in csv.DictReader(f)}
+
+
+def _reference(measure, reference, sex):
+    """(mean, SD) for a sex; both sexes pooled when it is neither or not given."""
+    table = _references(C.RATIO_REFERENCES)
+    m, f = (table[measure, reference, s] for s in "MF")
+    if sex in ("male", "female"):
+        return m if sex == "male" else f
+    return (m[0] + f[0]) / 2, math.sqrt((m[1] ** 2 + f[1] ** 2) / 2 + (m[0] - f[0]) ** 2 / 4)
+
+
+def literature(sex) -> dict:
+    """
+    (mean, SD) of the ratio to body of the LENGTHS that the literature has, with
+    the shoulder moved from the acromion to the joint centre.
+    """
+    off = C.ACROMION_OFFSET_RATIO
+    shift = {"torso": -off, "upper_arm": -off, "shoulder_width": -off, "neck": off}
+    out = {}
+    for key in LENGTHS:
+        part = _part(key)
+        if part in C.GUESSED_RATIOS:
+            continue
+        mean, sd = _reference(part, "body", sex)
+        out[key] = ((mean + shift.get(part, 0.0)) / (1 - off), sd / (1 - off))
+    return out
+
+
+def length_priors(sex) -> dict:
+    """(mean, SD) of the ratio to body of every length."""
+    known = literature(sex)
+    return {key: (known[key][0], math.hypot(known[key][1], C.SD_ENDPOINT_RATIO))
+            if key in known else C.GUESSED_RATIOS[_part(key)] for key in LENGTHS}
+
+
+# body = torso + thigh + shank, the legs averaged.
+_BODY = np.zeros(len(LENGTHS))
+_BODY[LENGTHS.index("torso")] = 1
+for _part_name in ("thigh", "shank"):
+    for _side in SIDES:
+        _BODY[LENGTHS.index(f"{_part_name}_{_side}")] = 0.5
+
+
+def _seen_body(takes):
+    """body in MediaPipe's own metres: the median over the frames."""
+    def at(frame, name):
+        return frame.world[SITES.index(name)]
+    lengths = []
+    for take in takes:
+        for f in take.frames:
+            shoulders = (at(f, "left_shoulder") + at(f, "right_shoulder")) / 2
+            hips = (at(f, "left_hip") + at(f, "right_hip")) / 2
+            legs = [np.linalg.norm(at(f, f"{s}_hip") - at(f, f"{s}_knee"))
+                    + np.linalg.norm(at(f, f"{s}_knee") - at(f, f"{s}_ankle")) for s in SIDES]
+            lengths.append(np.linalg.norm(shoulders - hips) + sum(legs) / 2)
+    return float(np.median(lengths))
+
+
+def comparison(model: dict) -> list[dict]:
+    """
+    One dict per length of a kinematic_model block: key, ratio and cm with their
+    SDs, the literature's ratio (lit, lit_sd; None if it has none) and z, the
+    difference in SDs of the two together. Models without ratios are converted.
+    """
+    cm = model["lengths_cm"]
+    keys = [k for k in LENGTHS if k in cm]
+    body = model.get("body_cm") or float(_BODY @ [cm[k] for k in LENGTHS])
+    ratios = model.get("ratios") or {k: cm[k] / body for k in keys}
+    sds = model.get("ratio_sd") or {k: model["sd_cm"][k] / body for k in keys}
+    try:
+        known = literature(model.get("sex"))
+    except (OSError, KeyError, ValueError):
+        known = {}
+    rows = []
+    for k in keys:
+        lit, lit_sd = known.get(k, (None, None))
+        z = None if lit is None else (ratios[k] - lit) / math.hypot(lit_sd, sds[k])
+        rows.append({"key": k, "ratio": ratios[k], "ratio_sd": sds[k], "cm": cm[k],
+                     "sd_cm": sds[k] * body, "lit": lit, "lit_sd": lit_sd, "z": z,
+                     "body_cm": body})
+    return rows
+
+
+class _Fit:
+    """The least-squares problem: shared lengths x and one configuration per frame."""
+
+    def __init__(self, takes, sex, hfov_deg):
+        self.items = []         # (frame, camera, weight of the data terms)
+        for take in takes:
+            camera = Camera(take.w, take.h, take.hfov_deg or hfov_deg)
+            weight = math.sqrt(min(1.0, C.FIT_EFFECTIVE_FRAMES / len(take.frames)))
+            self.items += [(frame, camera, weight) for frame in take.frames]
+        # Images do not show the scale, and the result is only used as ratios: the
+        # scale is MediaPipe's, so that its depths fit, and is held there.
+        self.scale = _seen_body(takes)
+        priors = np.array([length_priors(sex)[k] for k in LENGTHS])
+        self.prior, self.prior_sd = (priors * self.scale).T
+        self.body = Body(dict(zip(LENGTHS, self.prior)))
+
+        # Linear terms on the lengths: (row, target, SD).
+        self.linear = [(_BODY, self.scale, 1e-3 * self.scale)]
+        for part in ("upper_arm", "forearm", "thigh", "shank"):
+            row = np.zeros(len(LENGTHS))
+            row[LENGTHS.index(f"{part}_left")], row[LENGTHS.index(f"{part}_right")] = 1, -1
+            self.linear.append((row, 0.0, C.SD_LEFT_RIGHT_RATIO * self.scale))
+
+    def length_terms(self, x):
+        """Residual and Jacobian of everything that only involves the lengths."""
+        r = [(x - self.prior) / self.prior_sd]
+        j = [np.diag(1 / self.prior_sd)]
+        for row, target, sd in self.linear:
+            r.append([(row @ x - target) / sd])
+            j.append(row[None] / sd)
+        return np.concatenate(r), np.vstack(j)
+
+    def frame_cost(self, q, item):
+        frame, camera, weight = item
+        p = self.body.points(q)
+        uv, _ = camera.project(p)
+        r2 = np.linalg.norm(uv - frame.px, axis=1) * frame.weight / C.FIT_SD_PX
+        z = p[:, 2]
+        rz = ((z - z[_HIPS].mean()) - (frame.world[:, 2] - frame.world[_HIPS, 2].mean())) \
+            * frame.weight / C.FIT_SD_DEPTH_M
+        prior, _ = _pose_prior(self.body, q)
+        return weight ** 2 * (_huber_cost(r2) + _huber_cost(np.abs(rz)) + prior @ prior)
+
+    def cost(self, x, qs):
+        self.body.set_lengths(x)
+        r, _ = self.length_terms(x)
+        return r @ r + sum(self.frame_cost(q, item) for q, item in zip(qs, self.items))
+
+    def frame_system(self, q, item):
+        """Residual and Jacobians (d / dq, d / d lengths) of one frame."""
+        frame, camera, weight = item
+        p, jq, jl = self.body.points(q, True)
+        r2, jq2, jl2 = _pixel_residual(p, jq, jl, frame, camera)
+        w2 = _huber(np.linalg.norm(r2, axis=1))[:, None]
+        rz, jqz, jlz = _depth_residual(p, jq, jl, frame)
+        wz = _huber(np.abs(rz))
+        prior, jprior = _pose_prior(self.body, q)
+        n = len(LENGTHS)
+        r = np.concatenate([(r2 * w2).ravel(), rz * wz, prior])
+        a = np.vstack([(jq2 * w2[..., None]).reshape(-1, self.body.nv), jqz * wz[:, None], jprior])
+        b = np.vstack([(jl2 * w2[..., None]).reshape(-1, n), jlz * wz[:, None],
+                       np.zeros((len(prior), n))])
+        return r * weight, a * weight, b * weight
+
+    def normal(self, x, qs, damping):
+        """
+        Step (lengths, one per frame) and the lengths' information matrix, the
+        frames eliminated from it (Schur complement).
+        """
+        self.body.set_lengths(x)
+        r, j = self.length_terms(x)
+        s, g = j.T @ j, j.T @ r
+        blocks = []
+        for q, item in zip(qs, self.items):
+            r, a, b = self.frame_system(q, item)
+            aa = a.T @ a
+            aa[np.diag_indices_from(aa)] += damping * np.maximum(np.diag(aa), 1e-6) + 1e-9
+            ab, ar = a.T @ b, a.T @ r
+            solved = np.linalg.solve(aa, np.column_stack([ab, ar]))
+            s += b.T @ b - ab.T @ solved[:, :-1]
+            g += b.T @ r - ab.T @ solved[:, -1]
+            blocks.append(solved)
+        step = -np.linalg.solve(s + damping * np.diag(np.diag(s)), g)
+        return step, [-(solved[:, -1] + solved[:, :-1] @ step) for solved in blocks], s
+
+
+def _first_pose(body, frame, camera, q, iterations):
+    """Pose of a frame with the lengths fixed, by mink, starting from q."""
+    config = mink.Configuration(body.model, q)
+    reprojection, depth = ReprojectionTask(body, camera), DepthTask(body)
+    damping_task = mink.DampingTask(body.model, cost=0.1)
+    reprojection.frame = depth.frame = frame
+    limits = [mink.ConfigurationLimit(body.model), SwingTwistLimit(body)]
+    for _ in range(iterations):
+        try:
+            v = mink.solve_ik(config, [reprojection, depth, damping_task], 1.0, "daqp",
+                              damping=1e-2, limits=limits)
+        except mink.NoSolutionFound:
+            break
+        v = np.clip(v, -0.3, 0.3)          # the problem is only locally linear
+        config.update(clamp(body, body.integrate(config.q, v)))
+    return config.q.copy()
+
+
+def fit(takes, height_cm: float | None, sex, hfov_deg: float | None = None):
+    """
+    Generator: yields (fraction done, text) and finally returns the kinematic
+    model as a dict of plain JSON values (the kinematic_model block of subject.json,
+    without its version). ValueError when it cannot be fitted.
+
+    The ratios to body do not depend on the height, which only turns them into
+    the estimated centimetres; without it MediaPipe's own scale does.
+    """
+    if not takes:
+        raise ValueError("no calibration take")
+    hfov = C.CAMERA_HFOV_DEG if hfov_deg is None else hfov_deg
+    problem = _Fit(takes, sex, hfov)
+    body = problem.body
+
+    qs, n = [], len(problem.items)
+    previous = None
+    for i, item in enumerate(problem.items):
+        frame, camera, _ = item
+        fresh = previous is None or camera is not previous
+        q = _init_root(body, frame, camera) if fresh else qs[-1]
+        q = _first_pose(body, frame, camera, q, 40 if fresh else 15)
+        if not fresh:                       # a bad start must not be carried along
+            other = _first_pose(body, frame, camera, _init_root(body, frame, camera), 40)
+            q = min((q, other), key=lambda v: problem.frame_cost(v, item))
+        previous = camera
+        qs.append(q)
+        yield 0.3 * (i + 1) / n, f"Poses {i + 1} / {n}"
+
+    x, damping = problem.prior.copy(), 1e-2
+    cost = problem.cost(x, qs)
+    for k in range(C.FIT_ITERATIONS):
+        improved = False
+        for _ in range(8):
+            step, dqs, _ = problem.normal(x, qs, damping)
+            new_x = np.maximum(x + np.clip(step, -0.05, 0.05), 0.01)
+            new_qs = [clamp(body, body.integrate(q, np.clip(dq, -0.5, 0.5)))
+                      for q, dq in zip(qs, dqs)]
+            new_cost = problem.cost(new_x, new_qs)
+            if new_cost < cost:
+                improved, gain = True, (cost - new_cost) / cost
+                x, qs, cost = new_x, new_qs, new_cost
+                damping = max(damping / 5, 1e-7)
+                break
+            damping = min(damping * 5, 1e6)
+        yield 0.3 + 0.7 * (k + 1) / C.FIT_ITERATIONS, f"Lengths, step {k + 1}"
+        if not improved or gain < 1e-6:
+            break
+
+    body.set_lengths(x)
+    _, _, info = problem.normal(x, qs, 0.0)
+    size = float(_BODY @ x)
+    ratios = x / size
+    j = (np.eye(len(x)) - np.outer(ratios, _BODY)) / size     # d ratios / d lengths
+    sd = np.sqrt(np.diag(j @ np.linalg.inv(info) @ j.T))
+    if height_cm:
+        body_cm = (height_cm * _reference("body", "stature", sex)[0]
+                   * (1 - C.ACROMION_OFFSET_RATIO))
+    else:
+        body_cm = size * 100
+    errors = []
+    for q, (frame, camera, _) in zip(qs, problem.items):
+        uv, _ = camera.project(body.points(q))
+        errors.append(np.linalg.norm(uv - frame.px, axis=1)[frame.weight > 0])
+    # How far the pelvis is from upright, on average: camera tilt and lean together.
+    down = np.mean([_rotate_y(q[3:7]) for q in qs], axis=0)
+    tilt = math.degrees(math.atan2(down[2], down[1]))
+    return {
+        "created": f"{datetime.now():%Y-%m-%dT%H:%M:%S}",
+        "source_takes": [take.name for take in takes],
+        "camera_hfov_deg": hfov,
+        "take_hfov_deg": [take.hfov_deg or hfov for take in takes],
+        "height_cm": height_cm,
+        "sex": sex,
+        "ratios": {k: round(float(v), 5) for k, v in zip(LENGTHS, ratios)},
+        "ratio_sd": {k: round(float(v), 5) for k, v in zip(LENGTHS, sd)},
+        "body_cm": round(float(body_cm), 2),
+        "body_source": "height" if height_cm else "mediapipe",
+        "lengths_cm": {k: round(float(v * body_cm), 2) for k, v in zip(LENGTHS, ratios)},
+        "sd_cm": {k: round(float(v * body_cm), 2) for k, v in zip(LENGTHS, sd)},
+        "limits_deg": {k: list(v) for k, v in C.KIN_LIMITS_DEG.items()},
+        "rms_px": round(float(np.sqrt(np.mean(np.concatenate(errors) ** 2))), 2),
+        "tilt_deg": round(tilt, 1),
+        "converged": bool(not improved or gain < 1e-6),
+    }
+
+
+def _rotate_y(quat):
+    """The body's downward axis in the world."""
+    out = np.empty(3)
+    mujoco.mju_rotVecQuat(out, np.array([0.0, 1.0, 0.0]), quat)
+    return out

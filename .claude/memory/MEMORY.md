@@ -5,3 +5,5 @@
 - [Skeleton and recordings](skeleton-and-recordings.md): rationale and limits of the 18 points, raw CSV and state columns
 - [Always use main](always-use-main.md): never create a branch unless explicitly instructed
 - [Idea ledger](idea-ledger.md): brainstorm verdicts; calibration and body-model decisions of 2026-11-29
+- [Calibration plan](calibration-plan.md): approved three-stage plan; calibration takes, length fit, live IK
+- [Import and Convert plan](import-convert-plan.md): approved plan for importing phone videos and converting takes

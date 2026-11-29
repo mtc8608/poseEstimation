@@ -1,4 +1,5 @@
 /recordings/
+/exports/
 /models/
 /.venv/
 __pycache__/

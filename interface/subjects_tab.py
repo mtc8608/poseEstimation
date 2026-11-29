@@ -6,17 +6,31 @@ is of. All checking and storage is in lib/subjects.py; this file only builds the
 forms.
 
     SubjectsTab     list of individuals on the left; on the right the form with
-                    their data and the list of their takes. The individual
-                    selected in the list is the active one. The form is
-                    read-only until Edit or Add new is pressed.
-    CapturePrompt   modal window: choose an individual, or add one by name.
+                    their data, the table of their lengths and the list of
+                    their takes, which can be played, deleted or exported;
+                    outside videos can be imported as takes. The individual
+                    selected in the list is the active one. The form and the
+                    tape measurements are read-only until Edit or Add new is
+                    pressed.
+    ModelTable      the fitted lengths next to the literature, as ratios or in cm,
+                    and the tape measurements.
+    FitWindow       modal window: fits the active individual's body lengths from
+                    calibration takes, shows them and saves them on request.
+    ImportPrompt    modal window: kind, time and camera angle of a video to import.
+    ExportPrompt    modal window: format of the exported videos.
+    ProgressWindow  modal window: runs an import or export.
+    CapturePrompt   modal window: choose an individual, or add one by name, and
+                    the kind of take (constants.TAKE_KINDS).
 """
 
+import shutil
 import tkinter as tk
-from tkinter import messagebox, ttk
+from datetime import datetime
+from pathlib import Path
+from tkinter import filedialog, messagebox, ttk
 
 import constants as C
-from lib import subjects
+from lib import kinematics, subjects, video
 from interface.settings_window import ERROR_BG
 
 
@@ -29,11 +43,129 @@ def _text(value) -> str:
     return str(value)
 
 
-class SubjectsTab:
-    """on_active_changed() is called whenever the active individual changes."""
+class ModelTable:
+    """
+    The body lengths as a grid: fitted value, literature, how far apart they are, and
+    the tape measurement. A button switches the fit and the literature between ratios
+    to body and centimetres, where the literature is scaled to the person's body. The
+    tape column is always in cm; with tape_vars (field key -> StringVar) it holds entry
+    boxes, in inputs, else text.
+    """
 
-    def __init__(self, parent, on_active_changed):
+    COLUMNS = (("length", "length", 15), ("fit", "fit ± SD", 14),
+               ("lit", "literature ± SD", 15), ("diff", "difference", 10),
+               ("z", "z", 6), ("tape", "tape (cm)", 9))    # widths in characters
+
+    def __init__(self, parent, tape_vars=None):
+        self.frame = tk.Frame(parent)
+        self.data = None       # (model, typed lengths)
+        self.absolute = False
+        self.inputs = {}       # field key -> Entry
+        self.cells = {}        # (length, column) -> Label
+        top = tk.Frame(self.frame)
+        top.pack(side=tk.TOP, fill=tk.X)
+        self.title = tk.Label(top, anchor="w", font=("monospace", 11, "bold"))
+        self.title.pack(side=tk.LEFT)
+        self.btn = tk.Button(top, command=self._swap)
+        self.btn.pack(side=tk.RIGHT)
+        grid = tk.Frame(self.frame)
+        grid.pack(side=tk.TOP, anchor="w")
+        for c, (column, text, width) in enumerate(self.COLUMNS):
+            anchor = "w" if column == "length" else "e"
+            tk.Label(grid, text=text, width=width, anchor=anchor).grid(row=0, column=c)
+            for r, length in enumerate((*kinematics.LENGTHS, "body"), start=1):
+                key = subjects.length_key(length)
+                if column == "tape" and tape_vars is not None and key is not None:
+                    box = tk.Entry(grid, textvariable=tape_vars[key], width=width,
+                                   justify=tk.RIGHT)
+                    box.grid(row=r, column=c, sticky="e")
+                    self.inputs[key] = box
+                    continue
+                cell = tk.Label(grid, width=width, anchor=anchor)
+                cell.grid(row=r, column=c)
+                self.cells[length, column] = cell
+                if column == "length":
+                    cell.config(text=length.replace("_", " "))
+        self.text_colour = self.cells["body", "length"].cget("fg")
+        self.note = tk.Label(self.frame, anchor="w", justify=tk.LEFT)
+        self.note.pack(side=tk.TOP, fill=tk.X)
+        self.show(None)
+        grid.update_idletasks()
+        self.note.config(wraplength=grid.winfo_reqwidth())
+
+    def show(self, model, typed=None):
+        """Show a kinematic_model block, None for no model."""
+        self.data = None if model is None else (model, typed or {})
+        self._fill()
+
+    def _swap(self):
+        self.absolute = not self.absolute
+        self._fill()
+
+    def _put(self, length, column, text):
+        cell = self.cells.get((length, column))
+        if cell is not None:      # a tape cell may be an entry box instead
+            cell.config(text=text)
+
+    def _fill(self):
+        for (length, column), cell in self.cells.items():
+            cell.config(fg=self.text_colour)
+            if column != "length":
+                cell.config(text="")
+        self.btn.config(text="Show ratios" if self.absolute else "Show absolute (cm)",
+                        state=tk.NORMAL if self.data else tk.DISABLED)
+        self.title.config(text="Lengths (cm, estimated)" if self.absolute
+                          else "Lengths (ratio to body)")
+        if self.data is None:
+            self.note.config(text="No fitted model")
+            return
+        model, typed = self.data
+        try:
+            rows = kinematics.comparison(model)
+        except (AttributeError, KeyError, TypeError, ValueError, ZeroDivisionError):
+            self.note.config(text="The model in the file cannot be read")     # edited by hand
+            return
+        for row in rows:
+            length, lit = row["key"], row["lit"]
+            scale = row["body_cm"] if self.absolute else 1.0
+            number = "{:.1f}" if self.absolute else "{:.3f}"
+            self._put(length, "fit", f"{number} ± {number}".format(
+                row["ratio"] * scale, row["ratio_sd"] * scale))
+            self._put(length, "lit", "none" if lit is None else
+                      f"{number} ± {number}".format(lit * scale, row["lit_sd"] * scale))
+            if lit is not None:
+                self._put(length, "diff", f"{100 * (row['ratio'] / lit - 1):+.0f}%")
+            if row["z"] is not None:
+                self._put(length, "z", f"{row['z']:+.1f}")
+                if abs(row["z"]) > C.Z_WARN:
+                    for column, *_ in self.COLUMNS:
+                        if (length, column) in self.cells:
+                            self.cells[length, column].config(fg="red")
+            self._put(length, "tape", _text(typed.get(subjects.length_key(length))))
+        body = rows[0]["body_cm"] if rows else 0.0
+        self._put("body", "fit", f"{body:.1f}" if self.absolute else "1")
+        sex = {"male": "men", "female": "women"}.get(model.get("sex"), "both sexes")
+        source = {"height": "the height", "mediapipe": "MediaPipe's scale"}.get(
+            model.get("body_source"), "the old fit")
+        state = "" if model.get("converged", True) else "   NOT CONVERGED"
+        self.note.config(text=(
+            f"body = torso + thigh + shank, {body:.1f} cm from {source}   "
+            f"rms {model.get('rms_px', float('nan')):.2f} px{state}\n"
+            f"Literature: ANSUR II, {sex}, with the shoulder moved to the joint centre "
+            f"(an assumption). Red: |z| > {C.Z_WARN:g}"))
+
+
+class SubjectsTab:
+    """
+    on_active_changed() is called whenever the active individual changes,
+    on_play(path) to play the video of a take. on_import(person, path, name, hfov_deg)
+    makes a take of a video: a generator of (fraction done, text) that returns a text.
+    """
+
+    def __init__(self, parent, on_active_changed, on_play, on_import):
         self.on_active_changed = on_active_changed
+        self.on_play = on_play
+        self.on_import = on_import
         self.active = None       # Subject selected in the list, or None
         self.mode = "view"       # "view", "edit" (the active one) or "add"
         self.people = []         # Subjects in list order
@@ -58,7 +190,10 @@ class SubjectsTab:
         form = tk.Frame(right)
         form.pack(side=tk.TOP, anchor="w", pady=pad)
         self.vars, self.inputs = {}, {}     # key -> StringVar, key -> widget
-        fields = [f for f in subjects.FIELDS if f.kind != "notes"]
+        # The lengths are typed in the table.
+        lengths = {subjects.length_key(length) for length in kinematics.LENGTHS} - {None}
+        self.vars.update((key, tk.StringVar(form)) for key in lengths)
+        fields = [f for f in subjects.FIELDS if f.kind != "notes" and f.key not in lengths]
         half = (len(fields) + 1) // 2       # two columns of label + box
         for i, field in enumerate(fields):
             row, col = i % half, 2 * (i // half)
@@ -83,13 +218,31 @@ class SubjectsTab:
         self.btn_edit = tk.Button(buttons, text="Edit", width=10, command=self.edit)
         self.btn_save = tk.Button(buttons, text="Save", width=10, command=self.save)
         self.btn_cancel = tk.Button(buttons, text="Cancel", width=10, command=self.cancel)
-        for button in (self.btn_edit, self.btn_save, self.btn_cancel):
+        self.btn_fit = tk.Button(buttons, text="Fit model", width=10, command=self.fit)
+        for button in (self.btn_edit, self.btn_save, self.btn_cancel, self.btn_fit):
             button.pack(side=tk.LEFT, padx=(0, pad))
+
+        self.model_table = ModelTable(self.frame, self.vars)
+        self.inputs.update(self.model_table.inputs)
+        self.model_table.frame.pack(side=tk.LEFT, fill=tk.Y, padx=pad, pady=pad, anchor="n")
 
         self.takes_label = tk.Label(right, anchor="w")
         self.takes_label.pack(side=tk.TOP, fill=tk.X)
-        self.takes = tk.Listbox(right, exportselection=False, height=6)
+        self.takes = tk.Listbox(right, exportselection=False, height=6,
+                                selectmode=tk.EXTENDED)
         self.takes.pack(side=tk.TOP, fill=tk.BOTH, expand=True)
+        self.takes.bind("<<ListboxSelect>>", lambda _e: self._sync())
+        take_buttons = tk.Frame(right)
+        take_buttons.pack(side=tk.TOP, anchor="w", pady=(pad, 0))
+        self.btn_play = tk.Button(take_buttons, text="Play", width=10, command=self.play)
+        self.btn_delete = tk.Button(take_buttons, text="Delete", width=10,
+                                    command=self.delete_takes)
+        self.btn_import = tk.Button(take_buttons, text="Import", width=10,
+                                    command=self.import_video)
+        self.btn_export = tk.Button(take_buttons, text="Export", width=10,
+                                    command=self.export_takes)
+        for button in (self.btn_play, self.btn_delete, self.btn_import, self.btn_export):
+            button.pack(side=tk.LEFT, padx=(0, pad))
 
         self.reload()
 
@@ -167,8 +320,13 @@ class SubjectsTab:
                 box.config(bg=self.entry_bg)
 
     def _show(self):
-        """Put the active individual in the form."""
-        self._fill(self.active.data if self.active else {})
+        """Put the active individual in the form and the model table."""
+        data = self.active.data if self.active else {}
+        # Lengths copied from a fit by older versions are not tape measurements.
+        typed = subjects.typed_lengths(data)
+        self._fill({key: typed.get(key) if key in self.model_table.inputs else value
+                    for key, value in data.items()})
+        self.model_table.show(data.get("kinematic_model"))
         self._clear_errors()
         names, problem = [], ""
         try:
@@ -187,6 +345,9 @@ class SubjectsTab:
             self.takes.insert(tk.END, name)
         self.takes_label.config(text=f"Takes: {len(names)}")
 
+    def _selected_takes(self) -> list[str]:
+        return [self.takes.get(row) for row in self.takes.curselection()]
+
     def _sync(self):
         """Set the widget states from the current state, in one place."""
         editing = self.mode != "view"
@@ -199,8 +360,16 @@ class SubjectsTab:
                 self.inputs[field.key].config(state=tk.NORMAL if editing else "readonly")
         can_edit = not editing and self.active is not None and not self.active.error
         self.btn_edit.config(state=tk.NORMAL if can_edit else tk.DISABLED)
+        self.btn_fit.config(state=tk.NORMAL if can_edit else tk.DISABLED)
         for button in (self.btn_save, self.btn_cancel):
             button.config(state=tk.NORMAL if editing else tk.DISABLED)
+        chosen = [] if editing or self.active is None else self._selected_takes()
+        can_play = len(chosen) == 1 and self._video(chosen[0]).is_file()
+        self.btn_play.config(state=tk.NORMAL if can_play else tk.DISABLED)
+        self.btn_delete.config(state=tk.NORMAL if chosen else tk.DISABLED)
+        self.btn_import.config(state=tk.NORMAL if can_edit else tk.DISABLED)
+        can_export = bool(chosen) and all(self._video(name).is_file() for name in chosen)
+        self.btn_export.config(state=tk.NORMAL if can_export else tk.DISABLED)
         self.heading.config(text="New individual" if self.mode == "add"
                             else self.active.label if self.active else "No individual selected")
 
@@ -223,6 +392,7 @@ class SubjectsTab:
         if not self.confirm_discard():
             return
         self._fill({})
+        self.model_table.show(None)
         self._clear_errors()
         self._list_takes([])
         self._begin("add")
@@ -269,16 +439,433 @@ class SubjectsTab:
         self.reload()
         self.select(saved.id)
 
+    def fit(self):
+        """Pick calibration takes of the active individual and fit their lengths."""
+        was = self.active.id
+        self.reload()       # the height may have been edited in the file meanwhile
+        if self.active is None or self.active.error:
+            if not self.error.cget("text"):
+                self.error.config(text=f"The folder of {was} is gone")
+            return
+        person = self.active
+        try:
+            height = subjects.parse(next(f for f in subjects.FIELDS if f.key == "height_cm"),
+                                    person.data.get("height_cm"))
+        except ValueError as err:
+            self.error.config(text=f"Height: {err}")
+            return
+        names = filedialog.askopenfilenames(
+            parent=self.frame, title="Calibration takes to fit", initialdir=person.folder,
+            filetypes=[("Calibration takes", "calib_*.csv")])
+        try:
+            takes = self._read_takes(person, names)
+        except (OSError, ValueError) as err:
+            self.error.config(text=str(err))
+            return
+        if not takes:
+            return
+        FitWindow(self.frame, person, takes, height)
+        self.reload()
+
+    def _video(self, name: str) -> Path:
+        """Where the video of a take of the active individual is."""
+        return self.active.folder / f"{name}{C.VIDEO_EXT}"
+
+    def play(self):
+        """Play the video of the selected take."""
+        path = self._video(self._selected_takes()[0])
+        if path.is_file():
+            self.on_play(path)
+        else:
+            self._show()
+            self.error.config(text=f"{path.name} is gone")
+
+    def delete_takes(self):
+        """Delete the selected takes for good, after a confirmation."""
+        person = subjects.load(self.active.folder)     # its model may have changed
+        files, lines, sources = [], [], []
+        for name in self._selected_takes():
+            paths = subjects.take_files(person, name)
+            files += paths
+            lines.append(", ".join(path.name for path in paths) or f"{name}: no files")
+            if name in subjects.model_sources(person):
+                sources.append(name)
+        text = ("Delete these files? They cannot be recovered.\n\n" + "\n".join(lines))
+        if sources:
+            text += ("\n\nThe saved model was fitted from " + ", ".join(sources)
+                     + ". It is kept, but cannot be fitted from that again.")
+        if not messagebox.askyesno("Delete takes", text, default=messagebox.NO,
+                                   icon=messagebox.WARNING, parent=self.frame):
+            return
+        problem = ""
+        try:
+            subjects.delete_files(files)
+        except OSError as err:
+            problem = f"Could not delete: {err}"
+        self._show()
+        if problem:
+            self.error.config(text=problem)
+
+    def import_video(self):
+        """Make a take of the active individual from a video file."""
+        person = self.active
+        types = " ".join(f"*{t} *{t.upper()}" for t in C.IMPORT_TYPES)
+        chosen = filedialog.askopenfilename(parent=self.frame, title="Import video",
+                                            filetypes=[("Video", types)])
+        if not chosen:
+            return
+        path = Path(chosen)
+        try:
+            if path.suffix.lower() not in C.IMPORT_TYPES:
+                raise ValueError(f"{path.name}: not one of {', '.join(C.IMPORT_TYPES)}")
+            prompt = ImportPrompt(self.frame, person, path)
+        except (OSError, ValueError) as err:
+            self.error.config(text=f"Could not import: {err}")
+            return
+        if prompt.result is None:
+            return
+        name, hfov = prompt.result
+        self._run(f"Import into {person.label}", self.on_import(person, path, name, hfov))
+
+    def export_takes(self):
+        """Write copies of the selected takes' videos to the exports folder."""
+        person, names = self.active, self._selected_takes()
+        prompt = ExportPrompt(self.frame, names)
+        if prompt.result is None:
+            return
+        fmt, with_skeleton = prompt.result
+        try:
+            jobs = []      # (source, target, draw function or None)
+            for name in names:
+                stem, source = f"{person.id}_{name}", self._video(name)
+                jobs.append((source, C.EXPORTS_DIR / f"{stem}_{fmt}{C.VIDEO_EXT}", None))
+                if with_skeleton:
+                    jobs.append((source, C.EXPORTS_DIR / f"{stem}_skeleton_{fmt}{C.VIDEO_EXT}",
+                                 video.skeleton(person.folder / f"{name}.csv")))
+            there = [target.name for _, target, _ in jobs if target.exists()]
+            if there:
+                raise ValueError(f"already in {C.EXPORTS_DIR.name}: {', '.join(there)}")
+            C.EXPORTS_DIR.mkdir(parents=True, exist_ok=True)
+        except (OSError, ValueError) as err:
+            self.error.config(text=f"Could not export: {err}")
+            return
+        self._run(f"Export of {person.label}", self._export(jobs, fmt))
+
+    @staticmethod
+    def _export(jobs, fmt):
+        """Generator of (fraction done, text) that writes the files."""
+        for i, (source, target, draw) in enumerate(jobs):
+            yield i / len(jobs), target.name
+            if draw is None and C.VIDEO_CODECS.get(video.codec(source)) == fmt:
+                part = target.with_name(f"{target.name}{C.PART_SUFFIX}")
+                try:
+                    shutil.copyfile(source, part)     # in that format already
+                    part.rename(target)
+                finally:
+                    part.unlink(missing_ok=True)
+            else:
+                for done in video.convert(source, target, fmt, draw):
+                    yield (i + done) / len(jobs), target.name
+        return f"{len(jobs)} file{'s' if len(jobs) > 1 else ''} in {C.EXPORTS_DIR}"
+
+    def _run(self, title, steps):
+        """Run an import or export in its window, then show what there is now."""
+        window = ProgressWindow(self.frame, title, steps)
+        self._show()
+        if window.message and not self.error.cget("text"):
+            self.takes_label.config(text=f"{self.takes_label.cget('text')}   {window.message}")
+
+    @staticmethod
+    def _read_takes(person, names):
+        """The takes chosen in the dialog; either CSV of a take stands for it."""
+        raw = []
+        for path in map(Path, names):
+            stem = path.name.removesuffix(C.RAW_CSV_SUFFIX).removesuffix(".csv")
+            if path.parent.resolve() != person.folder.resolve():
+                raise ValueError(f"{path.name}: not in the folder of {person.id}")
+            if not stem.startswith("calib_"):
+                raise ValueError(f"{path.name}: not a calibration take")
+            raw.append(path.with_name(stem + C.RAW_CSV_SUFFIX))
+        takes = []
+        for path in dict.fromkeys(raw):
+            take = kinematics.read_take(path)
+            info = subjects.info(person.folder, path.name.removesuffix(C.RAW_CSV_SUFFIX))
+            take.hfov_deg = info.get("camera_hfov_deg")
+            takes.append(take)
+        return takes
+
+
+class ProgressWindow:
+    """
+    Modal window that runs steps, a generator of (fraction done, text) that may return
+    a text (message); blocks until it closes. It closes by itself when all went well;
+    closing it earlier cancels.
+    """
+
+    def __init__(self, parent, title, steps):
+        self.steps = steps
+        self.message = ""
+        pad = C.UI_PADDING
+
+        self.win = tk.Toplevel(parent)
+        self.win.title(title)
+        self.win.transient(parent.winfo_toplevel())
+        self.win.protocol("WM_DELETE_WINDOW", self.close)
+        self.bar = ttk.Progressbar(self.win, maximum=1.0, length=420)
+        self.bar.pack(side=tk.TOP, fill=tk.X, padx=pad, pady=pad)
+        self.status = tk.Label(self.win, anchor="w", justify=tk.LEFT, wraplength=420)
+        self.status.pack(side=tk.TOP, fill=tk.X, padx=pad)
+        self.btn = tk.Button(self.win, text="Cancel", width=10, command=self.close)
+        self.btn.pack(side=tk.TOP, anchor="e", padx=pad, pady=pad)
+
+        self.win.wait_visibility()     # a grab needs a visible window
+        self.win.grab_set()
+        self.job = self.win.after(1, self._step)
+        self.win.wait_window()
+
+    def _step(self):
+        """One step, then give the window time to react."""
+        self.job = None
+        try:
+            done, text = next(self.steps)
+        except StopIteration as end:
+            self.message = end.value or ""
+            self.close()
+            return
+        except Exception as err:     # files, codecs and models fail in many ways
+            self.status.config(text=f"Failed: {err}", fg="red")
+            self.btn.config(text="Close")
+            return
+        self.bar.config(value=done)
+        self.status.config(text=text)
+        self.job = self.win.after(1, self._step)
+
+    def close(self):
+        if self.job is not None:
+            self.win.after_cancel(self.job)
+        self.steps.close()
+        self.win.destroy()
+
+
+class ImportPrompt:
+    """
+    Modal window asking for the kind, time and camera angle of a video to import;
+    blocks until it closes. result is (name of the take, angle), None if cancelled. A
+    video that lies in the person's folder under a take's name keeps that name.
+    ValueError or OSError if the video cannot be used.
+    """
+
+    TIME = "%Y-%m-%d %H:%M:%S"
+
+    def __init__(self, parent, person, path):
+        self.result = None
+        w, h = video.size(path)
+        when = subjects.import_time(path)
+        inside = path.parent.resolve() == person.folder.resolve()
+        self.kept = path.stem if inside and path.suffix == C.VIDEO_EXT \
+            and subjects.take_kind(path.stem) else None
+        if self.kept and any(p.suffix == ".csv" for p in subjects.take_files(person, self.kept)):
+            raise ValueError(f"{path.name} is a take with CSVs already")
+        pad = C.UI_PADDING
+
+        self.win = tk.Toplevel(parent)
+        self.win.title(f"Import into {person.label}")
+        self.win.transient(parent.winfo_toplevel())
+        self.win.protocol("WM_DELETE_WINDOW", self.cancel)
+        tk.Label(self.win, text=f"{path.name}   {w} x {h}", anchor="w") \
+            .pack(side=tk.TOP, fill=tk.X, padx=pad, pady=pad)
+
+        state = tk.DISABLED if self.kept else tk.NORMAL
+        kinds = tk.Frame(self.win)
+        kinds.pack(side=tk.TOP, fill=tk.X, padx=pad)
+        tk.Label(kinds, text="Take").pack(side=tk.LEFT)
+        self.kind_var = tk.StringVar(self.win, value=subjects.take_kind(self.kept or "")
+                                     or next(iter(C.TAKE_KINDS)))
+        for key, name in C.TAKE_KINDS.items():
+            tk.Radiobutton(kinds, text=name, value=key, variable=self.kind_var,
+                           state=state).pack(side=tk.LEFT)
+
+        times = tk.Frame(self.win)
+        times.pack(side=tk.TOP, fill=tk.X, padx=pad, pady=pad)
+        tk.Label(times, text="Recorded at").pack(side=tk.LEFT)
+        self.time_var = tk.StringVar(self.win, value=f"{when:{self.TIME}}")
+        tk.Entry(times, textvariable=self.time_var, width=20, state=state) \
+            .pack(side=tk.LEFT, padx=pad)
+
+        angles = tk.Frame(self.win)
+        angles.pack(side=tk.TOP, fill=tk.X, padx=pad)
+        tk.Label(angles, text="Horizontal field of view (°)").pack(side=tk.LEFT)
+        preset = C.FOV_PRESETS[C.FOV_PORTRAIT if h > w else C.FOV_LANDSCAPE]
+        self.hfov_var = tk.StringVar(self.win, value=f"{preset:g}")
+        tk.Entry(angles, textvariable=self.hfov_var, width=6).pack(side=tk.LEFT, padx=pad)
+        for name, angle in C.FOV_PRESETS.items():
+            tk.Button(angles, text=f"{name} {angle:g}",
+                      command=lambda a=angle: self.hfov_var.set(f"{a:g}")).pack(side=tk.LEFT)
+
+        self.error = tk.Label(self.win, fg="red", anchor="w")
+        self.error.pack(side=tk.TOP, fill=tk.X, padx=pad)
+        buttons = tk.Frame(self.win)
+        buttons.pack(side=tk.TOP, fill=tk.X, padx=pad, pady=pad)
+        tk.Button(buttons, text="Import", width=10, command=self.start).pack(side=tk.RIGHT)
+        tk.Button(buttons, text="Cancel", width=10, command=self.cancel) \
+            .pack(side=tk.RIGHT, padx=pad)
+
+        self.win.wait_visibility()     # a grab needs a visible window
+        self.win.grab_set()
+        self.win.wait_window()
+
+    def start(self):
+        try:
+            hfov = subjects.parse(subjects.HFOV, self.hfov_var.get())
+        except ValueError as err:
+            self.error.config(text=f"{subjects.HFOV.label}: {err}")
+            return
+        name = self.kept
+        if name is None:
+            try:
+                when = datetime.strptime(self.time_var.get().strip(), self.TIME)
+            except ValueError:
+                self.error.config(text="Recorded at: must be like 2026-12-31 23:59:59")
+                return
+            name = subjects.take_name(self.kind_var.get(), when)
+        self.result = name, hfov
+        self.win.destroy()
+
+    def cancel(self):
+        self.win.destroy()
+
+
+class ExportPrompt:
+    """
+    Modal window asking for the format of exported videos; blocks until it closes.
+    result is (key of constants.VIDEO_FORMATS, also with skeleton), None if cancelled.
+    """
+
+    def __init__(self, parent, names):
+        self.result = None
+        pad = C.UI_PADDING
+
+        self.win = tk.Toplevel(parent)
+        self.win.title("Export")
+        self.win.transient(parent.winfo_toplevel())
+        self.win.protocol("WM_DELETE_WINDOW", self.cancel)
+        tk.Label(self.win, text="\n".join(names), anchor="w", justify=tk.LEFT) \
+            .pack(side=tk.TOP, fill=tk.X, padx=pad, pady=pad)
+        self.fmt_var = tk.StringVar(self.win, value=next(iter(C.VIDEO_FORMATS)))
+        for key, (name, *_) in C.VIDEO_FORMATS.items():
+            tk.Radiobutton(self.win, text=name, value=key, variable=self.fmt_var) \
+                .pack(side=tk.TOP, anchor="w", padx=pad)
+        self.skeleton_var = tk.BooleanVar(self.win, value=False)
+        tk.Checkbutton(self.win, text="Skeleton (as a second video)",
+                       variable=self.skeleton_var).pack(side=tk.TOP, anchor="w", padx=pad)
+        buttons = tk.Frame(self.win)
+        buttons.pack(side=tk.TOP, fill=tk.X, padx=pad, pady=pad)
+        tk.Button(buttons, text="Export", width=10, command=self.start).pack(side=tk.RIGHT)
+        tk.Button(buttons, text="Cancel", width=10, command=self.cancel) \
+            .pack(side=tk.RIGHT, padx=pad)
+
+        self.win.wait_visibility()     # a grab needs a visible window
+        self.win.grab_set()
+        self.win.wait_window()
+
+    def start(self):
+        self.result = self.fmt_var.get(), self.skeleton_var.get()
+        self.win.destroy()
+
+    def cancel(self):
+        self.win.destroy()
+
+
+class FitWindow:
+    """
+    Modal window that runs lib.kinematics.fit, shows the lengths and stores them
+    when Save is pressed; blocks until it closes. Closing it cancels the fit.
+    """
+
+    def __init__(self, parent, person, takes, height):
+        self.person = person
+        self.model = None
+        pad = C.UI_PADDING
+
+        self.win = tk.Toplevel(parent)
+        self.win.title(f"Fit model: {person.label}")
+        self.win.transient(parent.winfo_toplevel())
+        self.win.protocol("WM_DELETE_WINDOW", self.close)
+        tk.Label(self.win, text="  ".join(take.name for take in takes), anchor="w") \
+            .pack(side=tk.TOP, fill=tk.X, padx=pad, pady=pad)
+        self.bar = ttk.Progressbar(self.win, maximum=1.0, length=420)
+        self.bar.pack(side=tk.TOP, fill=tk.X, padx=pad)
+        self.status = tk.Label(self.win, anchor="w")
+        self.status.pack(side=tk.TOP, fill=tk.X, padx=pad)
+        self.table = ModelTable(self.win)
+        self.table.frame.pack(side=tk.TOP, padx=pad)
+        buttons = tk.Frame(self.win)
+        buttons.pack(side=tk.TOP, fill=tk.X, padx=pad, pady=pad)
+        self.btn_save = tk.Button(buttons, text="Save", width=10, command=self.save,
+                                  state=tk.DISABLED)
+        self.btn_save.pack(side=tk.RIGHT)
+        tk.Button(buttons, text="Discard", width=10, command=self.close) \
+            .pack(side=tk.RIGHT, padx=pad)
+
+        sex = person.data.get("sex")
+        self.steps = kinematics.fit(takes, height, sex)
+        self.win.wait_visibility()     # a grab needs a visible window
+        self.win.grab_set()
+        self.job = self.win.after(1, self._step)
+        self.win.wait_window()
+
+    def _step(self):
+        """One step of the fit, then give the window time to react."""
+        try:
+            done, text = next(self.steps)
+        except StopIteration as end:
+            self.job = None
+            self._show(end.value)
+            return
+        except Exception as err:     # a fit can fail numerically in many ways
+            self.job = None
+            self.status.config(text=f"Could not fit: {err}", fg="red")
+            return
+        self.bar.config(value=done)
+        self.status.config(text=text)
+        self.job = self.win.after(1, self._step)
+
+    def _show(self, model):
+        self.model = model
+        self.bar.config(value=1.0)
+        self.status.config(text=f"rms {model['rms_px']:.2f} px   tilt {model['tilt_deg']:.1f}°   "
+                                "field of view "
+                                + ", ".join(f"{a:g}°" for a in model["take_hfov_deg"])
+                                + ("" if model["converged"] else "   NOT CONVERGED"))
+        self.table.show(model, subjects.typed_lengths(self.person.data))
+        self.btn_save.config(state=tk.NORMAL)
+
+    def save(self):
+        try:
+            subjects.save_model(self.person, self.model)
+        except (OSError, ValueError) as err:
+            self.status.config(text=f"Could not save: {err}", fg="red")
+            return
+        self.close()
+
+    def close(self):
+        if self.job is not None:
+            self.win.after_cancel(self.job)
+        self.steps.close()
+        self.win.destroy()
+
 
 class CapturePrompt:
     """
-    Modal window asking whom to record; blocks until it closes. result is the
-    chosen or added individual, None if cancelled.
+    Modal window asking whom to record and for what; blocks until it closes.
+    result is the chosen or added individual, None if cancelled; kind is a key
+    of constants.TAKE_KINDS.
     """
 
     def __init__(self, parent, people, active_id):
         self.people = people
         self.result = None
+        self.kind = next(iter(C.TAKE_KINDS))
         pad = C.UI_PADDING
 
         self.win = tk.Toplevel(parent)
@@ -289,6 +876,7 @@ class CapturePrompt:
         self.listbox = tk.Listbox(self.win, exportselection=False, width=40, height=10)
         self.listbox.pack(side=tk.TOP, fill=tk.BOTH, expand=True, padx=pad, pady=pad)
         self.listbox.bind("<Double-Button-1>", self._on_double_click)
+        self.listbox.bind("<<ListboxSelect>>", lambda _e: self._show_notice())
         for i, person in enumerate(people):
             self.listbox.insert(tk.END, person.label)
             if person.id == active_id:
@@ -304,6 +892,18 @@ class CapturePrompt:
         entry.bind("<Return>", lambda _e: self.add())
         tk.Button(new, text="Add new and start", command=self.add).pack(side=tk.LEFT)
 
+        kinds = tk.Frame(self.win)
+        kinds.pack(side=tk.TOP, fill=tk.X, padx=pad)
+        tk.Label(kinds, text="Take").pack(side=tk.LEFT)
+        self.kind_var = tk.StringVar(self.win, value=self.kind)
+        for key, name in C.TAKE_KINDS.items():
+            tk.Radiobutton(kinds, text=name, value=key, variable=self.kind_var,
+                           command=self._show_notice).pack(side=tk.LEFT)
+        self.notice = tk.Label(self.win, anchor="w")
+        self.notice.pack(side=tk.TOP, fill=tk.X, padx=pad)
+        self.name_var.trace_add("write", lambda *_: self._show_notice())
+        self._show_notice()
+
         self.error = tk.Label(self.win, fg="red", anchor="w")
         self.error.pack(side=tk.TOP, fill=tk.X, padx=pad)
         buttons = tk.Frame(self.win)
@@ -316,6 +916,16 @@ class CapturePrompt:
         self.win.wait_visibility()     # a grab needs a visible window
         self.win.grab_set()
         self.win.wait_window()
+
+    def _show_notice(self):
+        """Say so when a pose take would be of someone without a kinematic model."""
+        rows = self.listbox.curselection()
+        if self.name_var.get().strip():      # someone new
+            calibrated = False
+        else:
+            calibrated = not rows or bool(self.people[rows[0]].data.get("kinematic_model"))
+        blank = self.kind_var.get() == "pose" and not calibrated
+        self.notice.config(text="Not calibrated: angles stay blank" if blank else "")
 
     def _on_double_click(self, event):
         # Below the last row Tk picks the nearest one; only a row itself counts.
@@ -355,4 +965,5 @@ class CapturePrompt:
 
     def _close(self, result):
         self.result = result
+        self.kind = self.kind_var.get()
         self.win.destroy()

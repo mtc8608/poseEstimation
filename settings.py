@@ -49,10 +49,12 @@ FIELDS = [
     Field("Paths", "MoveNet model", "MOVENET_MODEL", "file", restart=True),
     Field("Paths", "YOLO model", "YOLO_MODEL", "file", restart=True),
     Field("Paths", "Recordings folder", "RECORDINGS_DIR", "folder"),
+    Field("Paths", "Exports folder", "EXPORTS_DIR", "folder"),
 
     Field("Camera", "Camera index (/dev/videoN)", "CAMERA_INDEX", "int", 0, 63, restart=True),
     Field("Camera", "Capture width (px)", "CAPTURE_WIDTH", "int", 16, 7680, restart=True),
     Field("Camera", "Capture height (px)", "CAPTURE_HEIGHT", "int", 16, 4320, restart=True),
+    Field("Camera", "Horizontal field of view (°)", "CAMERA_HFOV_DEG", "float", 10, 170),
 
     Field("Models", "MediaPipe detection confidence", "MP_MIN_DETECTION_CONFIDENCE", "float", 0, 1, restart=True),
     Field("Models", "MediaPipe presence confidence", "MP_MIN_PRESENCE_CONFIDENCE", "float", 0, 1, restart=True),
