@@ -1,0 +1,27 @@
+---
+paths:
+  - "**/*.py"
+---
+
+# Coordinates and frames
+
+- **Infer on the unmirrored frame.** A flipped image swaps left and right. Mirror
+  only for display: draw the skeleton, then flip, then write text.
+- **Left/right** are the person's anatomical sides, not the image's.
+- **Normalised** coordinates are relative to the original frame, x right, y down.
+  Pixels are normalised times width/height.
+- **World** coordinates (MediaPipe only) are metres, origin near the mid-hip, y
+  down. Use them for joint angles, positions and speeds. They are hip-centred, so
+  they do not give the body's translation through the room.
+- **MoveNet** is 2D only (`z` and `world` are None), outputs `(y, x, score)`
+  relative to the letterboxed 192x192 input, and must be mapped back to the
+  original frame.
+- **Colour order**: OpenCV frames are BGR; MediaPipe, MoveNet and PIL need RGB.
+- **Timestamps** passed to MediaPipe (VIDEO mode) must be strictly increasing,
+  including across a switch between camera and file. `MediaPipePose.process`
+  nudges equal timestamps.
+- **Score** is MediaPipe visibility or MoveNet confidence. In arm metrics, a
+  joint below `C.ARM_SCORE_THRESHOLD` is NaN ("-" in the table, a gap in plots).
+- **Elbow angle** is unsigned with 180 = straight, so flexion = 180 - angle.
+- **Speed** smoothing restarts after a gap and across a source switch.
+- **Draw on copies.** The original frame is recorded and must not be modified.

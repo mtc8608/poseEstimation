@@ -1,0 +1,737 @@
+"""
+user_interface.py
+
+A small Tkinter window for the pose sandbox:
+
+    +-----------------------------------------------------------+
+    |  [Capture]  [Load]  [Settings]   [x] MediaPipe             |  controls
+    +------------------------------+----------------------------+
+    |                              |  arm table: wrist / elbow  |
+    |  live video: MediaPipe panel |  x, y, z (m), elbow angle, |
+    |                              |  wrist speed               |
+    +------------------------------+----------------------------+
+    |  plots: x | y | z | elbow angle | wrist speed  (over time) |  plots
+    +-----------------------------------------------------------+
+    |  fps, inference times, recording time, frames, file name  |  status
+    +-----------------------------------------------------------+
+
+Run it from the project folder with the project venv:
+
+    .venv/bin/python user_interface.py
+
+What each control does
+    (camera)             opens when the window does.
+    Capture              switches to the camera if a file was loaded, then runs
+                         a constants.COUNTDOWN_S countdown (big digit over the
+                         video); pressing it again during the countdown
+                         cancels. At zero a take starts: landmarks
+                         go to a new CSV in recordings/ and the raw camera
+                         frames (unmirrored, no overlays) to an .mp4 with the
+                         same name. The take always runs for
+                         constants.CAPTURE_DURATION_S seconds; the last
+                         constants.CAPTURE_HIGHLIGHT_S are counted down with a
+                         red digit. Load is greyed out from the click until the
+                         take ends. CSV columns are
+                         constants.CSV_HEADER, with frame and t_s
+                         counted from the start of that take; CSV frame N is
+                         video frame N.
+    Load                 releases the camera and plays a video file at its
+                         recorded speed, running the model on every frame.
+                         Frame times come from the CSV of the same name if
+                         there is one, else from the file's fps. Capture is
+                         greyed out while the file plays; at the end the last
+                         frame, table and plots stay on screen.
+    Settings             edits the numbers, toggles, paths and colours listed in
+                         settings.py and stores them in settings.json. Fields
+                         marked * apply at the next launch, the others on Save.
+                         Greyed out during the countdown and the take; Capture
+                         and Load are greyed out while the window is open.
+    MediaPipe checkbox   show or hide the skeleton. The model keeps running
+                         and recording either way.
+
+MoveNet is switched off here for now (constants.UI_RUN_MOVENET): it is not
+loaded, not run and not recorded. Setting the constant to True brings back its
+panel, checkbox and CSV rows.
+
+Arm table and plots
+    Both use MediaPipe world coordinates (metres, hips at the origin, y
+    downwards). "Hand" means the wrist landmark. The elbow angle is the angle
+    between upper arm and forearm (180 deg = straight). Wrist speed is the 3D
+    frame-to-frame speed, EMA-smoothed. Joints below
+    constants.ARM_SCORE_THRESHOLD show "-" in the table and a gap in the plots.
+    The plots scroll live over the last constants.PLOT_WINDOW_S seconds. When a
+    take starts they restart at t = 0 (the CSV's t_s); when it ends they freeze
+    on the take until Capture or Load is used again. A loaded file is plotted
+    against its own time.
+
+All the pose work lives in the lib/ folder, all fixed values in constants.py and
+the Settings window in settings_window.py; this file only builds the main window
+and calls them.
+
+How the loop works (and why there are no threads)
+    Tkinter must be driven from one thread, its "main loop". Instead of a
+    while-loop we schedule a function, _tick(), with root.after(). Each tick
+    reads one frame (camera or file), runs the model(s), draws, records, updates the labels and
+    schedules the next tick. cap.read() waits for the camera's next frame
+    (about 33 ms at 30 fps), so the window still has time to handle clicks
+    between frames. Keeping it all on one thread means nothing in here needs
+    locks.
+"""
+
+import csv                      # writing the landmark recording
+import math                     # ceil for the countdown digit
+import time                     # timestamps and fps measurement
+import tkinter as tk            # the standard-library GUI toolkit
+from datetime import datetime   # names each recording after its start time
+from pathlib import Path
+from tkinter import filedialog  # the Load dialog
+
+import cv2                      # colour conversion, flipping, joining panels
+import numpy as np
+from PIL import Image, ImageTk  # turns a numpy frame into something Tk can show
+
+# Figure + FigureCanvasTkAgg embeds matplotlib in Tk without pyplot, so no
+# global backend has to be selected.
+from matplotlib.figure import Figure
+from matplotlib.backends.backend_tkagg import FigureCanvasTkAgg
+
+import constants as C
+from lib.arm_metrics import ArmTracker
+from lib.models import MediaPipePose, MoveNetPose, PoseResult
+from lib.utils import Ema, draw_skeleton, open_camera, put_label, write_rows
+from settings_window import SettingsWindow
+
+
+class ArmTable:
+    """Grid of labels: wrist/elbow x, y, z per side, then angle and speed."""
+
+    JOINT_ROWS = [("left", "wrist"), ("right", "wrist"), ("left", "elbow"), ("right", "elbow")]
+
+    def __init__(self, parent):
+        self.frame = tk.Frame(parent)
+        font = ("monospace", 11)
+        bold = ("monospace", 11, "bold")
+        colours = {"left": C.PLOT_COLOUR_LEFT, "right": C.PLOT_COLOUR_RIGHT}
+
+        tk.Label(self.frame, text="Arm tracking (MediaPipe world, m)", font=bold) \
+            .grid(row=0, column=0, columnspan=4, sticky="w", pady=(0, 6))
+        for c, head in enumerate(["joint", "x", "y", "z"]):
+            tk.Label(self.frame, text=head, font=bold, width=12 if c == 0 else 8,
+                     anchor="w" if c == 0 else "e").grid(row=1, column=c)
+
+        # self.cells[(side, joint)] = [x_label, y_label, z_label]
+        self.cells = {}
+        for r, (side, joint) in enumerate(self.JOINT_ROWS, start=2):
+            tk.Label(self.frame, text=f"{side} {'hand' if joint == 'wrist' else joint}",
+                     font=font, fg=colours[side], anchor="w", width=12).grid(row=r, column=0)
+            self.cells[(side, joint)] = []
+            for c in range(3):
+                lbl = tk.Label(self.frame, text="-", font=font, width=8, anchor="e")
+                lbl.grid(row=r, column=c + 1)
+                self.cells[(side, joint)].append(lbl)
+
+        r0 = 2 + len(self.JOINT_ROWS)
+        tk.Label(self.frame, text="", font=font).grid(row=r0, column=0)   # spacer
+        for c, head in enumerate(["arm", "elbow °", "hand m/s"]):
+            tk.Label(self.frame, text=head, font=bold, width=12 if c == 0 else 8,
+                     anchor="w" if c == 0 else "e").grid(row=r0 + 1, column=c)
+        self.angle_cells, self.speed_cells = {}, {}
+        for r, side in enumerate(C.ARM_SIDES, start=r0 + 2):
+            tk.Label(self.frame, text=side, font=font, fg=colours[side], anchor="w",
+                     width=12).grid(row=r, column=0)
+            self.angle_cells[side] = tk.Label(self.frame, text="-", font=font, width=8, anchor="e")
+            self.angle_cells[side].grid(row=r, column=1)
+            self.speed_cells[side] = tk.Label(self.frame, text="-", font=font, width=8, anchor="e")
+            self.speed_cells[side].grid(row=r, column=2)
+
+    @staticmethod
+    def _fmt(v, spec):
+        return "-" if not np.isfinite(v) else format(v, spec)
+
+    def update(self, arm: dict):
+        for (side, joint), labels in self.cells.items():
+            for lbl, v in zip(labels, arm[side][joint]):
+                lbl.config(text=self._fmt(v, "+.3f"))
+        for side in C.ARM_SIDES:
+            self.angle_cells[side].config(text=self._fmt(arm[side]["angle"], ".1f"))
+            self.speed_cells[side].config(text=self._fmt(arm[side]["speed"], ".2f"))
+
+
+class ArmPlot:
+    """
+    Five subplots over time: wrist/elbow x, y, z; elbow angle; wrist speed.
+    Samples are kept in plain lists; redraw() rebuilds the line data.
+    """
+
+    def __init__(self, parent):
+        self.fig = Figure(figsize=C.PLOT_FIGSIZE_IN, dpi=C.PLOT_DPI)
+        axes = self.fig.subplots(1, 5)
+        self.ax_pos = axes[:3]
+        self.ax_angle, self.ax_speed = axes[3], axes[4]
+        for ax, title in zip(axes, ["x (m)", "y (m, down)", "z (m)", "elbow angle (°)",
+                                    "hand speed (m/s)"]):
+            ax.set_title(title, fontsize=9)
+            ax.tick_params(labelsize=7)
+            ax.set_xlabel("t (s)", fontsize=8)
+            ax.grid(True, alpha=0.3)
+
+        col = {"left": C.PLOT_COLOUR_LEFT, "right": C.PLOT_COLOUR_RIGHT}
+        # self.pos_lines[(side, joint)][axis] -> Line2D
+        self.pos_lines = {}
+        for side in C.ARM_SIDES:
+            for joint, style in (("wrist", "-"), ("elbow", "--")):
+                self.pos_lines[(side, joint)] = [
+                    ax.plot([], [], style, color=col[side], lw=1.2,
+                            label=f"{side} {'hand' if joint == 'wrist' else 'elbow'}")[0]
+                    for ax in self.ax_pos]
+        self.angle_lines = {s: self.ax_angle.plot([], [], color=col[s], lw=1.2)[0]
+                            for s in C.ARM_SIDES}
+        self.speed_lines = {s: self.ax_speed.plot([], [], color=col[s], lw=1.2)[0]
+                            for s in C.ARM_SIDES}
+        # One shared legend (the x subplot's four lines describe all plots).
+        self.fig.legend(handles=[self.pos_lines[k][0] for k in self.pos_lines],
+                        loc="upper right", fontsize=7, ncol=4, frameon=False)
+        self.fig.subplots_adjust(left=0.04, right=0.99, bottom=0.2, top=0.8, wspace=0.35)
+
+        self.canvas = FigureCanvasTkAgg(self.fig, master=parent)
+        self.widget = self.canvas.get_tk_widget()
+        self.clear(0.0)
+
+    def clear(self, t_origin: float):
+        """Drop all samples; times are shown relative to t_origin."""
+        self.t_origin = t_origin
+        self.t = []
+        self.samples = []   # one ArmTracker.update() dict per frame
+
+    def add(self, t_now: float, arm: dict, rolling: bool):
+        self.t.append(t_now - self.t_origin)
+        self.samples.append(arm)
+        if rolling:
+            # Drop samples older than the plot window.
+            cutoff = self.t[-1] - C.PLOT_WINDOW_S
+            k = 0
+            while k < len(self.t) and self.t[k] < cutoff:
+                k += 1
+            if k:
+                del self.t[:k]
+                del self.samples[:k]
+
+    def redraw(self):
+        if not self.t:
+            return
+        t = np.array(self.t)
+        for (side, joint), lines in self.pos_lines.items():
+            xyz = np.array([s[side][joint] for s in self.samples])   # (N, 3)
+            for a, line in enumerate(lines):
+                line.set_data(t, xyz[:, a])
+        for side in C.ARM_SIDES:
+            self.angle_lines[side].set_data(t, [s[side]["angle"] for s in self.samples])
+            self.speed_lines[side].set_data(t, [s[side]["speed"] for s in self.samples])
+
+        # Fixed-width window; before it fills, the data starts at the left edge.
+        x1 = max(t[-1], t[0] + C.PLOT_WINDOW_S)
+        x0 = x1 - C.PLOT_WINDOW_S
+        for ax in (*self.ax_pos, self.ax_angle, self.ax_speed):
+            ax.relim()
+            ax.autoscale_view(scalex=False)
+            ax.set_xlim(x0, x1)
+        self.canvas.draw_idle()
+
+
+class FileClock:
+    """
+    Time of each frame of a video file, in seconds.
+
+    Uses t_s from the CSV of the same name when there is one. The CSV has no
+    rows for frames without a pose, so those are interpolated. Frames past the
+    last known time, or all frames when there is no CSV, advance at 1 / fps.
+    """
+
+    def __init__(self, video_path: Path, fps: float):
+        self.fps = fps if np.isfinite(fps) and fps > 0 else C.VIDEO_FPS
+        known = {0: 0.0}   # frame -> t_s; a take starts at t_s = 0
+        try:
+            with open(video_path.with_suffix(".csv"), newline="") as f:
+                for row in csv.DictReader(f):
+                    known[int(row["frame"])] = float(row["t_s"])
+        except (OSError, KeyError, TypeError, ValueError, csv.Error):
+            known = {0: 0.0}   # no CSV, or not one of ours: use the fps
+        frames = sorted(known)
+        self.times = np.interp(np.arange(frames[-1] + 1), frames,
+                               [known[k] for k in frames])
+
+    def t(self, frame_idx: int) -> float:
+        last = len(self.times) - 1
+        if frame_idx <= last:
+            return float(self.times[frame_idx])
+        return float(self.times[last]) + (frame_idx - last) / self.fps
+
+
+class PoseApp:
+    """The whole application: window, widgets, camera, models and recorder."""
+
+    def __init__(self, root: tk.Tk):
+        self.root = root
+        self.root.title(C.UI_TITLE)
+
+        # --- pose models: loaded once, reused across camera restarts --------
+        self.mp_pose = MediaPipePose()
+        self.mn_pose = MoveNetPose() if C.UI_RUN_MOVENET else None
+        self.arm_tracker = ArmTracker()
+
+        # --- runtime state ------------------------------------------------
+        self.cap = None             # cv2.VideoCapture of the camera or file
+        self.file_clock = None      # FileClock while a file plays, else None
+        self.file_path = None       # last loaded file
+        self.file_t_start = None    # perf_counter time of the file's t = 0
+        self.frame_idx = 0          # frames read from the current source
+        self.dialog_open = False    # the Load dialog is showing
+        self.settings_open = False  # the Settings window is open
+        self.tick_job = None        # id of the scheduled _tick, to cancel it
+        self.t_app_start = time.perf_counter()  # base for MediaPipe timestamps
+        self.t_prev = None          # time of the previous frame, for fps
+        self.tick_count = 0         # frames shown, paces the plot redraws
+
+        # Recording state (None / 0 when not recording).
+        self.csv_file = None
+        self.csv_writer = None
+        self.csv_path = None
+        self.video_writer = None    # cv2.VideoWriter for the raw frames
+        self.video_path = None
+        self.rec_t_start = None     # perf_counter time the take started
+        self.rec_frames = 0         # frames written in the current take
+
+        # perf_counter time at which a pending countdown ends; None when no
+        # countdown is running. Checked on every tick, so no extra timers.
+        self.countdown_end = None
+
+        # True after a take ends: the plots keep showing that take and stop
+        # taking new samples until Capture is pressed again.
+        self.plot_frozen = False
+
+        # Smoothed readouts.
+        self.loop_fps, self.mp_ms, self.mn_ms = Ema(), Ema(), Ema()
+
+        # Tk needs a reference to the current image kept alive somewhere,
+        # otherwise Python garbage-collects it and the label goes blank.
+        self._photo = None
+
+        self._build_widgets()
+        # Closing the window with the title-bar X goes through _on_close so the
+        # camera is released and the CSV is flushed.
+        self.root.protocol("WM_DELETE_WINDOW", self._on_close)
+        self.start_camera()
+
+    # ------------------------------------------------------------------
+    # Widget layout
+    # ------------------------------------------------------------------
+    def _build_widgets(self):
+        pad = C.UI_PADDING
+
+        # Top row: buttons and checkboxes.
+        controls = tk.Frame(self.root)
+        controls.pack(side=tk.TOP, fill=tk.X, padx=pad, pady=pad)
+
+        self.btn_capture = tk.Button(controls, text="Capture", width=14,
+                                     command=self.toggle_capture)
+        self.btn_capture.pack(side=tk.LEFT, padx=pad)
+        self.btn_load = tk.Button(controls, text="Load", width=14, command=self.load_file)
+        self.btn_load.pack(side=tk.LEFT, padx=pad)
+        self.btn_settings = tk.Button(controls, text="Settings", width=14,
+                                      command=self.open_settings)
+        self.btn_settings.pack(side=tk.LEFT, padx=pad)
+
+        # BooleanVar holds a checkbox's state; we read it on every frame.
+        self.show_mp = tk.BooleanVar(value=True)
+        self.show_mn = tk.BooleanVar(value=C.UI_RUN_MOVENET)
+        tk.Checkbutton(controls, text="MediaPipe", variable=self.show_mp).pack(side=tk.LEFT, padx=pad)
+        if C.UI_RUN_MOVENET:
+            tk.Checkbutton(controls, text="MoveNet", variable=self.show_mn).pack(side=tk.LEFT, padx=pad)
+
+        # Middle row: live video on the left, arm table on the right.
+        middle = tk.Frame(self.root)
+        middle.pack(side=tk.TOP, fill=tk.X, padx=pad, pady=pad)
+
+        # A Label can display an image; we replace its image on every frame.
+        # Placeholder text shows while the camera is off.
+        self.video = tk.Label(middle, text="Camera off", bg="black", fg="white",
+                              width=80, height=24)
+        self.video.pack(side=tk.LEFT, anchor="n")
+
+        self.table = ArmTable(middle)
+        self.table.frame.pack(side=tk.LEFT, anchor="n", padx=(3 * pad, pad))
+
+        # Plots strip, full width.
+        self.plot = ArmPlot(self.root)
+        self.plot.widget.pack(side=tk.TOP, fill=tk.X, padx=pad)
+
+        # Bottom: two status lines, performance and recording.
+        self.status_perf = tk.Label(self.root, text="", anchor="w", font=("monospace", 10))
+        self.status_perf.pack(side=tk.TOP, fill=tk.X, padx=pad)
+        self.status_rec = tk.Label(self.root, text="Not recording", anchor="w",
+                                   font=("monospace", 10))
+        self.status_rec.pack(side=tk.TOP, fill=tk.X, padx=pad, pady=(0, pad))
+
+    # ------------------------------------------------------------------
+    # Button handlers
+    # ------------------------------------------------------------------
+    def _sync_buttons(self):
+        """Set the buttons from the current state, in one place."""
+        capture, load, settings = tk.NORMAL, tk.NORMAL, tk.NORMAL
+        text, colour = "Capture", "black"
+        if self.csv_writer is not None:          # recording: no early stop
+            capture, load, settings = tk.DISABLED, tk.DISABLED, tk.DISABLED
+            text = "Recording"
+        elif self.countdown_end is not None:     # Capture cancels the countdown
+            load, settings = tk.DISABLED, tk.DISABLED
+            text, colour = "Cancel", "orange"
+        elif self.file_clock is not None:        # a file is playing
+            capture = tk.DISABLED
+        if self.dialog_open or self.settings_open:
+            capture, load, settings = tk.DISABLED, tk.DISABLED, tk.DISABLED
+        self.btn_capture.config(text=text, fg=colour, state=capture)
+        self.btn_load.config(state=load)
+        self.btn_settings.config(state=settings)
+
+    def start_camera(self) -> bool:
+        """Open the webcam and start the frame loop. False if it cannot open."""
+        try:
+            # open_camera raises SystemExit when the device cannot be opened;
+            # in a GUI we report it on screen and keep the window alive.
+            cap = open_camera(C.CAMERA_INDEX, C.CAPTURE_WIDTH, C.CAPTURE_HEIGHT)
+        except SystemExit as err:
+            self.status_perf.config(text=str(err))
+            return False
+        self._start_source(cap, None)
+        self.plot_frozen = False
+        self.plot.clear(time.perf_counter())
+        return True
+
+    def _start_source(self, cap, file_clock):
+        """Run the frame loop on cap; file_clock is None for the camera."""
+        self.close_source()
+        self.cap = cap
+        self.file_clock = file_clock
+        self.frame_idx = 0
+        self.t_prev = None
+        self.arm_tracker.reset()     # no speed across a source switch
+        self._sync_buttons()
+        self._schedule_tick()
+
+    def close_source(self):
+        """Stop the frame loop and release the camera or file."""
+        # A recording or countdown cannot outlive the camera, so end it first.
+        if self.countdown_end is not None:
+            self.cancel_countdown()
+        if self.csv_writer is not None:
+            self.stop_capture()
+        if self.tick_job is not None:
+            self.root.after_cancel(self.tick_job)
+            self.tick_job = None
+        if self.cap is not None:
+            self.cap.release()
+            self.cap = None
+        self.file_clock = None
+        self._sync_buttons()
+
+    def toggle_capture(self):
+        """Counting: cancel. Otherwise go live if needed and start counting."""
+        if self.countdown_end is not None:
+            self.cancel_countdown()
+        elif self.cap is not None or self.start_camera():
+            # The button is disabled while a file plays, so an open source
+            # here is always the camera.
+            self.start_countdown()
+
+    def load_file(self):
+        """Pick a video and play it; cancelling the dialog changes nothing."""
+        # The frame loop keeps running behind the dialog, so lock the buttons.
+        self.dialog_open = True
+        self._sync_buttons()
+        try:
+            path = filedialog.askopenfilename(
+                parent=self.root, title="Load video", initialdir=C.RECORDINGS_DIR,
+                filetypes=[("Video", "*.mp4 *.avi *.mov *.mkv"), ("All files", "*")])
+        finally:
+            self.dialog_open = False
+            self._sync_buttons()
+        if path:
+            self.play_file(Path(path))
+
+    def open_settings(self):
+        """Open the Settings window; the other buttons are locked meanwhile."""
+        self.settings_open = True
+        self._sync_buttons()
+        SettingsWindow(self.root, self._settings_saved, self._settings_closed)
+
+    def _settings_saved(self, waiting: int):
+        text = "Settings saved"
+        if waiting:
+            text += f"; {waiting} change{'s' if waiting > 1 else ''} at next launch"
+        self.status_rec.config(text=text)
+
+    def _settings_closed(self):
+        self.settings_open = False
+        self._sync_buttons()
+
+    def play_file(self, path: Path):
+        cap = cv2.VideoCapture(str(path))
+        if not cap.isOpened():
+            cap.release()
+            self.status_rec.config(text=f"Could not open {path.name}")
+            return
+        self._start_source(cap, FileClock(path, cap.get(cv2.CAP_PROP_FPS)))
+        self.file_path = path
+        self.file_t_start = None     # set when the first frame is read
+        self.plot_frozen = False
+        self.plot.clear(0.0)         # plot time is the file's own time
+
+    def end_file(self):
+        """End of the file: leave last frame, table and plots on screen."""
+        frames = self.frame_idx
+        self.close_source()
+        self.plot.redraw()
+        self.plot_frozen = True
+        self.status_rec.config(
+            text=f"Finished {self.file_path.name}   {frames} frames" if frames
+            else f"No frames could be read from {self.file_path.name}")
+
+    def start_countdown(self):
+        self.countdown_end = time.perf_counter() + C.COUNTDOWN_S
+        self._sync_buttons()
+        # Back to the live rolling plot while counting down.
+        if self.plot_frozen:
+            self.plot_frozen = False
+            self.plot.clear(time.perf_counter())
+
+    def cancel_countdown(self):
+        self.countdown_end = None
+        self._sync_buttons()
+        self.status_rec.config(text="Countdown cancelled")
+
+    def start_capture(self, w, h, t_now):
+        """Open the CSV and the video for a new take; w, h is the frame size."""
+        self.countdown_end = None
+        C.RECORDINGS_DIR.mkdir(parents=True, exist_ok=True)
+        stem = f"pose_{datetime.now():%Y%m%d_%H%M%S}"
+        self.csv_path = C.RECORDINGS_DIR / f"{stem}.csv"
+        self.csv_file = open(self.csv_path, "w", newline="")
+        self.csv_writer = csv.writer(self.csv_file)
+        self.csv_writer.writerow(C.CSV_HEADER)
+        self.video_path = C.RECORDINGS_DIR / f"{stem}{C.VIDEO_EXT}"
+        self.video_writer = cv2.VideoWriter(
+            str(self.video_path), cv2.VideoWriter_fourcc(*C.VIDEO_FOURCC),
+            C.VIDEO_FPS, (w, h))
+        if not self.video_writer.isOpened():
+            # Keep the CSV take going; just say the video could not be made.
+            self.video_writer = None
+            self.video_path = None
+        self.rec_t_start = t_now
+        self.rec_frames = 0
+        # Plots restart at t = 0 so their time axis matches the CSV's t_s.
+        self.plot.clear(t_now)
+        self._sync_buttons()
+
+    def stop_capture(self):
+        if self.csv_file is not None:
+            self.csv_file.close()
+        if self.video_writer is not None:
+            self.video_writer.release()   # finalises the .mp4 index
+        video_note = (f" + {self.video_path.name}" if self.video_path is not None
+                      else " (video could not be opened)")
+        self.status_rec.config(
+            text=f"Saved {self.rec_frames} frames to {self.csv_path.name}{video_note}")
+        self.csv_file = self.csv_writer = None
+        self.video_writer = self.video_path = None
+        self.rec_t_start = None
+        self._sync_buttons()
+        # Freeze the plots on the finished take.
+        self.plot.redraw()
+        self.plot_frozen = True
+
+    # ------------------------------------------------------------------
+    # Frame loop
+    # ------------------------------------------------------------------
+    def _schedule_tick(self):
+        delay = C.UI_TICK_MS
+        if self.file_clock is not None and self.file_t_start is not None:
+            # Wait until the next frame is due. No frame is ever skipped, so
+            # playback runs late if inference cannot keep up.
+            due = self.file_t_start + self.file_clock.t(self.frame_idx)
+            delay = max(1, round((due - time.perf_counter()) * 1000))
+        self.tick_job = self.root.after(delay, self._tick)
+
+    def _tick(self):
+        """One frame: read, infer, record, draw, update status, reschedule."""
+        self.tick_job = None
+        ok, frame = self.cap.read()     # BGR, shape (H, W, 3)
+        if not ok:
+            if self.file_clock is not None:
+                self.end_file()
+            else:
+                self.close_source()
+                self.status_perf.config(text="Camera read failed; camera stopped.")
+            return
+
+        t_now = time.perf_counter()
+        # t_src drives speed, plots and MediaPipe: the wall clock for the
+        # camera, the recorded time for a file. t_mp is the same clock on the
+        # app's time base, so MediaPipe timestamps keep increasing.
+        if self.file_clock is None:
+            t_src = t_now
+            t_mp = t_now - self.t_app_start
+        else:
+            t_src = self.file_clock.t(self.frame_idx)
+            if self.file_t_start is None:
+                self.file_t_start = t_now - t_src
+            t_mp = self.file_t_start - self.t_app_start + t_src
+        self.frame_idx += 1
+        h, w = frame.shape[:2]
+
+        # --- inference on the unmirrored frame (a flip swaps left/right) ----
+        mp_res = self.mp_pose.process(frame, int(t_mp * 1000))
+        mn_res = self.mn_pose.process(frame) if self.mn_pose is not None else PoseResult()
+        arm = self.arm_tracker.update(t_src, mp_res)
+
+        # --- countdown -----------------------------------------------------
+        # The take starts on the first frame read after the deadline, so that
+        # frame is frame 0 of both the CSV and the video.
+        if self.countdown_end is not None and t_now >= self.countdown_end:
+            self.start_capture(w, h, t_now)
+
+        # --- auto-stop -----------------------------------------------------
+        # Checked before writing, so a take holds frames with 0 <= t_s < 10.
+        if (self.csv_writer is not None
+                and t_now - self.rec_t_start >= C.CAPTURE_DURATION_S):
+            self.stop_capture()
+
+        # --- recording -----------------------------------------------------
+        if self.csv_writer is not None:
+            t_rec = t_now - self.rec_t_start   # seconds since this take started
+            if self.video_writer is not None:
+                self.video_writer.write(frame)   # raw BGR, unmirrored, no overlays
+            write_rows(self.csv_writer, self.rec_frames, t_rec, "mediapipe",
+                       mp_res, C.MP_JOINT_NAMES, w, h)
+            if self.mn_pose is not None:
+                write_rows(self.csv_writer, self.rec_frames, t_rec, "movenet",
+                           mn_res, C.MN_JOINT_NAMES, w, h)
+            self.rec_frames += 1
+
+        # --- timing --------------------------------------------------------
+        if self.t_prev is not None and t_now > self.t_prev:
+            self.loop_fps.update(1.0 / (t_now - self.t_prev))
+        self.t_prev = t_now
+        self.mp_ms.update(mp_res.infer_ms)
+        if self.mn_pose is not None:
+            self.mn_ms.update(mn_res.infer_ms)
+
+        # --- arm table and plots -------------------------------------------
+        self.table.update(arm)
+        if not self.plot_frozen:
+            # Rolling window except during a take, which is kept whole.
+            self.plot.add(t_src, arm, rolling=self.csv_writer is None)
+            self.tick_count += 1
+            if self.tick_count % C.PLOT_REDRAW_EVERY == 0:
+                self.plot.redraw()
+
+        # --- compose and show the video ------------------------------------
+        shown = self._compose(frame, mp_res, mn_res)
+        if self.countdown_end is not None:
+            remaining = self.countdown_end - t_now
+            self._draw_countdown(shown, math.ceil(remaining), C.COLOUR_TEXT)
+            self.status_rec.config(text=f"Starting in {remaining:3.1f} s ...")
+        elif self.csv_writer is not None:
+            remaining = self.rec_t_start + C.CAPTURE_DURATION_S - t_now
+            if remaining <= C.CAPTURE_HIGHLIGHT_S:
+                self._draw_countdown(shown, math.ceil(remaining), C.COLOUR_HIGHLIGHT)
+        self._show(shown)
+
+        # --- status lines --------------------------------------------------
+        perf = (f"loop {self.loop_fps.value or 0:5.1f} fps   "
+                f"MediaPipe {self.mp_ms.value:5.1f} ms{'' if mp_res.found else ' (no pose)'}")
+        if self.mn_pose is not None:
+            perf += (f"   MoveNet {self.mn_ms.value:5.1f} ms"
+                     f"{'' if mn_res.found else ' (no pose)'}")
+        self.status_perf.config(text=perf)
+        if self.file_clock is not None:
+            self.status_rec.config(
+                text=f"Playing {self.file_path.name}   {t_src:5.1f} s   {self.frame_idx} frames")
+        elif self.csv_writer is not None:
+            elapsed = t_now - self.rec_t_start
+            self.status_rec.config(
+                text=(f"REC {elapsed:5.1f} / {C.CAPTURE_DURATION_S:.0f} s   "
+                      f"{self.rec_frames} frames   -> {self.csv_path.name}"))
+
+        self._schedule_tick()
+
+    def _compose(self, frame, mp_res, mn_res):
+        """
+        Build the image to display from the panels whose checkbox is ticked.
+        Drawing happens on copies so the original frame is never modified.
+        """
+        panels = []
+        if self.show_mp.get():
+            panels.append(self._panel(frame, mp_res, C.MP_JOINT_NAMES, C.MP_EDGES,
+                                      "MediaPipe PoseLandmarker (full)"))
+        if self.mn_pose is not None and self.show_mn.get():
+            panels.append(self._panel(frame, mn_res, C.MN_JOINT_NAMES, C.MN_EDGES,
+                                      "MoveNet Lightning (int8)"))
+        if not panels:
+            # No panel ticked: show the plain camera view.
+            plain = cv2.flip(frame, 1) if C.UI_MIRROR else frame.copy()
+            panels.append(plain)
+        # Side by side, left to right, in checkbox order.
+        return cv2.hconcat(panels) if len(panels) > 1 else panels[0]
+
+    @staticmethod
+    def _panel(frame, res, names, edges, title):
+        """One model's panel: skeleton drawn, then mirrored, then the title text."""
+        img = frame.copy()
+        draw_skeleton(img, res, names, edges)
+        # Mirror after drawing (skeleton stays on the body), before the text
+        # (text stays readable).
+        if C.UI_MIRROR:
+            img = cv2.flip(img, 1)
+        put_label(img, [title])
+        return img
+
+    @staticmethod
+    def _draw_countdown(img, n, colour):
+        """Draw the digit n, large and centred, onto img in place."""
+        text = str(n)
+        font = cv2.FONT_HERSHEY_SIMPLEX
+        (tw, th), _ = cv2.getTextSize(text, font, C.COUNTDOWN_FONT_SCALE, C.COUNTDOWN_THICKNESS)
+        h, w = img.shape[:2]
+        org = ((w - tw) // 2, (h + th) // 2)
+        # Black outline first, coloured digit on top, so it reads on any background.
+        cv2.putText(img, text, org, font, C.COUNTDOWN_FONT_SCALE, C.COLOUR_TEXT_BG,
+                    C.COUNTDOWN_THICKNESS * 2, cv2.LINE_AA)
+        cv2.putText(img, text, org, font, C.COUNTDOWN_FONT_SCALE, colour,
+                    C.COUNTDOWN_THICKNESS, cv2.LINE_AA)
+
+    def _show(self, img_bgr):
+        """Put a BGR numpy image into the video Label."""
+        img_rgb = cv2.cvtColor(img_bgr, cv2.COLOR_BGR2RGB)   # Tk/PIL expect RGB
+        self._photo = ImageTk.PhotoImage(Image.fromarray(img_rgb))
+        # Clearing the text and setting width/height to 0 lets the Label size
+        # itself to the image (the placeholder used character units).
+        self.video.config(image=self._photo, text="", width=0, height=0)
+
+    # ------------------------------------------------------------------
+    # Shut-down
+    # ------------------------------------------------------------------
+    def _on_close(self):
+        """Window closed: finish any take, free the source and the models."""
+        self.close_source()         # also stops and saves a running capture
+        self.mp_pose.close()
+        self.root.destroy()
+
+
+def main():
+    root = tk.Tk()
+    PoseApp(root)
+    root.mainloop()   # hands control to Tk until the window is closed
+
+
+if __name__ == "__main__":
+    main()

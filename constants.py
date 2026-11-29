@@ -1,0 +1,247 @@
+"""
+constants.py
+
+Every fixed value the pose sandbox uses: model file paths, the two skeleton
+topologies, thresholds, model options, colours, camera defaults and the CSV
+column layout. The lib/ modules and user_interface.py import
+from it. The values written here are the defaults; the last region overlays the ones
+edited in the Settings window (see settings.py).
+
+Coordinate conventions used across the project
+----------------------------------------------
+* "normalised" coordinates are in [0, 1] relative to the ORIGINAL camera frame,
+  x to the right and y DOWNWARDS (image convention, origin top-left).
+* "pixel" coordinates are the normalised ones multiplied by frame width/height.
+* MediaPipe also gives "world" coordinates in metres, origin roughly at the
+  midpoint of the hips. Those are the ones to use for real joint angles because
+  perspective distorts them less than the image coordinates.
+* Left/right joint names are the PERSON'S left and right (anatomical), not the
+  left/right side of the image.
+"""
+
+from pathlib import Path
+
+
+# region Paths
+# Folder holding this file; everything else is located relative to it, so the
+# scripts work whatever the current working directory is.
+PROJECT_DIR = Path(__file__).resolve().parent
+
+# MediaPipe PoseLandmarker "full" model (Google's .task bundle: a detector plus
+# a landmark model packed together).
+MEDIAPIPE_MODEL = PROJECT_DIR / "models" / "pose_landmarker_full.task"
+
+# MoveNet SinglePose Lightning, int8-quantised TFLite build from Kaggle Models.
+MOVENET_MODEL = PROJECT_DIR / "models" / "movenet_lightning.tflite"
+
+# Default folder for the per-run landmark CSV files.
+RECORDINGS_DIR = PROJECT_DIR / "recordings"
+# endregion
+
+
+# region Camera defaults
+CAMERA_INDEX = 0      # 0 means /dev/video0
+CAPTURE_WIDTH = 640   # requested; the driver may pick the nearest mode it has
+CAPTURE_HEIGHT = 480
+# endregion
+
+
+# region MediaPipe PoseLandmarker options
+MP_NUM_POSES = 1                    # one person, like MoveNet SinglePose
+MP_MIN_DETECTION_CONFIDENCE = 0.5   # detector threshold (first frame / re-acquire)
+MP_MIN_PRESENCE_CONFIDENCE = 0.5    # below this the pose is considered lost
+MP_MIN_TRACKING_CONFIDENCE = 0.5    # below this the detector is re-run
+# endregion
+
+
+# region MoveNet options
+MN_NUM_THREADS = 4   # CPU threads the LiteRT interpreter may use
+# endregion
+
+
+# region Skeleton definitions
+# MediaPipe BlazePose topology: 33 landmarks. The index in this list IS the
+# landmark index the model returns, so the order must not be changed.
+MP_JOINT_NAMES = [
+    "nose",                                           # 0
+    "left_eye_inner", "left_eye", "left_eye_outer",    # 1, 2, 3
+    "right_eye_inner", "right_eye", "right_eye_outer", # 4, 5, 6
+    "left_ear", "right_ear",                           # 7, 8
+    "mouth_left", "mouth_right",                       # 9, 10
+    "left_shoulder", "right_shoulder",                 # 11, 12
+    "left_elbow", "right_elbow",                       # 13, 14
+    "left_wrist", "right_wrist",                       # 15, 16
+    "left_pinky", "right_pinky",                       # 17, 18
+    "left_index", "right_index",                       # 19, 20
+    "left_thumb", "right_thumb",                       # 21, 22
+    "left_hip", "right_hip",                           # 23, 24
+    "left_knee", "right_knee",                         # 25, 26
+    "left_ankle", "right_ankle",                       # 27, 28
+    "left_heel", "right_heel",                         # 29, 30
+    "left_foot_index", "right_foot_index",             # 31, 32
+]
+
+# Pairs of landmark indices joined by a line when the skeleton is drawn.
+# This is the same list as MediaPipe's own POSE_CONNECTIONS; it is written out
+# here so the drawing code does not depend on the legacy mp.solutions module.
+MP_EDGES = [
+    # face
+    (0, 1), (1, 2), (2, 3), (3, 7), (0, 4), (4, 5), (5, 6), (6, 8), (9, 10),
+    # shoulders and arms (11/12 shoulders, 13/14 elbows, 15/16 wrists)
+    (11, 12), (11, 13), (13, 15), (12, 14), (14, 16),
+    # hands (pinky, index finger, thumb hanging off each wrist)
+    (15, 17), (15, 19), (15, 21), (17, 19),
+    (16, 18), (16, 20), (16, 22), (18, 20),
+    # torso
+    (11, 23), (12, 24), (23, 24),
+    # legs (23/24 hips, 25/26 knees, 27/28 ankles)
+    (23, 25), (24, 26), (25, 27), (26, 28),
+    # feet (heel and toe tip)
+    (27, 29), (28, 30), (29, 31), (30, 32), (27, 31), (28, 32),
+]
+
+# MoveNet uses the 17-keypoint COCO topology. Again, list index = model index.
+MN_JOINT_NAMES = [
+    "nose",                              # 0
+    "left_eye", "right_eye",             # 1, 2
+    "left_ear", "right_ear",             # 3, 4
+    "left_shoulder", "right_shoulder",   # 5, 6
+    "left_elbow", "right_elbow",         # 7, 8
+    "left_wrist", "right_wrist",         # 9, 10
+    "left_hip", "right_hip",             # 11, 12
+    "left_knee", "right_knee",           # 13, 14
+    "left_ankle", "right_ankle",         # 15, 16
+]
+
+MN_EDGES = [
+    # face
+    (0, 1), (0, 2), (1, 3), (2, 4),
+    # neck lines from the nose to the shoulders (as in Google's MoveNet demo)
+    (0, 5), (0, 6),
+    # arms
+    (5, 7), (7, 9), (6, 8), (8, 10),
+    # torso
+    (5, 6), (5, 11), (6, 12), (11, 12),
+    # legs
+    (11, 13), (13, 15), (12, 14), (14, 16),
+]
+# endregion
+
+
+# region Thresholds
+# Joints with a confidence below this are not drawn (they are still written
+# to the CSV with their score, so nothing is thrown away). MoveNet also uses
+# it to decide "no person in view": if no joint reaches it, the frame counts
+# as empty.
+DRAW_SCORE_THRESHOLD = 0.3
+
+# Weight of the newest sample in the exponential moving average that smooths
+# the fps and inference-time readouts on screen.
+EMA_ALPHA = 0.1
+# endregion
+
+
+# region Drawing
+# OpenCV colours are BGR tuples (blue, green, red), not RGB.
+COLOUR_LEFT = (255, 128, 0)    # blue-ish: person's left side
+COLOUR_RIGHT = (0, 128, 255)   # orange: person's right side
+COLOUR_CENTRE = (0, 255, 0)    # green: nose, face midline, cross-body lines
+COLOUR_TEXT = (255, 255, 255)  # white overlay text
+COLOUR_TEXT_BG = (0, 0, 0)     # black box behind the text
+
+JOINT_RADIUS_PX = 4   # radius of the dot drawn on each joint
+BONE_THICKNESS_PX = 2 # thickness of the line drawn for each bone
+FONT_SCALE = 0.6      # OpenCV Hershey font scale for the overlay text
+# endregion
+
+
+# region User interface (user_interface.py)
+UI_TITLE = "Pose sandbox"
+# How often the UI asks for a new frame, in milliseconds. The camera delivers
+# about 30 fps (one frame every 33 ms) and cap.read() waits for the next frame,
+# so a short interval here simply means "as fast as the camera allows".
+UI_TICK_MS = 5
+UI_MIRROR = True   # show the live view as a mirror
+UI_PADDING = 6     # spacing in pixels between widgets
+
+# Pressing Capture starts a countdown; recording begins when it reaches zero.
+COUNTDOWN_S = 3
+COUNTDOWN_FONT_SCALE = 6.0    # big digit drawn over the live video
+COUNTDOWN_THICKNESS = 12
+
+# A take stops by itself this many seconds after the countdown ends.
+CAPTURE_DURATION_S = 10.0
+
+# The last seconds of a take are counted down on screen with a big digit in
+# this colour (BGR; display only, the saved video stays clean).
+CAPTURE_HIGHLIGHT_S = 3
+COLOUR_HIGHLIGHT = (0, 0, 255)   # red
+
+# MoveNet is switched off in the UI for now: not loaded, not run, not recorded,
+# no panel. Set to True to bring back the second panel and its CSV rows.
+UI_RUN_MOVENET = False
+
+# Video saved next to each CSV take: the raw (unmirrored, no overlays) camera
+# frame, i.e. exactly what the models saw. VIDEO_FPS is the nominal rate
+# written into the file; the CSV's t_s column holds the true frame times.
+VIDEO_FOURCC = "mp4v"
+VIDEO_EXT = ".mp4"
+VIDEO_FPS = 30.0
+# endregion
+
+
+# region Arm tracking (table and plots in user_interface.py)
+# All arm metrics use MediaPipe WORLD coordinates (metres, hips at origin,
+# y downwards). The "hand" is the wrist landmark.
+ARM_SIDES = ("left", "right")
+# (shoulder, elbow, wrist) MediaPipe landmark indices per side.
+ARM_JOINT_IDX = {
+    side: tuple(MP_JOINT_NAMES.index(f"{side}_{j}") for j in ("shoulder", "elbow", "wrist"))
+    for side in ARM_SIDES
+}
+# A joint below this visibility is treated as missing: "-" in the table and a
+# gap in the plots. Defaults to the drawing threshold; edited separately in
+# the Settings window.
+ARM_SCORE_THRESHOLD = DRAW_SCORE_THRESHOLD
+# EMA weight of the newest sample for the wrist speed (frame-to-frame speed
+# is noisy; positions and angles are not smoothed).
+SPEED_EMA_ALPHA = 0.3
+
+# Live plots: how many seconds are shown, how often they are redrawn (every N
+# frames; a full matplotlib redraw costs tens of ms), and the figure size.
+PLOT_WINDOW_S = 10.0
+PLOT_REDRAW_EVERY = 15
+PLOT_FIGSIZE_IN = (12.0, 2.6)
+PLOT_DPI = 90
+# Matplotlib colours (RGB hex), matching the skeleton's BGR side colours.
+PLOT_COLOUR_LEFT = "#0080ff"
+PLOT_COLOUR_RIGHT = "#ff8000"
+# endregion
+
+
+# region CSV layout ("long" format: one row per joint, per model, per frame)
+CSV_HEADER = [
+    "frame",       # running frame counter, starts at 0
+    "t_s",         # seconds since the start of the run (camera read time)
+    "model",       # "mediapipe" or "movenet"
+    "joint_idx",   # index in that model's own topology (0..32 or 0..16)
+    "joint",       # joint name, person's anatomical left/right
+    "x_norm",      # normalised x in the original (unmirrored) frame
+    "y_norm",      # normalised y, downwards
+    "x_px",        # pixel x in the original frame
+    "y_px",        # pixel y in the original frame
+    "z_rel",       # MediaPipe relative depth; empty for MoveNet
+    "score",       # MediaPipe visibility or MoveNet confidence, 0..1
+    "world_x_m",   # MediaPipe world coordinates in metres, hips at origin;
+    "world_y_m",   #   y is DOWNWARDS (MediaPipe convention), empty for MoveNet
+    "world_z_m",
+]
+# endregion
+
+
+# region User settings (settings.json, edited with the Settings button)
+# Must stay last: the values above are the defaults, and this overlays the
+# edited ones on them. See settings.py.
+import settings
+settings.load(globals())
+# endregion

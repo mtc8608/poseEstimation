@@ -1,0 +1,27 @@
+---
+paths:
+  - "**/*.py"
+---
+
+# Code reuse
+
+Extend what exists. Add a new class or file only when the behaviour cannot be
+expressed by parameterising something already here.
+
+- **Fixed value**: `constants.py`, see [[constants]].
+- **Pose logic**: `lib/models.py` (`PoseResult`, model wrappers),
+  `lib/arm_metrics.py` (arm metrics), `lib/utils.py` (camera, drawing, smoothing,
+  CSV). No main loop and no command-line handling in `lib/`.
+- **Wiring**: `user_interface.py` (Tkinter) calls `lib/`.
+- **New model**: a wrapper in `lib/models.py` whose `process()` returns a
+  `PoseResult`, plus its joint list and edges in `constants.py`. Drawing and CSV
+  code then work unchanged.
+- **Drawing**: `draw_skeleton`, `put_label`, `side_colour`.
+- **Smoothing**: `Ema`.
+- **Arm metrics**: `ArmTracker`, `elbow_angle_deg`.
+- **File playback timing**: `FileClock` (in `user_interface.py`).
+- **UI threading**: one thread. The loop is `_tick` rescheduled with
+  `root.after`; no threads, no locks.
+- **UI button state**: set only in `_sync_buttons`.
+- **UI plots**: matplotlib `Figure` with `FigureCanvasTkAgg`, not pyplot. Keep
+  redraws paced by `C.PLOT_REDRAW_EVERY`.

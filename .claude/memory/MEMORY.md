@@ -1,0 +1,5 @@
+- [Candidate pose models](candidate-pose-models.md): YOLO, vision transformer, MediaPipe noted as model options for future poseSandbox work
+- [Kinematic model proposal](kinematic-model-proposal.md): unimplemented design for constant-bone-length, ROM-limited body model; gaps to raise first
+- [ROM/anthropometry references](rom-anthropometry-references.md): how to use the md + CSV pack, bad rows, doc errors, missing norms
+- [Open datasets shortlist](open-datasets-shortlist.md): ground-truth dataset options, recommendation conflicts with its own criterion
+- [Individuals plan](individuals-plan.md): approved design and task plan for tabs, P### folders with subject.json, Capture routing; not built yet
