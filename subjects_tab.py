@@ -170,19 +170,22 @@ class SubjectsTab:
         """Put the active individual in the form."""
         self._fill(self.active.data if self.active else {})
         self._clear_errors()
-        self.takes.delete(0, tk.END)
         names, problem = [], ""
         try:
             names = subjects.takes(self.active) if self.active else []
         except OSError as err:
             problem = str(err)
-        for name in names:
-            self.takes.insert(tk.END, name)
-        self.takes_label.config(text=f"Takes: {len(names)}")
+        self._list_takes(names)
         if self.active is not None and self.active.error:
             problem = self.active.error
         self.error.config(text=problem)
         self._sync()
+
+    def _list_takes(self, names):
+        self.takes.delete(0, tk.END)
+        for name in names:
+            self.takes.insert(tk.END, name)
+        self.takes_label.config(text=f"Takes: {len(names)}")
 
     def _sync(self):
         """Set the widget states from the current state, in one place."""
@@ -221,13 +224,18 @@ class SubjectsTab:
             return
         self._fill({})
         self._clear_errors()
+        self._list_takes([])
         self._begin("add")
 
     def edit(self):
         if self.active is None:
             return
+        was = self.active.id
         self.reload()       # show edits made to the file meanwhile
-        if self.active is not None and not self.active.error:
+        if self.active is None:
+            if not self.error.cget("text"):
+                self.error.config(text=f"The folder of {was} is gone")
+        elif not self.active.error:
             self._begin("edit")
 
     def cancel(self):
@@ -280,7 +288,7 @@ class CapturePrompt:
 
         self.listbox = tk.Listbox(self.win, exportselection=False, width=40, height=10)
         self.listbox.pack(side=tk.TOP, fill=tk.BOTH, expand=True, padx=pad, pady=pad)
-        self.listbox.bind("<Double-Button-1>", lambda _e: self.start())
+        self.listbox.bind("<Double-Button-1>", self._on_double_click)
         for i, person in enumerate(people):
             self.listbox.insert(tk.END, person.label)
             if person.id == active_id:
@@ -309,7 +317,16 @@ class CapturePrompt:
         self.win.grab_set()
         self.win.wait_window()
 
+    def _on_double_click(self, event):
+        # Below the last row Tk picks the nearest one; only a row itself counts.
+        box = self.listbox.bbox(self.listbox.nearest(event.y))
+        if box and box[1] <= event.y < box[1] + box[3]:
+            self.start()
+
     def start(self):
+        if self.name_var.get().strip():
+            self.error.config(text="Use Add new and start, or clear the name")
+            return
         rows = self.listbox.curselection()
         if not rows:
             self.error.config(text="Select an individual")

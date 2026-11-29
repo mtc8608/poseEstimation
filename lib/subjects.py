@@ -139,8 +139,12 @@ def _read(folder: Path) -> dict:
     """Contents of subject.json, {} if there is none; OSError or ValueError."""
     try:
         data = json.loads((folder / C.SUBJECT_FILE).read_text(encoding="utf-8"))
+        # Broken \u escapes parse, but cannot be shown or written again.
+        json.dumps(data, ensure_ascii=False).encode("utf-8")
     except FileNotFoundError:
         return {}
+    except RecursionError:
+        raise ValueError("nested too deeply") from None
     if not isinstance(data, dict):
         raise ValueError("not a JSON object")
     return data
