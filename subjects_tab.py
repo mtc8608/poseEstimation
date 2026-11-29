@@ -98,7 +98,7 @@ class SubjectsTab:
     # ------------------------------------------------------------------
     def reload(self):
         """Read the individuals from disk again; ends any editing."""
-        active_id = self.active.id if self.active else None
+        was = self.active
         problem = ""
         try:
             self.people = subjects.scan(C.RECORDINGS_DIR)
@@ -107,7 +107,9 @@ class SubjectsTab:
         self.listbox.delete(0, tk.END)
         for person in self.people:
             self.listbox.insert(tk.END, person.label)
-        self._set_active(active_id)
+        # IDs restart in every recordings folder, so the folder must match too.
+        same = was is not None and any(p.folder == was.folder for p in self.people)
+        self._set_active(was.id if same else None)
         if problem:
             self.error.config(text=problem)
 
@@ -169,12 +171,17 @@ class SubjectsTab:
         self._fill(self.active.data if self.active else {})
         self._clear_errors()
         self.takes.delete(0, tk.END)
-        names = subjects.takes(self.active) if self.active else []
+        names, problem = [], ""
+        try:
+            names = subjects.takes(self.active) if self.active else []
+        except OSError as err:
+            problem = str(err)
         for name in names:
             self.takes.insert(tk.END, name)
         self.takes_label.config(text=f"Takes: {len(names)}")
         if self.active is not None and self.active.error:
-            self.error.config(text=self.active.error)
+            problem = self.active.error
+        self.error.config(text=problem)
         self._sync()
 
     def _sync(self):
@@ -229,7 +236,8 @@ class SubjectsTab:
     def save(self):
         """Check every field; store them all, or mark the bad ones and stay open."""
         self._clear_errors()
-        values, errors = subjects.parse_all(self._form())
+        form = self._form()
+        values, errors = subjects.parse_all(form)
         if errors:
             for key in errors:
                 box = self.inputs.get(key)
@@ -244,7 +252,9 @@ class SubjectsTab:
             if self.mode == "add":
                 saved = subjects.create(C.RECORDINGS_DIR, values)
             else:
-                saved = subjects.save(self.active, values)
+                # Only what was changed here, so hand edits to the file stay.
+                changed = {k: v for k, v in values.items() if form[k] != self.before[k]}
+                saved = subjects.save(self.active, changed)
         except (OSError, ValueError) as err:
             self.error.config(text=f"Could not save: {err}")
             return

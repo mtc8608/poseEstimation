@@ -209,9 +209,10 @@ def create(root: Path, values: dict) -> Subject:
 
 def save(subject: Subject, values: dict) -> Subject:
     """
-    Store parsed values over those on disk, which are read again so that keys
-    added by hand are kept. ValueError or OSError, with the file untouched, if
+    Store parsed values over those on disk, which are read again so that edits
+    made by hand are kept. Fields in neither become null. ValueError or OSError, with the file untouched, if
     it cannot be read or written.
     """
-    _write(subject.folder, {**_read(subject.folder), **values})
+    blank = {f.key: None for f in FIELDS}
+    _write(subject.folder, {**blank, **_read(subject.folder), **values})
     return load(subject.folder)
