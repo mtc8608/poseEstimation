@@ -7,7 +7,7 @@ paths:
 
 Every fixed value lives in `constants.py`, imported as `import constants as C`.
 Nothing in `constants.py` does any work; the `lib/` modules and
-`user_interface.py` import from it.
+`interface/user_interface.py` import from it.
 
 - **What belongs there**: model paths, folders, joint lists, edges, thresholds,
   model options, colours, camera and UI defaults, plot settings, video settings,

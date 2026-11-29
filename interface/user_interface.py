@@ -1,5 +1,5 @@
 """
-user_interface.py
+interface/user_interface.py
 
 A small Tkinter window for the pose sandbox, with two tabs. Live:
 
@@ -16,14 +16,14 @@ A small Tkinter window for the pose sandbox, with two tabs. Live:
     |  fps, inference time, recording time , frames, file name  |  status
     +-----------------------------------------------------------+
 
-Individuals: the people who are recorded and their data, see subjects_tab.py.
+Individuals: the people who are recorded and their data, see interface/subjects_tab.py.
 Leaving the Live tab stops a playing file and releases the camera; returning
 opens the camera again. The tabs are locked during the Capture prompt, the
 countdown and the take, and while the Load dialog or Settings window is open.
 
 Run it from the project folder with the project venv:
 
-    .venv/bin/python user_interface.py
+    .venv/bin/python run.py
 
 What each control does
     (camera)             opens when the window does.
@@ -77,8 +77,8 @@ Arm table and plots
     against its own time.
 
 All the pose work lives in the lib/ folder, all fixed values in constants.py, the
-Settings window in settings_window.py and the Individuals tab in subjects_tab.py;
-this file only builds the main window and calls them.
+Settings window in interface/settings_window.py and the Individuals tab in
+interface/subjects_tab.py; this file only builds the main window and calls them.
 
 How the loop works (and why there are no threads)
     Tkinter must be driven from one thread, its "main loop". Instead of a
@@ -111,8 +111,8 @@ import constants as C
 from lib.arm_metrics import ArmTracker
 from lib.models import load_model
 from lib.utils import Ema, draw_skeleton, open_camera, put_label, write_rows
-from settings_window import SettingsWindow
-from subjects_tab import CapturePrompt, SubjectsTab
+from interface.settings_window import SettingsWindow
+from interface.subjects_tab import CapturePrompt, SubjectsTab
 
 
 class ArmTable:
@@ -856,7 +856,3 @@ def main():
     root = tk.Tk()
     PoseApp(root)
     root.mainloop()   # hands control to Tk until the window is closed
-
-
-if __name__ == "__main__":
-    main()

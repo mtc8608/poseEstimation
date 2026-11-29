@@ -11,7 +11,7 @@ metadata:
 
 **Goal:** Give each recorded person a folder and a JSON file, edited in a new Individuals tab, and save every take under the person chosen at Capture.
 
-**Architecture:** `lib/subjects.py` (no Tk) owns fields, validation and files. `subjects_tab.py` is the list/form and the Capture prompt. `user_interface.py` puts the current screen in a Notebook tab and wires the two together.
+**Architecture:** `lib/subjects.py` (no Tk) owns fields, validation and files. `interface/subjects_tab.py` is the list/form and the Capture prompt. `interface/user_interface.py` puts the current screen in a Notebook tab and wires the two together.
 
 **Tech stack:** Python 3.12 (project `.venv`), Tkinter/ttk, standard library. No new dependencies.
 
@@ -151,7 +151,7 @@ assert parse(by["birth_date"], "1990-02-01") == "1990-02-01"
 
 ### Task 2: Individuals tab and Capture prompt
 
-**Files:** Create `subjects_tab.py`. Test `$S/test_tab.py`.
+**Files:** Create `interface/subjects_tab.py`. Test `$S/test_tab.py`.
 
 **Interfaces:** Consumes Task 1. Produces:
 
@@ -172,27 +172,27 @@ class CapturePrompt:                     # modal Toplevel; blocks until closed
     # for tests: win, listbox, name_var, start(), add(), cancel()
 ```
 
-- Listbox uses `exportselection=False`. Form: Entry for text/date/float, readonly Combobox for choice with a leading blank, `tk.Text` for notes. Labels include the unit. `parse_all` runs on Save; bad fields get `settings_window.ERROR_BG` and the first message goes to the error line, as in `SettingsWindow.save`.
+- Listbox uses `exportselection=False`. Form: Entry for text/date/float, readonly Combobox for choice with a leading blank, `tk.Text` for notes. Labels include the unit. `parse_all` runs on Save; bad fields get `interface.settings_window.ERROR_BG` and the first message goes to the error line, as in `SettingsWindow.save`.
 - Nobody is active at launch. View mode is read-only. Edit is disabled with nobody selected or with `subject.error`, whose text then shows on the error line. Add new opens a blank form; Save creates and selects. Cancel restores. All states are set in one `_sync`.
 - Dirty means the form differs from its values when editing began. Selecting another person while dirty calls `confirm_discard`; on "no" the old selection is restored.
 - `OSError` or `ValueError` from files goes to the error line; the form stays open with its text.
 - Prompt: buttons "Start", "Add new and start" (with a name entry), "Cancel". Start, or double-click, on someone not `ready` shows why and stays open. With an empty list Start is disabled.
 - On a successful add the prompt calls `subjects.create` and returns that person.
 
-- [ ] **Step 1: Write the failing test**: withdrawn root, `C.RECORDINGS_DIR` set to a temp folder, `subjects_tab.messagebox.askyesno` replaced by a stub. Cases:
+- [ ] **Step 1: Write the failing test**: withdrawn root, `C.RECORDINGS_DIR` set to a temp folder, `interface.subjects_tab.messagebox.askyesno` replaced by a stub. Cases:
   - add with name "Ana": one list row "P001  Ana", `active.id == "P001"`, JSON on disk.
   - edit with height "1.80", save: error line starts "Height", file unchanged; then "180": saved as `180.0`.
   - add with blank name: error, no folder created.
   - dirty edit, select P002, stub returns False: active still P001 and the typed text still there; stub returns True: active P002.
   - corrupt P002 JSON, reload, select it: Edit disabled, error line non-empty, P001 still listed.
   - prompt driven by `root.after`: `start()` with P001 preselected gives P001; `name_var="Eva"` then `add()` creates and returns the next ID; `cancel()` gives None; not-ready person leaves the prompt open.
-- [ ] **Step 2: Run it.** Expected: `ModuleNotFoundError: subjects_tab`.
-- [ ] **Step 3: Implement `subjects_tab.py`.**
+- [ ] **Step 2: Run it.** Expected: `ModuleNotFoundError: interface.subjects_tab`.
+- [ ] **Step 3: Implement `interface/subjects_tab.py`.**
 - [ ] **Step 4: Run it.** Expected: exits 0.
 
 ### Task 3: Notebook, camera handover and Capture routing
 
-**Files:** Modify `user_interface.py` (`PoseApp.__init__`, `_build_widgets`, `_sync_buttons`, `toggle_capture`, `start_capture`, `_settings_saved`, `_on_close`, module docstring). Test `$S/test_app.py`.
+**Files:** Modify `interface/user_interface.py` (`PoseApp.__init__`, `_build_widgets`, `_sync_buttons`, `toggle_capture`, `start_capture`, `_settings_saved`, `_on_close`, module docstring). Test `$S/test_app.py`.
 
 **Interfaces:** Consumes Tasks 1 and 2. Produces on `PoseApp`: `notebook`, `live` (Frame), `subjects_tab`, `rec_subject`, `closing`, `_on_tab_changed(event=None)`, `_active_changed()`.
 
@@ -204,7 +204,7 @@ class CapturePrompt:                     # modal Toplevel; blocks until closed
 - `_settings_saved` calls `reload()`. `_on_close` returns if `confirm_discard()` is False, else sets `closing` first.
 - Known effect: returning to Live restarts the live plot, so a frozen take plot is cleared.
 
-- [ ] **Step 1: Back up `user_interface.py`, write the failing test**: replace `user_interface.open_camera` (fake 640x480 noise camera counting opens and releases), `MediaPipePose` (stub returning `PoseResult()`; give it the attributes `_tick` reads) and `CapturePrompt` (stub with a settable result). Set `COUNTDOWN_S=0`, `CAPTURE_DURATION_S=0.5`, temp recordings folder. Pump with `root.update()`. Cases:
+- [ ] **Step 1: Back up `interface/user_interface.py`, write the failing test**: replace `interface.user_interface.open_camera` (fake 640x480 noise camera counting opens and releases), `MediaPipePose` (stub returning `PoseResult()`; give it the attributes `_tick` reads) and `CapturePrompt` (stub with a settable result). Set `COUNTDOWN_S=0`, `CAPTURE_DURATION_S=0.5`, temp recordings folder. Pump with `root.update()`. Cases:
   - launch: two tabs, camera opened once, label "No individual selected".
   - select Individuals: camera released; back to Live: opened twice.
   - capture as P001: one `.csv` and one `.mp4` in `P001/`, none in the root, `active.id == "P001"`, tab enabled again after the take and disabled during it.
@@ -224,5 +224,5 @@ class CapturePrompt:                     # modal Toplevel; blocks until closed
 - [ ] **Step 1: Confirm the app is closed and list `recordings/`.** If any P### folder exists, or there is another loose take, stop and ask. Record `sha256sum` of the four files.
 - [ ] **Step 2: Create P001 "P001" then P002 "P002"** with `subjects.create(C.RECORDINGS_DIR, {"name": ...})`; check the IDs.
 - [ ] **Step 3: `mv -n`** `pose_20261129_115727.{csv,mp4}` to P001 and `pose_20261129_121842.{csv,mp4}` to P002. Compare hashes: all four equal. Root holds only P001 and P002.
-- [ ] **Step 4: Update the rules.** recording-csv: takes go to `recordings/P###/`; `subject.json` is the one editable file there, written only by `lib/subjects.py`. code-reuse: individuals are `lib/subjects.py`, their UI `subjects_tab.py`.
+- [ ] **Step 4: Update the rules.** recording-csv: takes go to `recordings/P###/`; `subject.json` is the one editable file there, written only by `lib/subjects.py`. code-reuse: individuals are `lib/subjects.py`, their UI `interface/subjects_tab.py`.
 - [ ] **Step 5: Check with the user on the real camera**: launch, capture as a person, find the take in their folder, Load it, switch tabs. Report as unverified until they have.

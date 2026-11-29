@@ -3,7 +3,7 @@ constants.py
 
 Every fixed value the pose sandbox uses: model file paths, the two skeleton
 topologies, thresholds, model options, colours, camera defaults and the CSV
-column layout. The lib/ modules and user_interface.py import
+column layout. The lib/ modules and interface/user_interface.py import
 from it. The values written here are the defaults; the last region overlays the ones
 edited in the Settings window (see settings.py).
 
@@ -165,7 +165,7 @@ FONT_SCALE = 0.6      # OpenCV Hershey font scale for the overlay text
 # endregion
 
 
-# region User interface (user_interface.py)
+# region User interface (interface/user_interface.py)
 UI_TITLE = "Pose sandbox"
 # How often the UI asks for a new frame, in milliseconds. The camera delivers
 # about 30 fps (one frame every 33 ms) and cap.read() waits for the next frame,
@@ -196,7 +196,7 @@ VIDEO_FPS = 30.0
 # endregion
 
 
-# region Arm tracking (table and plots in user_interface.py)
+# region Arm tracking (table and plots in interface/user_interface.py)
 # Arm metrics use MediaPipe WORLD coordinates (metres, hips at origin, y
 # downwards), or image pixels for the 2D models. The "hand" is the wrist landmark.
 ARM_SIDES = ("left", "right")

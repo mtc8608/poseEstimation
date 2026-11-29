@@ -1,7 +1,7 @@
 """
-settings_window.py
+interface/settings_window.py
 
-The Settings window of user_interface.py: one tab per group of settings.FIELDS,
+The Settings window of interface/user_interface.py: one tab per group of settings.FIELDS,
 with Save, Cancel and Reset to defaults. All checking and storage is in
 settings.py; this file only builds the form.
 """

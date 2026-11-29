@@ -9,7 +9,7 @@ file, holding only the values that differ from those defaults. The last line of
 constants.py calls load(), which overlays the file on the constants. So this
 module must never import constants; it works on the namespace it is handed.
 
-settings_window.py is the form; it calls parse(), current(), defaults() and save().
+interface/settings_window.py is the form; it calls parse(), current(), defaults() and save().
 
 Values are handled as plain JSON types: numbers, booleans, "#rrggbb" for colours
 and text for paths (relative to the project folder when inside it). _apply()

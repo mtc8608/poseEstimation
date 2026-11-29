@@ -1,7 +1,7 @@
 """
-subjects_tab.py
+interface/subjects_tab.py
 
-The Individuals tab of user_interface.py, and the prompt that asks whom a take
+The Individuals tab of interface/user_interface.py, and the prompt that asks whom a take
 is of. All checking and storage is in lib/subjects.py; this file only builds the
 forms.
 
@@ -17,7 +17,7 @@ from tkinter import messagebox, ttk
 
 import constants as C
 from lib import subjects
-from settings_window import ERROR_BG
+from interface.settings_window import ERROR_BG
 
 
 def _text(value) -> str:

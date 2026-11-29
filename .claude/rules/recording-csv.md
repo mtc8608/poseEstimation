@@ -9,7 +9,7 @@ paths:
   are `C.CSV_HEADER`, in both of a take's files: `<stem>.csv` has the 18 points of
   `C.POINT_NAMES`, `<stem>_raw.csv` the model's own joints. `lib.utils.write_rows` writes them in that order. Change
   both together, and check `FileClock`, which reads `frame` and `t_s`.
-- **One writer**: `user_interface.py` uses `write_rows`. Do not write CSV rows anywhere else.
+- **One writer**: `interface/user_interface.py` uses `write_rows`. Do not write CSV rows anywhere else.
 - **No rows for a model on a frame** means not detected. Low-score joints are
   still written, with their score.
 - **Empty cells**: `z_rel` and `world_*` are empty for MoveNet and YOLO. A take holds

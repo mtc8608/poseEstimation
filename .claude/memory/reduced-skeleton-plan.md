@@ -159,7 +159,7 @@ assert len(C.RAW_CSV_HEADER) == 14
 
 ### Task 3: Recording, drawing and takes list
 
-**Files:** Modify `user_interface.py` (`__init__`, `start_capture`, `stop_capture`, `_tick`, `_compose`, `FileClock` docstring, module docstring), `lib/subjects.py` (`takes`), `.claude/rules/recording-csv.md`, `.claude/rules/code-reuse.md`. Test `$S/test_take.py`.
+**Files:** Modify `interface/user_interface.py` (`__init__`, `start_capture`, `stop_capture`, `_tick`, `_compose`, `FileClock` docstring, module docstring), `lib/subjects.py` (`takes`), `.claude/rules/recording-csv.md`, `.claude/rules/code-reuse.md`. Test `$S/test_take.py`.
 
 **Interfaces:** Consumes Tasks 1 and 2. Produces on `PoseApp`: `raw_file`, `raw_writer`.
 
@@ -171,7 +171,7 @@ assert len(C.RAW_CSV_HEADER) == 14
   - a take leaves exactly `.csv`, `_raw.csv` and `.mp4`; pose rows == mp4 frame count; raw rows == 33 x frames with a person.
   - `subjects.takes` gives one name.
   - `FileClock` on the new mp4 has one time per pose row, equal to its `t_s`.
-  - raw open fails (patch `open` in `user_interface` to raise `OSError` for `_raw.csv`): no files left, status message, frame count still rising, Individuals tab enabled.
+  - raw open fails (patch `open` in `interface.user_interface` to raise `OSError` for `_raw.csv`): no files left, status message, frame count still rising, Individuals tab enabled.
   - `FileClock` on a copy of `recordings/P001/pose_20261129_115727.*`: 300 times, equal to the CSV's `t_s`.
   - `draw_skeleton` is called with `C.POINT_NAMES`.
 - [ ] **Step 2: Run it.** Expected: fails on the missing `_raw.csv`.

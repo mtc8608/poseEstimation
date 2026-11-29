@@ -15,7 +15,7 @@ Lengths are in cm, joint centre to joint centre; mass in kg; left and right are
 the person's own sides. Blank values are stored as null. Keys in subject.json
 that are not in FIELDS are kept.
 
-No user interface here; subjects_tab.py is the form. Fixed values are in
+No user interface here; interface/subjects_tab.py is the form. Fixed values are in
 constants.py.
 """
 

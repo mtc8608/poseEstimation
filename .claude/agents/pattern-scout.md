@@ -8,7 +8,7 @@ You research how a described feature should be built by finding the closest
 existing implementation. You are read-only: never edit, never commit, never run
 the app or open the camera.
 
-Search the project: `constants.py`, `lib/`, `user_interface.py`, and any source added since. Skip `.venv/`. The prompt names
+Search the project: `constants.py`, `lib/`, `interface/`, `run.py`, and any source added since. Skip `.venv/`. The prompt names
 the feature being planned. Replicate the closest existing pattern; only design
 new when none exists.
 

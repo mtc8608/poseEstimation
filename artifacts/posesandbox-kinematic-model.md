@@ -170,7 +170,7 @@ Render, record (poseSandbox already writes CSV/mp4), compare fitted vs observed 
 
 - Step 4a was about to get a deeper walkthrough when the chat was interrupted. The content in §3 step 4a is what had been covered.
 - ROM/anthropometry values: see project doc `claude/posesandbox_rom_anthropometry_references.md`.
-- Next concrete task offered: implement Route A arm chain against existing poseSandbox code (`pose_lib.py`, `constants.py`, `user_interface.py`).
+- Next concrete task offered: implement Route A arm chain against existing poseSandbox code (`pose_lib.py`, `constants.py`, `interface/user_interface.py`).
 
 ---
 
