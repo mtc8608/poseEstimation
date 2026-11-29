@@ -219,6 +219,21 @@ PLOT_COLOUR_RIGHT = "#ff8000"
 # endregion
 
 
+# region Individuals (lib/subjects.py)
+# Each individual has a folder in RECORDINGS_DIR named by an ID (P001, P002,
+# ...) with this file in it.
+SUBJECT_FILE = "subject.json"
+SUBJECT_ID_PREFIX = "P"
+SUBJECT_ID_DIGITS = 3   # minimum; P1000 follows P999
+SUBJECT_SEX_CHOICES = ("female", "male", "other")
+SUBJECT_HAND_CHOICES = ("left", "right", "both")
+# Accepted values; they only catch typing and unit mistakes.
+SUBJECT_HEIGHT_RANGE_CM = (30, 250)
+SUBJECT_MASS_RANGE_KG = (1, 400)
+SUBJECT_LENGTH_RANGE_CM = (2, 100)   # body segments and widths
+# endregion
+
+
 # region CSV layout ("long" format: one row per joint, per model, per frame)
 CSV_HEADER = [
     "frame",       # running frame counter, starts at 0
