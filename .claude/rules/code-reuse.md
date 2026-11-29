@@ -25,9 +25,11 @@ expressed by parameterising something already here.
 - **CSV**: see `.claude/rules/recording-csv.md`.
 - **Drawing**: `draw_skeleton`, `put_label`, `side_colour`.
 - **Smoothing**: `Ema`.
+- **Correcting poses**: a parameter is a field of `kinematics.Correction`, its constant and a
+  Settings field of the tab "Correction"; the panel and the Live tab follow.
 - **Signals**: an entry in `SIGNALS` (a new angle: `C.SIGNAL_ANGLES`), values from `curve`.
 - **Playback**: `lib/replay.py` (poses of a video, `FileClock`, `FrameReader`); the tab is
-  `interface/replay_tab.py`, its 3D body `interface/body_view.py`. Get frames by number from `FrameReader`: OpenCV's seeking is
+  `interface/replay_tab.py`, its 3D bodies `interface/body_view.py`, the parameters `interface/correction_panel.py`. Get frames by number from `FrameReader`: OpenCV's seeking is
   not exact on phone videos.
 - **Threads and processes**: only Tk's thread touches widgets; `_tick`, rescheduled with
   `root.after`, shows what the others did. The Live work is in the threads of

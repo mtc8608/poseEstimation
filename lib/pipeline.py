@@ -33,7 +33,7 @@ import cv2
 import numpy as np
 
 import constants as C
-from lib.kinematics import PoseSolver
+from lib.kinematics import Correction, PoseSolver
 from lib.models import PoseResult
 from lib.utils import Ema, write_pose_row, write_rows
 
@@ -48,6 +48,7 @@ class Config:
     body_model: dict | None   # kinematic_model block to correct with, or None
     hfov: float               # field of view to use with it
     reason: str               # why there is no body model
+    correction: Correction    # how to correct
     generation: int           # grows with every change
 
     @property
@@ -339,7 +340,8 @@ class Pipeline:
                 else:
                     try:
                         if solver is None:
-                            solver = PoseSolver(config.body_model, w, h, config.hfov)
+                            solver = PoseSolver(config.body_model, w, h, config.hfov,
+                                                config.correction)
                         result.corrected = solver.solve(packet.res, packet.t)
                     except Exception as err:     # no corrected pose, nothing worse
                         solver = None

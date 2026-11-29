@@ -272,7 +272,7 @@ class PoseApp:
         self.status_rec.pack(side=tk.TOP, fill=tk.X, padx=pad, pady=(0, pad))
 
         self.replay = ReplayTab(self.notebook, self._replay_context, self._signals_changed,
-                                self.picker.selection, self.worker)
+                                self.picker.selection, self.worker, self._save_correction)
         self.notebook.add(self.replay.frame, text="Replay")
 
         self.subjects_tab = None     # not there yet when it first reports
@@ -305,6 +305,7 @@ class PoseApp:
         for tab in self.notebook.tabs():     # the one that shows stays usable
             off = locked and tab != self.notebook.select()
             self.notebook.tab(tab, state=tk.DISABLED if off else tk.NORMAL)
+        self.replay.lock(self.settings_open)
         # A take holds one model.
         for btn in self.model_buttons:
             btn.config(state=tk.DISABLED if locked else tk.NORMAL)
@@ -344,9 +345,9 @@ class PoseApp:
         """Give the threads the selected model and the body model, if they changed."""
         old = self.config
         values = (self.model_key, self.model, self.body_model, self.body_hfov,
-                  self.body_reason)
+                  self.body_reason, kinematics.Correction.defaults())
         if old is not None and values == (old.model_key, old.model, old.body_model,
-                                          old.hfov, old.reason):
+                                          old.hfov, old.reason, old.correction):
             return
         self.config = Config(*values, generation=old.generation + 1 if old else 0)
         self.infer_ms.value = self.ik_ms.value = None
@@ -532,11 +533,26 @@ class PoseApp:
     def _settings_saved(self, waiting: int):
         if self.subjects_tab.mode == "view":     # reloading would end the editing
             self.subjects_tab.reload()           # the recordings folder may have changed
-        self.plot.settings_changed()
+        self._settings_applied()
+        self.replay.correction.reset()
         text = "Settings saved"
         if waiting:
             text += f"; {waiting} change{'s' if waiting > 1 else ''} at next launch"
         self.status_rec.config(text=text)
+
+    def _save_correction(self, values: dict) -> str:
+        """Store parameters of the correction, by field key; a text if it cannot."""
+        try:
+            settings.save({**settings.current(), **values})
+        except OSError as err:
+            return f"Could not save: {err}"
+        self._settings_applied()
+        return ""
+
+    def _settings_applied(self):
+        """Values that count at once have changed."""
+        self.plot.settings_changed()
+        self._configure()
 
     def _settings_closed(self):
         self.settings_open = False

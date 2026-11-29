@@ -10,3 +10,4 @@
 - [Live signals plan](live-signals-plan.md): approved design for configurable Live plots, original and corrected; coded, webcam check pending
 - [Replay and inertia plan](replay-inertia-plan.md): solver inertia, Replay tab and 3D body; coded, webcam check pending
 - [Threaded pipeline plan](threaded-pipeline-plan.md): Live threads, plot process and background worker, with measurements; coded, webcam check pending
+- [Correction panel plan](correction-panel-plan.md): tuning the pose correction on Replay, Smoother preset, 3D view options; coded, user check pending

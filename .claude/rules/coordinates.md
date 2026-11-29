@@ -18,9 +18,9 @@ paths:
 - **Corrected poses** have world metres of the body model, also relative to the mid-hip
   and with MediaPipe's axes; their scale differs from MediaPipe's by a few percent.
   `PoseSolver.solve` needs each frame's time: its inertia uses the true time step.
-  `smooth_take` also uses the frames that follow, so its poses differ from the solver's.
+  `correct_take` also uses the frames that follow, so its poses differ from the solver's.
 - **The 3D body** (`kinematics.body_relative`) has the neck point at 0, the trunk's axes and
-  the body's length as unit. Only that view uses it; plots keep metres.
+  the body's length as unit; the original pose has its own axes. Only that view uses it; plots keep metres.
 - **YOLO** is 2D only, outputs `(x, y, score)` in pixels of the letterboxed
   640x640 input, and must be mapped back to the original frame.
 - **MoveNet** is 2D only (`z` and `world` are None), outputs `(y, x, score)`

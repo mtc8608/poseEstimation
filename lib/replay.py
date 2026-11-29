@@ -8,6 +8,7 @@ The poses and the frames of a video that is played back:
     read_raw     the poses in a raw CSV
     ReplayTake   what is known of a video: its poses, original and corrected
     open_take    makes the ReplayTake of a video
+    correct      corrects the poses of one again, with other parameters
 
 A take's poses are those of its raw CSV; a video without one is run through a model.
 No user interface here, and no file is written. Fixed values are in constants.py.
@@ -224,6 +225,7 @@ class ReplayTake:
     w: int
     h: int
     body_model: dict | None   # the kinematic_model block it was corrected with
+    hfov: float               # field of view it was corrected with
 
     def close(self):
         self.reader.close()
@@ -242,11 +244,21 @@ def _run_model(reader: FrameReader, key: str, times):
         model.close()
 
 
-def open_take(path: Path, model_key: str, body_model: dict | None, hfov: float, reason: str):
+def correct(results, times, w: int, h: int, body_model: dict, hfov: float, correction=None):
+    """
+    Generator of (fraction done, text) that returns the corrected pose of every frame.
+    correction: a kinematics.Correction, None for the saved one.
+    """
+    solver = kinematics.PoseSolver(body_model, w, h, hfov, correction)
+    return (yield from kinematics.correct_take(solver, results, times))
+
+
+def open_take(path: Path, model_key: str, body_model: dict | None, hfov: float, reason: str,
+              correction=None):
     """
     Generator of (fraction done, text) that returns the ReplayTake of a video. model_key:
     the model to run if it has no raw CSV; body_model: the kinematic_model block to
-    correct with, None with the reason why not. ValueError or OSError if it cannot be
+    correct with, None with the reason why not; correction: as for correct. ValueError or OSError if it cannot be
     opened. Nothing stays open if it fails or is closed.
     """
     reader = FrameReader(path)
@@ -270,12 +282,11 @@ def open_take(path: Path, model_key: str, body_model: dict | None, hfov: float, 
         if model_key != C.CALIB_MODEL:
             body_model, reason = None, f"needs {C.POSE_MODELS[C.CALIB_MODEL]}"
         if body_model is not None:
-            solver = kinematics.PoseSolver(body_model, w, h, hfov)
             corrected = yield from _scaled(
-                kinematics.smooth_take(solver, results, times), 0.5, 1.0)
+                correct(results, times, w, h, body_model, hfov, correction), 0.5, 1.0)
             reason = ""
         return ReplayTake(path, reader, source, model_key, unit, times, results, corrected,
-                          reason, w, h, body_model)
+                          reason, w, h, body_model, hfov)
     except BaseException:        # also when the generator is closed
         reader.close()
         raise

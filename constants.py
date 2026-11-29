@@ -237,8 +237,9 @@ WORKER_STOP_S = 5.0
 # The video is shown at most this large, pixels; smaller ones are not enlarged.
 REPLAY_VIDEO_SIZE = (640, 480)
 PLOT_CURSOR_COLOUR = "#000000"
+REPLAY_NUMBERS_ROWS = 5     # of the table of the ticked signals; more are scrolled
 # The 3D body (interface/body_view.py): image size in pixels; lengths in body lengths.
-BODY_VIEW_SIZE = (400, 480)
+BODY_VIEW_SIZE = (400, 380)
 BODY_VIEW_COLOUR = "#f0f0f0"                 # background
 BODY_VIEW_LOOKAT = (0.0, 0.0, -0.4)          # x left, y backwards, z up from the neck
 BODY_VIEW_ANGLES = (90.0, -10.0)             # start azimuth and elevation, degrees
@@ -247,6 +248,14 @@ BODY_VIEW_BONE_RADIUS = 0.012
 BODY_VIEW_JOINT_RADIUS = 0.02
 BODY_VIEW_DEG_PER_PX = 0.5                   # turn per pixel dragged
 BODY_VIEW_ZOOM = 0.9                         # distance factor per step of the wheel
+BODY_VIEW_PRESETS = {"Front": (90.0, -10.0), "Side": (180.0, -10.0),     # azimuth and
+                     "Back": (270.0, -10.0), "Top": (90.0, -89.0)}       # elevation
+BODY_VIEW_ORIGINAL = "#8c8c8c"               # start colours of the two bodies
+BODY_VIEW_CORRECTED = "#d000d0"              # used when not coloured by side
+BODY_VIEW_THICKNESS = (1.0, 0.3, 3.0)        # of bones and joints: at the start, least, most
+BODY_VIEW_TRAIL_S = (2.0, 0.2, 10.0)         # length of the trails: at the start, least, most
+BODY_VIEW_TRAIL_PX = 2.0
+BODY_VIEW_MAX_SHAPES = 6000                  # drawn at most; longer trails are cut
 PLOT_CURSOR_FPS = 15      # the plots' cursor is moved at most this often while playing
 # A frame up to this many ahead is reached by reading on, others by seeking.
 REPLAY_READ_ON_FRAMES = 12
@@ -312,6 +321,13 @@ PLOT_SMOOTHING_ERROR = 0.01
 # EMA weight of the newest sample for the speeds (frame-to-frame speed
 # is noisy; positions and angles are not smoothed).
 SPEED_EMA_ALPHA = 0.3
+
+# Numbers of a curve (lib.signals.summary): jitter is what an average over this long
+# removes, seconds; at rest is this percentile, for positions and angles of the movement
+# within this long.
+SUMMARY_JITTER_S = 0.15
+SUMMARY_REST_PERCENT = 20
+SUMMARY_REST_S = 1.0
 
 # Live plots: how many seconds are shown, how often they are redrawn (every N
 # frames; a full matplotlib redraw costs tens of ms), and the figure size.
@@ -416,14 +432,38 @@ FIT_SD_POSE_DEFAULT_DEG = 60.0
 IK_ITERATIONS = 5
 IK_START_ITERATIONS = 40
 
+# The parameters of the correction, of kinematics.Correction: on the Replay tab they can
+# be tried on a take; the saved ones also count on the Live tab, but for the two that
+# need the frames that follow (whole take and smoothing).
+CORRECT_WHOLE_TAKE = True      # the frames of a take together, else one after the other
 # Inertia: the spread, per axis, of the acceleration that a body part is expected to
-# have: m/s² for the root's position, degrees/s² for its rotation and the joints (a key
-# is the start of a joint's name, the first that fits counts). Smaller is steadier but
-# slower to follow. Assumptions, tuned on P003's and P004's takes.
-INERTIA_SD_ROOT_POS = 20.0
+# have: m/s² for the root's position, degrees/s² for its rotation and the joints.
+# Smaller is steadier but slower to follow. Assumptions, tuned on P003's and P004's takes.
+INERTIA_ON = True
+INERTIA_SD_LIMBS = 30000.0
+INERTIA_SD_NECK = 10000.0
+INERTIA_SD_TRUNK = 1500.0
 INERTIA_SD_ROOT_ROT = 4500.0
-INERTIA_SD_JOINT = {"trunk": 1500.0, "neck": 10000.0, "default": 30000.0}
+INERTIA_SD_ROOT_POS = 20.0
 INERTIA_VELOCITY_KEEP = 0.8    # share of the velocity expected to continue
+# Trust: spread of an image point (pixels) and of MediaPipe's depth (metres), as the
+# fit's FIT_SD_PX and FIT_SD_DEPTH_M. Larger is less trust.
+IK_SD_PX = 4.0
+IK_SD_DEPTH_M = 0.10
+# Rest rule: a part of the body (torso, an arm, a leg) is held while its image points
+# move less than this within half the time below, percent of the torso's length.
+REST_ON = False
+REST_MOVE_PERCENT = 2.0
+# Smoothing of the poses: SD of the weights, seconds.
+SMOOTH_ON = False
+SMOOTH_SD_S = 0.05
+# A part counts as at rest after this long, seconds; its velocity may then spread this
+# much (m/s for the root's position, degrees/s).
+REST_WINDOW_S = 0.3
+REST_SD_M_S = 0.01
+REST_SD_DEG_S = 1.0
+# Suggested smoother values (the Smoother button): what differs from the above.
+CORRECTION_SMOOTHER = {"REST_ON": True, "REST_MOVE_PERCENT": 3.0, "SMOOTH_ON": True}
 INERTIA_MAX_GAP_S = 0.25       # no expectation across a longer time between frames
 
 # Correcting a whole take at once: steps at most, and the relative gain to stop at.

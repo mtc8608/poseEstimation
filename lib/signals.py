@@ -9,6 +9,7 @@ What can be plotted over time, and its values:
     Track    one version's poses over a stretch of frames
     margin_s how long before a curve's start the smoothing of a speed must begin
     curve    the values of a signal over a track
+    summary  how smooth a signal is over a track
 
 All fixed values come from constants.py.
 """
@@ -203,3 +204,39 @@ def curve(signal_id: str, track: Track, unit: str) -> np.ndarray:
     if signal.category == "speed":
         return _speed(track.t, _points(name, track)[:, :dims])
     return _angle(*(_points(n, track)[:, :dims] for n in C.SIGNAL_ANGLES[name]))
+
+
+def summary(signal_id: str, track: Track, unit: str) -> dict:
+    """
+    Numbers of a curve, NaN without enough values: jitter (SD of what a short moving
+    average removes), rest (for a speed its level at the quietest times, else how far the
+    averaged curve moves within a window then) and range (of the middle 90 percent).
+    """
+    values = curve(signal_id, track, unit)
+    out = dict.fromkeys(("jitter", "rest", "range"), float("nan"))
+    known = np.isfinite(values)
+    if known.sum() < 2 or not len(track.t) > 1:
+        return out
+    dt = float(np.median(np.diff(track.t)))
+    short = max(3, 2 * round(C.SUMMARY_JITTER_S / dt / 2) + 1)
+    if known.sum() < 2 * short:
+        return out
+    # Averages of the known values only.
+    weights = np.convolve(known, np.ones(short), "same")
+    sums = np.convolve(np.where(known, values, 0.0), np.ones(short), "same")
+    mean = np.where(known, sums / np.maximum(weights, 1), np.nan)
+    inside = known & (weights == short)
+    if not inside.any():
+        return out
+    out["jitter"] = float(np.std((values - mean)[inside]))
+    low, high = np.percentile(values[known], [5, 95])
+    out["range"] = float(high - low)
+    if SIGNALS[signal_id].category == "speed":
+        out["rest"] = float(np.percentile(values[known], C.SUMMARY_REST_PERCENT))
+    else:
+        window = max(2, round(C.SUMMARY_REST_S / dt))
+        moves = [np.ptp(mean[i:i + window]) for i in range(len(mean) - window + 1)
+                 if np.isfinite(mean[i:i + window]).all()]
+        if moves:
+            out["rest"] = float(np.percentile(moves, C.SUMMARY_REST_PERCENT))
+    return out

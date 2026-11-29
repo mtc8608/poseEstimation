@@ -14,7 +14,8 @@ It only defines values; its last line overlays `settings.json` on them.
   its meaning and unit.
 - **No hard-coded tunables** in the other files. Use a `C.NAME` default argument
   or a direct reference.
-- **Overrides**: only the Settings window (`settings.py`) overrides a value. Do not add a
+- **Overrides**: only `settings.py` overrides a value, from the Settings window or from Save
+  as default on Replay (the fields of the tab "Correction"). Do not add a
   second mechanism (env var, module global, config file). `settings.json` also keeps the
   ticked signals (`settings.save_plot_signals`), which override nothing.
 - **Other processes** get the values in use by `settings.snapshot()` and `settings.apply()`;
