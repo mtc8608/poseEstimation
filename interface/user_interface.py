@@ -16,13 +16,13 @@ three tabs. Live:
     +------------------------------+----------------------------+
     |  plots of the ticked signals, one per quantity, over time |  plots
     +-----------------------------------------------------------+
-    |  fps, inference time, recording time , frames, file name  |  status
+    |  fps, delay, inference time, recording time, file name    |  status
     +-----------------------------------------------------------+
 
 Replay: plays a video file back and forth, see interface/replay_tab.py.
 Individuals: the people who are recorded, their data and their takes, see
 interface/subjects_tab.py. Play there opens a take on the Replay tab, as Load does.
-Import there makes a take of a video file (import_take), with constants.CALIB_MODEL
+Import there makes a take of a video file (lib/importing.py), with constants.CALIB_MODEL
 for a calibration and the selected model for a pose take. Export there writes copies
 of takes' videos to constants.EXPORTS_DIR.
 Leaving the Live tab releases the camera, returning opens it again; leaving the Replay
@@ -98,22 +98,21 @@ Settings window in interface/settings_window.py, the Replay and Individuals tabs
 interface/replay_tab.py and interface/subjects_tab.py; this file only builds the main
 window and calls them.
 
-How the loop works (and why there are no threads)
-    Tkinter must be driven from one thread, its "main loop". Instead of a
-    while-loop we schedule a function, _tick(), with root.after(). Each tick
-    reads one frame, runs the model(s), draws, records, updates the labels and
-    schedules the next tick. cap.read() waits for the camera's next frame
-    (about 33 ms at 30 fps), so the window still has time to handle clicks
-    between frames. Keeping it all on one thread means nothing in here needs
-    locks.
+How the work is shared out
+    Tkinter must be driven from one thread, its "main loop", so that thread only shows
+    things. The camera, the pose model, the body model's inverse kinematics and the
+    recorder have a thread each (lib/pipeline.py). _tick(), scheduled with root.after(),
+    asks for their results, plots the new poses and shows the newest frame. Frames that
+    the model cannot keep up with are dropped, except during a take, where all are kept;
+    the picture may then lag. The plots are drawn in another process (LivePlot), and so
+    are long jobs of the other tabs done (lib/worker.py).
+    The status line shows the camera's and the shown frame rate, the delay from reading
+    a frame to showing it, and how many frames were dropped.
 """
 
-import csv                      # writing the landmark recording
 import math                     # ceil for the countdown digit
-import shutil                   # copies an imported video
 import time                     # timestamps and fps measurement
 import tkinter as tk            # the standard-library GUI toolkit
-from datetime import datetime   # names each recording after its start time
 from pathlib import Path
 from tkinter import ttk         # the tabs
 
@@ -122,10 +121,12 @@ from PIL import Image, ImageTk  # turns a numpy frame into something Tk can show
 
 import constants as C
 import settings
-from lib import kinematics, subjects, video
+from lib import kinematics, subjects
 from lib.models import load_model
-from lib.utils import Ema, draw_skeleton, open_camera, put_label, write_pose_row, write_rows
-from interface.playback import SignalPlot
+from lib.pipeline import Config, Pipeline, Take
+from lib.utils import Ema, draw_skeleton, open_camera, put_label
+from lib.worker import Worker
+from interface.playback import LivePlot
 from interface.replay_tab import ReplayTab
 from interface.settings_window import SettingsWindow
 from interface.signal_picker import SignalPicker
@@ -145,31 +146,26 @@ class PoseApp:
         self.unit = self.model.unit
 
         # --- runtime state ------------------------------------------------
-        self.cap = None             # cv2.VideoCapture of the camera
+        self.pipeline = None        # threads of the open camera, None while it is off
+        self.stuck = None           # Pipeline whose camera could not be released yet
+        self.config = None          # what they run, see _configure
         self.dialog_open = False    # the Capture prompt is showing
         self.settings_open = False  # the Settings window is open
         self.closing = False        # the window is being closed
         self.tick_job = None        # id of the scheduled _tick, to cancel it
         self.t_app_start = time.perf_counter()  # base for MediaPipe timestamps
-        self.t_prev = None          # time of the previous frame, for fps
-        self.tick_count = 0         # frames shown, paces the plot redraws
+        self.t_prev = None          # time the previous frame was shown, for fps
+        self.tick_count = 0         # poses plotted, paces the plot redraws
 
-        # Recording state (None / 0 when not recording).
-        self.csv_file = None
-        self.csv_writer = None
-        self.csv_path = None
-        self.raw_file = None        # the model's full output
-        self.raw_writer = None
-        self.video_writer = None    # cv2.VideoWriter for the raw frames
-        self.video_path = None
-        self.rec_t_start = None     # perf_counter time the take started
-        self.rec_frames = 0         # frames written in the current take
+        # The take asked for, see lib/pipeline.py; its state is None, "countdown",
+        # "recording" or "saving" (no more frames, but not all are written).
+        self.take = None
+        self.take_state = None
+        self.take_saved = None      # text about the saved files, once they are closed
+        self.take_ended = False     # all its poses are plotted
         self.rec_subject = None     # Subject chosen in the Capture prompt
         self.rec_kind = next(iter(C.TAKE_KINDS))    # kind of take chosen there
-
-        # perf_counter time at which a pending countdown ends; None when no
-        # countdown is running. Checked on every tick, so no extra timers.
-        self.countdown_end = None
+        self.plot_take = None       # take the plots started anew for
 
         # True after a take ends: the plots keep showing that take and stop
         # taking new samples until Capture is pressed again.
@@ -179,14 +175,18 @@ class PoseApp:
         self.save_note = ""
 
         # Smoothed readouts.
-        self.loop_fps, self.infer_ms, self.ik_ms = Ema(), Ema(), Ema()
+        self.shown_s, self.delay_ms = Ema(), Ema()
+        self.infer_ms, self.ik_ms = Ema(), Ema()
 
         # Corrected pose, see _find_body_model.
         self.body_model = None      # kinematic_model block to use, or None
         self.body_hfov = None       # field of view to use with it
         self.body_reason = ""       # why there is no model to use
-        self.solver = None          # kinematics.PoseSolver, made when first needed
-        self.solver_key = None      # what it was made for
+        self.corrected_with = None  # (body model, field of view) last corrected with
+
+        # For long jobs of the other tabs; started now so that it is warm.
+        self.worker = Worker()
+        self.worker.start()
 
         # Tk needs a reference to the current image kept alive somewhere,
         # otherwise Python garbage-collects it and the label goes blank.
@@ -260,7 +260,7 @@ class PoseApp:
                                padx=(3 * pad, pad))
 
         # Plots strip, full width.
-        self.plot = SignalPlot(self.live)
+        self.plot = LivePlot(self.live)
         self.plot.set_selection(self.picker.selection)
         self.plot.widget.pack(side=tk.TOP, fill=tk.X, padx=pad)
 
@@ -272,12 +272,12 @@ class PoseApp:
         self.status_rec.pack(side=tk.TOP, fill=tk.X, padx=pad, pady=(0, pad))
 
         self.replay = ReplayTab(self.notebook, self._replay_context, self._signals_changed,
-                                self.picker.selection)
+                                self.picker.selection, self.worker)
         self.notebook.add(self.replay.frame, text="Replay")
 
         self.subjects_tab = None     # not there yet when it first reports
         self.subjects_tab = SubjectsTab(self.notebook, self._active_changed, self._play_take,
-                                        self.import_take)
+                                        self.import_take, self.worker)
         self.notebook.add(self.subjects_tab.frame, text="Individuals")
         self.current_tab = self.notebook.select()
         self.notebook.bind("<<NotebookTabChanged>>", self._on_tab_changed)
@@ -290,10 +290,10 @@ class PoseApp:
         """Set the buttons from the current state, in one place."""
         capture, settings = tk.NORMAL, tk.NORMAL
         text, colour = "Capture", "black"
-        if self.csv_writer is not None:          # recording: no early stop
+        if self.take_state in ("recording", "saving"):     # no early stop
             capture, settings = tk.DISABLED, tk.DISABLED
-            text = "Recording"
-        elif self.countdown_end is not None:     # Capture cancels the countdown
+            text = self.take_state.capitalize()
+        elif self.take_state == "countdown":     # Capture cancels the countdown
             settings = tk.DISABLED
             text, colour = "Cancel", "orange"
         if self.dialog_open or self.settings_open:
@@ -301,8 +301,7 @@ class PoseApp:
         self.btn_capture.config(text=text, fg=colour, state=capture)
         self.btn_settings.config(state=settings)
         # Leaving the Live tab would release the camera.
-        locked = (self.csv_writer is not None or self.countdown_end is not None
-                  or self.dialog_open or self.settings_open)
+        locked = self.take_state is not None or self.dialog_open or self.settings_open
         for tab in self.notebook.tabs():     # the one that shows stays usable
             off = locked and tab != self.notebook.select()
             self.notebook.tab(tab, state=tk.DISABLED if off else tk.NORMAL)
@@ -339,6 +338,26 @@ class PoseApp:
     def _find_body_model(self):
         """The body model for the camera. Read once here, not per frame."""
         self.body_model, self.body_hfov, self.body_reason = self._body_model(None)
+        self._configure()
+
+    def _configure(self):
+        """Give the threads the selected model and the body model, if they changed."""
+        old = self.config
+        values = (self.model_key, self.model, self.body_model, self.body_hfov,
+                  self.body_reason)
+        if old is not None and values == (old.model_key, old.model, old.body_model,
+                                          old.hfov, old.reason):
+            return
+        self.config = Config(*values, generation=old.generation + 1 if old else 0)
+        self.infer_ms.value = self.ik_ms.value = None
+        if self.pipeline is not None:
+            self.pipeline.configure(self.config)
+        if self.config.can_correct:
+            key = (self.body_model, self.body_hfov)
+            if self.corrected_with not in (None, key) and not self.plot_frozen:
+                # No curve may join the poses of two body models.
+                self.plot.clear(self.plot.t_origin, self.unit)
+            self.corrected_with = key
 
     def _body_model(self, path: Path | None):
         """
@@ -363,28 +382,6 @@ class PoseApp:
         """What the Replay tab needs to open a video: _body_model and the model to run."""
         return (*self._body_model(path), self.model_key)
 
-    def _correct(self, res, w, h, t):
-        """(corrected pose or None, text for the status line) of a frame."""
-        if not self._can_correct:
-            reason = self.body_reason or f"needs {C.POSE_MODELS[C.CALIB_MODEL]}"
-            return None, f"   corrected: {reason}"
-        key = (self.body_model, self.body_hfov, w, h)
-        try:
-            if self.solver is None or self.solver_key != key:
-                self.solver = kinematics.PoseSolver(self.body_model, w, h, self.body_hfov)
-                if self.solver_key not in (None, key) and not self.plot_frozen:
-                    # No curve may join the poses of two body models.
-                    self.plot.clear(self.plot.t_origin, self.unit)
-                self.solver_key = key
-                self.ik_ms.value = None
-            corrected = self.solver.solve(res, t)
-        except Exception as err:     # must not stop the loop or a take: no corrected pose
-            self.solver = None
-            return None, f"   corrected: failed ({err})"
-        if corrected is None:
-            return None, ""
-        return corrected, f"   IK {self.ik_ms.update(corrected.infer_ms):4.1f} ms"
-
     @property
     def model(self):
         return self.models[self.model_key]
@@ -403,10 +400,8 @@ class PoseApp:
             return
         self.model_key = key
         self.unit = self.model.unit
-        self.infer_ms.value = None
-        self.solver = None           # no pose across a model switch
         self._sync_buttons()
-        if self.cap is not None and not self.plot_frozen:    # a frozen plot keeps its take
+        if self.pipeline is not None and not self.plot_frozen:    # a frozen plot keeps its take
             self.plot.clear(time.perf_counter(), self.unit)
 
     def _active_changed(self):
@@ -422,66 +417,9 @@ class PoseApp:
         self.replay.open(path)
 
     def import_take(self, person, path: Path, name: str, hfov_deg: float):
-        """
-        Generator of (fraction done, text) that makes a take of a video file, whole: a
-        copy of the video (converted if it is not an .mp4), both CSVs and the info
-        file. Returns a text. If it fails or is closed, nothing is left behind. A video
-        that is already the take's own stays where it is.
-        """
-        folder = person.folder
-        final = folder / f"{name}{C.VIDEO_EXT}"
-        in_place = final.resolve() == path.resolve()
-        # In the order they appear: the pose CSV last, as it makes the take complete.
-        targets = [folder / f"{name}{C.RAW_CSV_SUFFIX}", subjects.info_path(folder, name),
-                   *([] if in_place else [final]), folder / f"{name}.csv"]
-        for target in targets:
-            if target.exists():
-                raise FileExistsError(f"{target.name} already exists")
-        parts = {t: t.with_name(f"{t.name}{C.PART_SUFFIX}") for t in targets}
-        made = []      # final files put in place by this import
-        key = C.CALIB_MODEL if subjects.take_kind(name) == "calib" else self.model_key
-        model = None
-        try:
-            source, start = path, 0.0     # start: share of the work already done
-            if not in_place:
-                source = parts[final]
-                if path.suffix.lower() == C.VIDEO_EXT:
-                    yield 0.0, f"Copying {path.name}"
-                    shutil.copyfile(path, source)
-                else:
-                    start = 0.5
-                    for done in video.convert(path, source, C.IMPORT_FORMAT):
-                        yield start * done, f"Converting {path.name}"
-            yield start, f"Loading {C.POSE_MODELS[key]}"
-            model = load_model(key)      # its own, so that no tracking is carried over
-            n = found = 0
-            with open(parts[folder / f"{name}.csv"], "w", newline="") as pose_file, \
-                    open(parts[targets[0]], "w", newline="") as raw_file:
-                pose, raw = csv.writer(pose_file), csv.writer(raw_file)
-                pose.writerow(C.POSE_CSV_HEADER)
-                raw.writerow(C.RAW_CSV_HEADER)
-                for t, frame, done in video.frames(source):
-                    h, w = frame.shape[:2]
-                    res = model.process(frame, int(t * 1000))
-                    write_pose_row(pose, n, t, key, res, w, h)
-                    if res.found:
-                        write_rows(raw, n, t, key, res.raw, model.joint_names, w, h)
-                        found += 1
-                    n += 1
-                    yield start + (1 - start) * done, f"{C.POSE_MODELS[key]}   {n} frames"
-            parts[targets[1]].write_text(subjects.info_text(hfov_deg, path), encoding="utf-8")
-            for target in targets:
-                if target.exists():
-                    raise FileExistsError(f"{target.name} already exists")
-                parts[target].rename(target)
-                made.append(target)
-            made = []      # complete: keep them
-            return f"{name}: person in {found} of {n} frames"
-        finally:
-            if model is not None:
-                model.close()
-            for file in (*parts.values(), *made):
-                file.unlink(missing_ok=True)
+        """Steps that make a take of a video file, see lib/importing.py."""
+        return self.worker.run("lib.importing:import_take", person.folder, path, name,
+                               hfov_deg, self.model_key)
 
     def _on_tab_changed(self, _event=None):
         """Hand the camera over between the tabs, and stop what the old one was doing."""
@@ -505,48 +443,57 @@ class PoseApp:
             self.subjects_tab.reload()
 
     def start_camera(self) -> bool:
-        """Open the webcam and start the frame loop. False if it cannot open."""
+        """Open the webcam and start the threads. False if it cannot open."""
+        self.close_source()
+        if self.stuck is not None and self.stuck.camera_alive:
+            self.status_perf.config(text="The camera still hangs in its last read")
+            return False
+        self.stuck = None
         try:
             # open_camera raises SystemExit when the device cannot be opened;
             # in a GUI we report it on screen and keep the window alive.
-            cap = open_camera(C.CAMERA_INDEX, C.CAPTURE_WIDTH, C.CAPTURE_HEIGHT)
+            cap = open_camera(C.CAMERA_INDEX, C.CAPTURE_WIDTH, C.CAPTURE_HEIGHT,
+                              C.CAMERA_HOLD_FPS)
         except SystemExit as err:
             self.status_perf.config(text=str(err))
             return False
-        self._start_source(cap)
+        if getattr(cap, "note", ""):
+            self.status_rec.config(text=cap.note)
+        self.t_prev = None
+        self.shown_s.value = self.delay_ms.value = None
+        self.pipeline = Pipeline(cap, self.config, self.t_app_start)
+        self.pipeline.start()
         self.plot_frozen = False
         self.plot.clear(time.perf_counter(), self.unit)
         self._sync_buttons()
+        self._schedule_tick()
         return True
 
-    def _start_source(self, cap):
-        """Run the frame loop on cap."""
-        self.close_source()
-        self.cap = cap
-        self.t_prev = None
-        self.solver = None           # no pose across a source switch
-        self._sync_buttons()
-        self._schedule_tick()
-
     def close_source(self):
-        """Stop the frame loop and release the camera."""
-        # A recording or countdown cannot outlive the camera, so end it first.
-        if self.countdown_end is not None:
-            self.cancel_countdown()
-        if self.csv_writer is not None:
-            self.stop_capture()
+        """Stop the threads and release the camera; a take under way is saved."""
+        if self.take_state == "countdown" and self.pipeline.disarm():
+            self._countdown_cancelled()
         if self.tick_job is not None:
             self.root.after_cancel(self.tick_job)
             self.tick_job = None
-        if self.cap is not None:
-            self.cap.release()
-            self.cap = None
+        pipeline, self.pipeline = self.pipeline, None
+        if pipeline is not None:
+            pipeline.stop()
+            if pipeline.camera_alive:
+                self.stuck = pipeline
+            results, _ = pipeline.results()
+            self._plot_results(results)
+            self._handle_events(pipeline.events())
+            if self.take is not None:      # it may not have come to its end
+                self.take_ended = True
+                self._finish_take(self.take_saved or "The take was not saved")
         self._sync_buttons()
 
     def toggle_capture(self):
         """Counting: cancel. Otherwise ask whom and what to record, go live if needed, count."""
-        if self.countdown_end is not None:
-            self.cancel_countdown()
+        if self.take_state == "countdown":
+            if self.pipeline.disarm():       # else it has just started
+                self._countdown_cancelled()
             return
 
         self.subjects_tab.reload()
@@ -573,7 +520,7 @@ class PoseApp:
             self.select_model()
             if self.model_key != C.CALIB_MODEL:    # could not be loaded; the status says why
                 return
-        if self.cap is not None or self.start_camera():
+        if self.pipeline is not None or self.start_camera():
             self.start_countdown()
 
     def open_settings(self):
@@ -585,6 +532,7 @@ class PoseApp:
     def _settings_saved(self, waiting: int):
         if self.subjects_tab.mode == "view":     # reloading would end the editing
             self.subjects_tab.reload()           # the recordings folder may have changed
+        self.plot.settings_changed()
         text = "Settings saved"
         if waiting:
             text += f"; {waiting} change{'s' if waiting > 1 else ''} at next launch"
@@ -595,170 +543,160 @@ class PoseApp:
         self._sync_buttons()
 
     def start_countdown(self):
-        self.countdown_end = time.perf_counter() + C.COUNTDOWN_S
-        self._sync_buttons()
+        """Ask the threads for a take, which starts when the countdown is over."""
+        self.take = Take(self.rec_subject.folder, self.rec_kind,
+                         time.perf_counter() + C.COUNTDOWN_S)
+        self.take_state, self.take_saved, self.take_ended = "countdown", None, False
         # Back to the live rolling plot while counting down.
         if self.plot_frozen:
             self.plot_frozen = False
             self.plot.clear(time.perf_counter(), self.unit)
-            self._sync_buttons()
+        self.pipeline.arm(self.take)
+        self._sync_buttons()
 
-    def cancel_countdown(self):
-        self.countdown_end = None
+    def _countdown_cancelled(self):
+        self.take = self.take_state = None
         self._sync_buttons()
         self.status_rec.config(text="Countdown cancelled")
 
-    def start_capture(self, w, h, t_now):
-        """
-        Open the CSV and the video for a new take in the folder of rec_subject;
-        w, h is the frame size. If a CSV cannot be opened there is no take.
-        """
-        self.countdown_end = None
-        folder = self.rec_subject.folder
-        stem = f"{self.rec_kind}_{datetime.now():%Y%m%d_%H%M%S}"
-        self.csv_path = folder / f"{stem}.csv"
-        csv_file = None
-        try:
-            csv_file = open(self.csv_path, "w", newline="")
-            self.raw_file = open(folder / f"{stem}{C.RAW_CSV_SUFFIX}", "w", newline="")
-        except OSError as err:
-            if csv_file is not None:      # only the raw one failed
-                csv_file.close()
-                self.csv_path.unlink(missing_ok=True)
-            self._sync_buttons()
-            self.status_rec.config(text=f"Could not start the take: {err}")
-            return
-        self.csv_file = csv_file
-        self.csv_writer = csv.writer(self.csv_file)
-        self.csv_writer.writerow(C.POSE_CSV_HEADER)
-        self.raw_writer = csv.writer(self.raw_file)
-        self.raw_writer.writerow(C.RAW_CSV_HEADER)
-        self.video_path = folder / f"{stem}{C.VIDEO_EXT}"
-        self.video_writer = cv2.VideoWriter(
-            str(self.video_path), cv2.VideoWriter_fourcc(*C.VIDEO_FOURCC),
-            C.VIDEO_FPS, (w, h))
-        if not self.video_writer.isOpened():
-            # Keep the CSV take going; just say the video could not be made.
-            self.video_writer = None
-            self.video_path = None
-        self.rec_t_start = t_now
-        self.rec_frames = 0
-        # Plots restart at t = 0 so their time axis matches the CSV's t_s.
-        self.plot.clear(t_now, self.unit)
-        self._sync_buttons()
-
-    def stop_capture(self):
-        if self.csv_file is not None:
-            self.csv_file.close()
-        if self.raw_file is not None:
-            self.raw_file.close()
-        if self.video_writer is not None:
-            self.video_writer.release()   # finalises the .mp4 index
-        video_note = (f" + {self.video_path.name}" if self.video_path is not None
-                      else " (video could not be opened)")
-        self.status_rec.config(
-            text=f"Saved {self.rec_frames} frames to {self.csv_path.name}{video_note}")
-        self.csv_file = self.csv_writer = None
-        self.raw_file = self.raw_writer = None
-        self.video_writer = self.video_path = None
-        self.rec_t_start = None
-        self._sync_buttons()
-        # Freeze the plots on the finished take.
-        self.plot.redraw()
-        self.plot_frozen = True
+    def _finish_take(self, text: str, freeze: bool = True):
+        """The take is over, and text says what became of it."""
+        self.take = self.take_state = None
+        self.status_rec.config(text=text)
+        if freeze:
+            # Freeze the plots on the finished take.
+            self.plot.redraw()
+            self.plot_frozen = True
         self._sync_buttons()
 
     # ------------------------------------------------------------------
-    # Frame loop
+    # Showing what the threads did
     # ------------------------------------------------------------------
     def _schedule_tick(self):
         self.tick_job = self.root.after(C.UI_TICK_MS, self._tick)
 
     def _tick(self):
-        """One frame: read, infer, record, draw, update status, reschedule."""
+        """Plot the new poses, show the newest frame, update status, reschedule."""
         self.tick_job = None
-        ok, frame = self.cap.read()     # BGR, shape (H, W, 3)
-        if not ok:
+        results, newest = self.pipeline.results()
+        self._plot_results(results)
+        failure = self._handle_events(self.pipeline.events())
+        if failure:
             self.close_source()
-            self.status_perf.config(text="Camera read failed; camera stopped.")
+            self.status_perf.config(text=failure)
             return
+        now = time.perf_counter()
+        if (self.take_state == "recording"
+                and now - self.take.t_start >= C.CAPTURE_DURATION_S):
+            self.take_state = "saving"
+            self._sync_buttons()
+        if self.take is not None and self.take_ended and self.take_saved is not None:
+            self._finish_take(self.take_saved)
+        if newest is not None:
+            self._show_frame(*newest)
+        self._schedule_tick()
 
-        t_now = time.perf_counter()
-        # MediaPipe's timestamps are the same clock on the app's time base.
-        t_mp = t_now - self.t_app_start
-        h, w = frame.shape[:2]
-
-        # --- inference on the unmirrored frame (a flip swaps left/right) ----
-        res = self.model.process(frame, int(t_mp * 1000))
-
-        # --- countdown -----------------------------------------------------
-        # The take starts on the first frame read after the deadline, so that
-        # frame is frame 0 of both the CSV and the video.
-        if self.countdown_end is not None and t_now >= self.countdown_end:
-            self.start_capture(w, h, t_now)
-
-        # --- auto-stop -----------------------------------------------------
-        # Checked before writing, so a take holds frames with 0 <= t_s < 10.
-        if (self.csv_writer is not None
-                and t_now - self.rec_t_start >= C.CAPTURE_DURATION_S):
-            self.stop_capture()
-
-        # --- recording -----------------------------------------------------
-        if self.csv_writer is not None:
-            t_rec = t_now - self.rec_t_start   # seconds since this take started
-            if self.video_writer is not None:
-                self.video_writer.write(frame)   # raw BGR, unmirrored, no overlays
-            write_pose_row(self.csv_writer, self.rec_frames, t_rec, self.model_key,
-                           res, w, h)
-            if res.found:
-                write_rows(self.raw_writer, self.rec_frames, t_rec, self.model_key,
-                           res.raw, self.model.joint_names, w, h)
-            self.rec_frames += 1
-
-        # --- corrected pose, for overlay and plots only ----------------------
-        corrected, ik_text = self._correct(res, w, h, t_now)
-
-        # --- timing --------------------------------------------------------
-        if self.t_prev is not None and t_now > self.t_prev:
-            self.loop_fps.update(1.0 / (t_now - self.t_prev))
-        self.t_prev = t_now
-        self.infer_ms.update(res.infer_ms)
-
-        # --- plots ---------------------------------------------------------
-        if not self.plot_frozen:
+    def _plot_results(self, results):
+        """Add the poses to the plots; those of an older configuration are left out."""
+        for result in results:
+            if result.end:
+                if result.take is self.take:
+                    self.take_ended = True
+                continue
+            if result.config.generation != self.config.generation:
+                continue
+            if result.take is not None and result.take is not self.plot_take:
+                # Plots restart at t = 0 so their time axis matches the CSV's t_s.
+                self.plot_take = result.take
+                self.plot.clear(result.take.t_start, self.unit)
+            # Of a take only its own frames, while it is not over.
+            if self.plot_frozen or (result.take is None and self.take_ended
+                                    and self.take is not None):
+                continue
             # Rolling window except during a take, which is kept whole.
-            self.plot.add(t_now, res, corrected, rolling=self.csv_writer is None)
+            self.plot.add(result.t, result.res, result.corrected,
+                          rolling=result.take is None)
             self.tick_count += 1
             if self.tick_count % C.PLOT_REDRAW_EVERY == 0:
                 self.plot.redraw()
 
-        # --- compose and show the video ------------------------------------
-        shown = self._compose(frame, res, corrected)
-        if self.countdown_end is not None:
-            remaining = self.countdown_end - t_now
-            self._draw_countdown(shown, math.ceil(remaining), C.COLOUR_TEXT)
+    def _handle_events(self, events) -> str:
+        """React to what the threads report; returns why they ended, if they did."""
+        failure = ""
+        for kind, *about in events:
+            if kind == "started":
+                self.take_state = "recording"
+                self._sync_buttons()
+            elif kind == "saved":
+                take, error = about
+                self.take_saved = self._saved_text(take, error)
+                if error:            # no more of it will come
+                    self._finish_take(self.take_saved)
+            elif kind == "failed_take":
+                self._finish_take(about[1], freeze=False)
+            else:
+                failure = failure or about[0]
+        return failure
+
+    @staticmethod
+    def _saved_text(take, error: str) -> str:
+        video_note = (f" + {take.video_path.name}" if take.video_path is not None
+                      else " (video could not be opened)")
+        lost = f"   {take.lost} frames LOST, too many were waiting" if take.lost else ""
+        return (f"Saved {take.frames} frames to {take.csv_path.name}{video_note}{lost}"
+                + (f"   Stopped early: {error}" if error else ""))
+
+    def _show_frame(self, image, result):
+        """Compose and show a frame of the video, and the status lines."""
+        config, res, take = result.config, result.res, self.take
+        shown = self._compose(image, result)
+        now = time.perf_counter()
+        if self.take_state == "countdown":
+            remaining = max(take.deadline - now, 0.0)
+            if remaining > 0:
+                self._draw_countdown(shown, math.ceil(remaining), C.COLOUR_TEXT)
             self.status_rec.config(text=f"Starting in {remaining:3.1f} s ...")
-        elif self.csv_writer is not None:
-            remaining = self.rec_t_start + C.CAPTURE_DURATION_S - t_now
-            if remaining <= C.CAPTURE_HIGHLIGHT_S:
+        elif self.take_state == "recording":
+            remaining = take.t_start + C.CAPTURE_DURATION_S - now
+            if 0 < remaining <= C.CAPTURE_HIGHLIGHT_S:
                 self._draw_countdown(shown, math.ceil(remaining), C.COLOUR_HIGHLIGHT)
         self._show(shown)
 
+        # --- timing --------------------------------------------------------
+        now = time.perf_counter()
+        if self.t_prev is not None and now > self.t_prev:
+            self.shown_s.update(now - self.t_prev)
+        self.t_prev = now
+        self.delay_ms.update((now - result.t) * 1000)
+        if config.generation == self.config.generation:
+            self.infer_ms.update(res.infer_ms)
+            if result.corrected is not None:
+                self.ik_ms.update(result.corrected.infer_ms)
+
         # --- status lines --------------------------------------------------
-        perf = (f"loop {self.loop_fps.value or 0:5.1f} fps   "
-                f"{C.POSE_MODELS[self.model_key]} {self.infer_ms.value:5.1f} ms"
-                f"{'' if res.found else ' (no pose)'}{ik_text}")
-        self.status_perf.config(text=perf)
-        if self.csv_writer is not None:
-            elapsed = t_now - self.rec_t_start
+        shown_fps = 1.0 / self.shown_s.value if self.shown_s.value else 0.0
+        ik_text = result.ik_text
+        if result.corrected is not None and self.ik_ms.value is not None:
+            ik_text = f"   IK {self.ik_ms.value:4.1f} ms"
+        infer_ms = res.infer_ms if self.infer_ms.value is None else self.infer_ms.value
+        self.status_perf.config(
+            text=f"camera {self.pipeline.camera_fps:4.1f} fps   "
+                 f"shown {shown_fps:4.1f} fps   "
+                 f"delay {self.delay_ms.value:4.0f} ms   dropped {self.pipeline.skipped}   "
+                 f"{C.POSE_MODELS[config.model_key]} {infer_ms:5.1f} ms"
+                 f"{'' if res.found else ' (no pose)'}{ik_text}")
+        if self.take_state in ("recording", "saving"):
+            elapsed = min(now - take.t_start, C.CAPTURE_DURATION_S)
+            lost = f"   {take.lost} LOST" if take.lost else ""
+            name = take.csv_path.name if take.csv_path is not None else ""
             self.status_rec.config(
-                text=(f"REC {C.TAKE_KINDS[self.rec_kind]} {elapsed:5.1f} / {C.CAPTURE_DURATION_S:.0f} s   "
-                      f"{self.rec_frames} frames   -> {self.csv_path.name}{self.save_note}"))
+                text=(f"{'REC' if self.take_state == 'recording' else 'Saving'} "
+                      f"{C.TAKE_KINDS[take.kind]} {elapsed:5.1f} / {C.CAPTURE_DURATION_S:.0f} s   "
+                      f"{take.frames} frames{lost}   -> {name}{self.save_note}"))
 
-        self._schedule_tick()
-
-    def _compose(self, frame, res, corrected):
+    def _compose(self, frame, result):
         """The image to display. Drawn on a copy: the original is recorded."""
+        res, corrected = result.res, result.corrected
         img = frame.copy()
         if self.show_skeleton.get():
             draw_skeleton(img, res, C.POINT_NAMES, C.POINT_EDGES)
@@ -770,7 +708,7 @@ class PoseApp:
         if C.UI_MIRROR:
             img = cv2.flip(img, 1)
         if self.show_skeleton.get():
-            put_label(img, [C.POSE_MODELS[self.model_key]])
+            put_label(img, [C.POSE_MODELS[result.config.model_key]])
         return img
 
     @staticmethod
@@ -805,6 +743,8 @@ class PoseApp:
         self.closing = True
         self.close_source()         # also stops and saves a running capture
         self.replay.close()
+        self.plot.close()
+        self.worker.stop()
         for model in self.models.values():
             model.close()
         self.root.destroy()

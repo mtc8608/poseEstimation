@@ -1,89 +1,41 @@
 """
 interface/playback.py
 
-SignalPlot: the plots of the ticked signals over time, on the Live and the Replay tab of
-interface/user_interface.py. Live they scroll; a whole take has a cursor instead.
+The plots of the ticked signals (SignalFigure of interface/plot_process.py) on the tabs of
+interface/user_interface.py:
+
+    SignalPlot  on Replay: a whole take with a cursor, drawn in this process
+    LivePlot    on Live: scrolls, drawn in a process of its own
 """
 
-import numpy as np
-# Figure + FigureCanvasTkAgg embeds matplotlib in Tk without pyplot, so no
-# global backend has to be selected.
+import tkinter as tk
+
+# FigureCanvasTkAgg embeds matplotlib in Tk without pyplot, so no global backend has to
+# be selected.
 from matplotlib.backends.backend_tkagg import FigureCanvasTkAgg
-from matplotlib.colors import to_rgb
-from matplotlib.figure import Figure
+from PIL import Image, ImageTk
 
 import constants as C
-from lib import signals
+import settings
+from lib import worker
+from interface.plot_process import Pose, SignalFigure
 
 
-class SignalPlot:
-    """
-    The ticked signals over time, one subplot per quantity that has any. The frames'
-    poses are kept, and the curves are made of them in redraw(), so a signal that is
-    ticked late also shows what went before.
-    """
+class SignalPlot(SignalFigure):
+    """The plots of a whole take, with a cursor."""
 
     def __init__(self, parent):
-        self.fig = Figure(figsize=C.PLOT_FIGSIZE_IN, dpi=C.PLOT_DPI)
-        self.canvas = FigureCanvasTkAgg(self.fig, master=parent)
-        self.widget = self.canvas.get_tk_widget()
-        self.axes = {}        # quantity -> its subplot
-        self.lines = {}       # (signal id, version) -> Line2D
-        self.selection = {}   # as SignalPicker's
         self.cursors = []     # vertical lines at cursor_t, only with a whole take
         self.cursor_t = None
-        self.span = None      # (first, last) time of a whole take, None: a rolling window
         self._background = None    # what is under the cursors, None before a full draw
+        super().__init__()
+        self.canvas = FigureCanvasTkAgg(self.fig, master=parent)
+        self.widget = self.canvas.get_tk_widget()
         self.canvas.mpl_connect("draw_event", self._on_draw)
-        self.clear(0.0, "m")
-
-    def clear(self, t_origin: float, unit: str):
-        """Drop all samples; times are shown relative to t_origin, positions in unit."""
-        self.t_origin, self.unit = t_origin, unit
-        self.span = None
-        self.history = signals.History()
-        for line in self.lines.values():
-            line.set_data([], [])
-        self._set_titles()
 
     def set_selection(self, selection: dict):
-        """Make the subplots and lines of the ticked signals."""
-        self.selection = selection
-        ticked = {signals.SIGNALS[key].quantity for key in selection}
-        quantities = [q for q in C.SIGNAL_QUANTITIES if q in ticked]
-        if quantities != list(self.axes) or not quantities:
-            self.fig.clear()
-            self.axes = {}
-            if quantities:
-                axes = self.fig.subplots(1, len(quantities), squeeze=False)[0]
-                self.axes = dict(zip(quantities, axes))
-                self.fig.subplots_adjust(left=0.05, right=0.99, bottom=0.2, top=0.88,
-                                         wspace=0.3)
-            else:
-                self.fig.text(0.5, 0.5, "Tick signals to plot them", ha="center",
-                              va="center", fontsize=10)
-        for ax in self.axes.values():
-            ax.clear()
-            ax.tick_params(labelsize=7)
-            ax.set_xlabel("t (s)", fontsize=8)
-            ax.grid(True, alpha=0.3)
-        self.lines = {}
-        for key, entry in selection.items():
-            signal = signals.SIGNALS[key]
-            full = np.array(to_rgb(entry["colour"]))
-            tint = tuple(full + (1 - full) * C.PLOT_ORIGINAL_TINT)
-            for version, colour, scale, z, note in (
-                    ("original", tint, 1.0, 2, ""),
-                    ("corrected", entry["colour"], C.CORRECTED_SCALE, 3, " corrected")):
-                if entry[version] and (version == "corrected" or signal.has_original):
-                    self.lines[key, version] = self.axes[signal.quantity].plot(
-                        [], [], color=colour, lw=C.PLOT_LINE_WIDTH_PT * scale, zorder=z,
-                        label=signal.label + note)[0]
-        for ax in self.axes.values():
-            if ax.get_lines():
-                ax.legend(loc="upper left", fontsize=7, framealpha=0.5)
+        super().set_selection(selection)
         self._make_cursors()
-        self._set_titles()
 
     def show_take(self, times, results, corrected, unit: str):
         """Show a whole take: times in seconds, original and corrected poses."""
@@ -124,46 +76,146 @@ class SignalPlot:
             self._background = self.canvas.copy_from_bbox(self.fig.bbox)
             self._draw_cursors()
 
-    def _set_titles(self):
-        unit, flat = self.unit, self.unit != "m"
-        titles = {"x": f"x ({unit})", "y": f"y ({unit}, down)",
-                  "z": "z (none in 2D)" if flat else "z (m)", "speed": f"speed ({unit}/s)",
-                  "angle": "angle (°, 2D)" if flat else "angle (°)",
-                  "state": "model joint angle (°)"}
-        for quantity, ax in self.axes.items():
-            ax.set_title(titles[quantity], fontsize=9)
+    def redraw(self):
+        self.update()
+        self._background = None
+        self.canvas.draw_idle()
+
+
+class LivePlot:
+    """
+    The scrolling plots. The figure is in another process, so nothing here waits for a
+    drawing: what is to be done is collected, and sent when the one before is drawn. If
+    that process ends, the plot says why and the next clear() starts another.
+    """
+
+    def __init__(self, parent):
+        w, h = (round(inches * C.PLOT_DPI) for inches in C.PLOT_FIGSIZE_IN)
+        # Of a fixed height, whatever is in it; the width follows the window.
+        self.widget = tk.Frame(parent, width=w, height=h)
+        self.widget.pack_propagate(False)
+        self.label = tk.Label(self.widget, bd=0, bg="white", wraplength=w - 20)
+        self.label.pack(fill=tk.BOTH, expand=True)
+        self.widget.bind("<Configure>", self._resized)
+
+        self.process = self._conn = None
+        self.image = None          # last one drawn
+        self.reason = ""           # why there are no plots
+        self.selection = {}
+        self.has_corrected = False
+        self._photo = None
+        self._size = (w, h)
+        self._commands = []        # not sent yet
+        self._wanted = False       # a drawing is asked for
+        self._busy = False         # one is being made
+        self._job = None           # scheduled _poll
+        self.clear(0.0, "m")
+
+    @property
+    def idle(self) -> bool:
+        return not self._wanted and not self._busy
+
+    # ------------------------------------------------------------------
+    # What is shown
+    # ------------------------------------------------------------------
+    def clear(self, t_origin: float, unit: str):
+        """As SignalFigure.clear; also makes a fresh start after a failure."""
+        self.t_origin, self.unit = t_origin, unit
+        self.has_corrected = False
+        if self.process is None:
+            try:
+                self.process, self._conn = worker.spawn("interface.plot_process:serve")
+            except OSError as err:
+                self._failed(str(err))
+                return
+            self.reason = ""
+            self.label.config(text="")
+            self._commands = [("set_selection", (self.selection,)),
+                              ("resize", self._size)]
+        self._command("clear", t_origin, unit)
+
+    def set_selection(self, selection: dict):
+        self.selection = selection
+        self._command("set_selection", selection)
 
     def add(self, t_now: float, original, corrected, rolling: bool):
         """Keep the poses of a frame (PoseResults; corrected may be None)."""
-        self.history.append(t_now - self.t_origin, original, corrected)
-        if rolling:
-            # Drop frames older than the plot window needs.
-            self.history.drop_before(t_now - self.t_origin - C.PLOT_WINDOW_S
-                                     - signals.margin_s())
+        original, corrected = Pose.of(original), Pose.of(corrected)
+        self.has_corrected = self.has_corrected or corrected is not None
+        self._command("add", t_now, original, corrected, rolling)
 
-    @property
-    def has_corrected(self) -> bool:
-        return self.history.has_corrected
+    def settings_changed(self):
+        self._command("settings", settings.snapshot())
 
     def redraw(self):
-        times = self.history.t
-        if len(times):
-            if self.span is not None:
-                x0, x1 = self.span
-            else:
-                # Fixed-width window; before it fills, the data starts at the left edge.
-                x1 = max(times[-1], times[0] + C.PLOT_WINDOW_S)
-                x0 = x1 - C.PLOT_WINDOW_S
-            tracks = {v: self.history.track(v, x0 - signals.margin_s())
-                      for v in signals.History.VERSIONS}
-            for (key, version), line in self.lines.items():
-                track = tracks[version]
-                shown = track.t >= x0
-                line.set_data(track.t[shown],
-                              signals.curve(key, track, self.unit)[shown])
-            for ax in self.axes.values():
-                ax.relim()
-                ax.autoscale_view(scalex=False)
-                ax.set_xlim(x0, max(x1, x0 + 1e-3))
-        self._background = None
-        self.canvas.draw_idle()
+        """Show what there is, as soon as it can be drawn."""
+        if self.process is not None:
+            self._wanted = True
+            self._poll()
+
+    def _resized(self, event):
+        self._size = (max(event.width, 1), max(event.height, 1))
+        self.label.config(wraplength=max(event.width - 20, 1))
+        self._command("resize", *self._size)
+        if self.image is not None and self.image.size != self._size:
+            self.redraw()
+
+    # ------------------------------------------------------------------
+    # The other process
+    # ------------------------------------------------------------------
+    def _command(self, name, *args):
+        if self.process is not None:
+            self._commands.append((name, args))
+
+    def _poll(self):
+        """Take the drawing if it is there, and ask for the next if one is wanted."""
+        if self._job is not None:
+            self.widget.after_cancel(self._job)
+            self._job = None
+        try:
+            if self._busy and self._conn.poll():
+                reply = self._conn.recv()
+                if isinstance(reply, str):
+                    self._failed(reply)
+                    return
+                self._show(Image.frombytes("RGB", reply, self._conn.recv_bytes()))
+                self._busy = False
+            if self._wanted and not self._busy:
+                self._conn.send(self._commands)
+                self._commands = []
+                self._wanted, self._busy = False, True
+        except (EOFError, OSError):
+            self._failed("the process that draws them ended")
+            return
+        if self._busy:
+            self._job = self.widget.after(C.UI_TICK_MS, self._poll)
+
+    def _show(self, image):
+        self.image = image
+        self._photo = ImageTk.PhotoImage(image)
+        self.label.config(image=self._photo)
+
+    def _failed(self, reason: str):
+        self._drop()
+        self.reason = f"No plots: {reason}"
+        self.image = self._photo = None
+        self.label.config(image="", text=self.reason)
+
+    def _drop(self):
+        """End the other process."""
+        process, conn = self.process, self._conn
+        self.process = self._conn = None
+        self._commands, self._wanted, self._busy = [], False, False
+        if self._job is not None:
+            self.widget.after_cancel(self._job)
+            self._job = None
+        if process is not None:
+            conn.close()         # it ends when it notices
+            process.join(C.PLOT_STOP_S)
+            if process.is_alive():
+                process.terminate()
+                process.join()
+
+    def close(self):
+        """The program is being closed."""
+        self._drop()

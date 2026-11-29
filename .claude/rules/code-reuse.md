@@ -16,7 +16,8 @@ expressed by parameterising something already here.
 - **Individuals**: `lib/subjects.py` (fields, checks, files); their UI is
   `interface/subjects_tab.py`.
 - **Signal picker** of the Live and Replay tabs: `interface/signal_picker.py`; the plots
-  are `SignalPlot` in `interface/playback.py`.
+  are `LivePlot` and `SignalPlot` in `interface/playback.py`, both with the `SignalFigure` of
+  `interface/plot_process.py`.
 - **New model**: a wrapper in `lib/models.py` whose `process()` returns a
   `PoseResult` passed through `to_common` (the 18 points of `C.POINT_NAMES`),
   plus its joint list (`joint_names`), an entry in `C.POSE_MODELS` and one in `load_model`.
@@ -28,9 +29,16 @@ expressed by parameterising something already here.
 - **Playback**: `lib/replay.py` (poses of a video, `FileClock`, `FrameReader`); the tab is
   `interface/replay_tab.py`, its 3D body `interface/body_view.py`. Get frames by number from `FrameReader`: OpenCV's seeking is
   not exact on phone videos.
-- **UI threading**: one thread. The loop is `_tick` rescheduled with
-  `root.after`; no threads, no locks.
+- **Threads and processes**: only Tk's thread touches widgets; `_tick`, rescheduled with
+  `root.after`, shows what the others did. The Live work is in the threads of
+  `lib/pipeline.py` (no other threads, locks only there); long jobs of the other tabs run
+  in the process of `lib/worker.py` (`Worker.run`, a generator for `ProgressWindow`).
+  These two and `serve` in `interface/plot_process.py` are the only loops outside the UI.
+  Processes are spawned, through `lib.worker.spawn`; what they run must not import Tk.
+  Frames in the pipeline are never written to.
+- **Import of videos**: `lib/importing.py`.
 - **UI button state**: set only in `_sync_buttons` (Replay and Individuals tab: `_sync`); the
   picker's boxes through its `set_available`, called there.
-- **UI plots**: matplotlib `Figure` with `FigureCanvasTkAgg`, not pyplot. Keep
+- **UI plots**: matplotlib `Figure`, not pyplot; on Live drawn in a process, on Replay with
+  `FigureCanvasTkAgg`. Keep
   redraws paced by `C.PLOT_REDRAW_EVERY`; on Replay only the cursor is redrawn.

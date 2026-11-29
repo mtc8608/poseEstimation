@@ -57,6 +57,7 @@ FIELDS = [
     Field("Camera", "Camera index (/dev/videoN)", "CAMERA_INDEX", "int", 0, 63, restart=True),
     Field("Camera", "Capture width (px)", "CAPTURE_WIDTH", "int", 16, 7680, restart=True),
     Field("Camera", "Capture height (px)", "CAPTURE_HEIGHT", "int", 16, 4320, restart=True),
+    Field("Camera", "Hold frame rate (darker; from the next opening)", "CAMERA_HOLD_FPS", "bool"),
     Field("Camera", "Horizontal field of view (°)", "CAMERA_HFOV_DEG", "float", 10, 170),
 
     Field("Models", "MediaPipe detection confidence", "MP_MIN_DETECTION_CONFIDENCE", "float", 0, 1, restart=True),
@@ -111,6 +112,17 @@ def defaults() -> dict:
 
 def current() -> dict:
     return dict(_current)
+
+
+def snapshot() -> dict:
+    """The values in use now, to give to another process, which calls apply()."""
+    return {f.key: _read(f) for f in FIELDS}
+
+
+def apply(values: dict):
+    """Use the values of a snapshot(); nothing is stored."""
+    for f in FIELDS:
+        _apply(f, values[f.key])
 
 
 def path_text(path) -> str:

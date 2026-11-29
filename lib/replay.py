@@ -74,6 +74,14 @@ class FrameReader:
         self._cap = None
         self._open()
 
+    def __getstate__(self):
+        """All but the open file: a reader can be sent from a process to another."""
+        return {**self.__dict__, "_cap": None, "_shown": None}
+
+    def __setstate__(self, state):
+        self.__dict__.update(state)
+        self._open()
+
     def _open(self):
         self.close()
         self._cap = cv2.VideoCapture(str(self.path), cv2.CAP_FFMPEG)

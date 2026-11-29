@@ -15,7 +15,8 @@ The Replay tab of interface/user_interface.py:
 
 A video is opened whole before it can be played (lib.replay.open_take): its poses come
 from its raw CSV, or else the model selected on the Live tab is run on it, and they are
-corrected together, which the Live tab cannot do. So the corrected curves of a take can
+corrected together, which the Live tab cannot do. That is done in another process
+(worker, a lib.worker.Worker). So the corrected curves of a take can
 differ from those seen live. Then any frame can be shown at once. Playing follows the
 take's own time and skips frames when the display cannot keep up. The video is not
 mirrored. The 3D body (interface/body_view.py) is the corrected pose at the frame shown,
@@ -32,7 +33,7 @@ import numpy as np
 from PIL import Image, ImageTk
 
 import constants as C
-from lib import kinematics, replay
+from lib import kinematics
 from lib.utils import draw_skeleton, put_label
 from interface.body_view import BodyView
 from interface.playback import SignalPlot
@@ -47,7 +48,8 @@ class ReplayTab:
     of this tab's picker change; selection holds the ones to start with.
     """
 
-    def __init__(self, parent, context, on_signals, selection: dict):
+    def __init__(self, parent, context, on_signals, selection: dict, worker):
+        self.worker = worker      # lib.worker.Worker
         self.context = context
         self.take = None          # ReplayTake, or None before the first
         self.index = 0            # frame shown
@@ -165,7 +167,7 @@ class ReplayTab:
                 self._opened.close()
             return
         if self._opened is None:
-            self.say(f"Not opened: {path.name}")
+            self.say(f"Not opened: {path.name}   {self.worker.note}")
             return
         if self.take is not None:
             self.take.close()
@@ -180,7 +182,8 @@ class ReplayTab:
         self.go(0)
 
     def _open_steps(self, path, model_key, body_model, hfov, reason):
-        self._opened = yield from replay.open_take(path, model_key, body_model, hfov, reason)
+        self._opened = yield from self.worker.run(
+            "lib.replay:open_take", path, model_key, body_model, hfov, reason)
 
     def _set_window(self, window):
         self._window = window

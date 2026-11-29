@@ -160,12 +160,14 @@ class SubjectsTab:
     on_active_changed() is called whenever the active individual changes,
     on_play(path) to play the video of a take. on_import(person, path, name, hfov_deg)
     makes a take of a video: a generator of (fraction done, text) that returns a text.
+    worker: the lib.worker.Worker that fits.
     """
 
-    def __init__(self, parent, on_active_changed, on_play, on_import):
+    def __init__(self, parent, on_active_changed, on_play, on_import, worker):
         self.on_active_changed = on_active_changed
         self.on_play = on_play
         self.on_import = on_import
+        self.worker = worker     # lib.worker.Worker
         self.active = None       # Subject selected in the list, or None
         self.mode = "view"       # "view", "edit" (the active one) or "add"
         self.people = []         # Subjects in list order
@@ -500,7 +502,7 @@ class SubjectsTab:
             return
         if not takes:
             return
-        FitWindow(self.frame, person, takes, height)
+        FitWindow(self.frame, person, takes, height, self.worker)
         self.reload()
 
     def _video(self, name: str) -> Path:
@@ -602,8 +604,9 @@ class SubjectsTab:
         """Run an import or export in its window, then show what there is now."""
         window = ProgressWindow(self.frame, title, steps)
         self._show()
-        if window.message and not self.error.cget("text"):
-            self.takes_label.config(text=f"{self.takes_label.cget('text')}   {window.message}")
+        text = window.message or self.worker.note
+        if text and not self.error.cget("text"):
+            self.takes_label.config(text=f"{self.takes_label.cget('text')}   {text}")
 
     @staticmethod
     def _read_takes(person, names):
@@ -810,11 +813,11 @@ class ExportPrompt:
 
 class FitWindow:
     """
-    Modal window that runs lib.kinematics.fit, shows the lengths and stores them
+    Modal window that runs lib.kinematics.fit in the worker, shows the lengths and stores them
     when Save is pressed; blocks until it closes. Closing it cancels the fit.
     """
 
-    def __init__(self, parent, person, takes, height):
+    def __init__(self, parent, person, takes, height, worker):
         self.person = person
         self.model = None
         pad = C.UI_PADDING
@@ -840,7 +843,7 @@ class FitWindow:
             .pack(side=tk.RIGHT, padx=pad)
 
         sex = person.data.get("sex")
-        self.steps = kinematics.fit(takes, height, sex)
+        self.steps = worker.run("lib.kinematics:fit", takes, height, sex)
         self.win.wait_visibility()     # a grab needs a visible window
         self.win.grab_set()
         self.job = self.win.after(1, self._step)
@@ -854,7 +857,7 @@ class FitWindow:
             self.job = None
             self._show(end.value)
             return
-        except Exception as err:     # a fit can fail numerically in many ways
+        except Exception as err:     # a fit can fail in many ways, its process too
             self.job = None
             self.status.config(text=f"Could not fit: {err}", fg="red")
             return

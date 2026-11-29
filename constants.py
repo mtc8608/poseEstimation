@@ -49,6 +49,10 @@ EXPORTS_DIR = PROJECT_DIR / "exports"
 CAMERA_INDEX = 0      # 0 means /dev/video0
 CAPTURE_WIDTH = 640   # requested; the driver may pick the nearest mode it has
 CAPTURE_HEIGHT = 480
+# Keep the frame rate when the camera would lower it to expose longer (darker images).
+# Linux only. The camera's own setting is put back when it is closed; after a crash it
+# stays until the camera is unplugged.
+CAMERA_HOLD_FPS = False
 # endregion
 
 
@@ -175,9 +179,7 @@ FONT_SCALE = 0.6      # OpenCV Hershey font scale for the overlay text
 
 # region User interface (interface/user_interface.py)
 UI_TITLE = "Pose sandbox"
-# How often the UI asks for a new frame, in milliseconds. The camera delivers
-# about 30 fps (one frame every 33 ms) and cap.read() waits for the next frame,
-# so a short interval here simply means "as fast as the camera allows".
+# How often the UI looks for new results of the threads, in milliseconds.
 UI_TICK_MS = 5
 UI_MIRROR = True   # show the live view as a mirror
 UI_PADDING = 6     # spacing in pixels between widgets
@@ -208,6 +210,26 @@ COLOUR_HIGHLIGHT = (0, 0, 255)   # red
 VIDEO_FOURCC = "mp4v"
 VIDEO_EXT = ".mp4"
 VIDEO_FPS = 30.0
+# endregion
+
+
+# region Live threads (lib/pipeline.py)
+# Frames of a take that wait for the model may take this much memory, MB; more are lost.
+TAKE_QUEUE_MB = 512
+# Frames of a take that may wait between two later threads.
+STAGE_QUEUE_FRAMES = 8
+# Poses kept for the window while it is busy with something else.
+RESULTS_MAX = 4096
+# How long the camera may take to end its last read, seconds.
+CAMERA_STOP_S = 2.0
+# endregion
+
+
+# region Background process (lib/worker.py)
+# The window waits this long for news of a job, per step, seconds.
+WORKER_POLL_S = 0.005
+# And this long for a cancelled job to tidy up, or for the process to end.
+WORKER_STOP_S = 5.0
 # endregion
 
 
@@ -297,6 +319,8 @@ PLOT_WINDOW_S = 10.0
 PLOT_REDRAW_EVERY = 15
 PLOT_FIGSIZE_IN = (12.0, 2.6)
 PLOT_DPI = 90
+# The Live plots are drawn in a process of their own; it gets this long to end, seconds.
+PLOT_STOP_S = 1.0
 # Height of the signal picker's scrolled part, pixels: about that of the video.
 PICKER_HEIGHT_PX = 430
 # Line width of an original curve, points; a corrected one's is CORRECTED_SCALE of it.
