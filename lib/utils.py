@@ -57,13 +57,16 @@ def side_colour(name_a: str, name_b: str):
     return C.COLOUR_CENTRE
 
 
-def draw_skeleton(img: np.ndarray, res: PoseResult, names, edges, colour=None):
+def draw_skeleton(img: np.ndarray, res: PoseResult, names, edges, colour=None, scale=1.0):
     """
     Draw bones then joints onto img in place. Low-confidence joints are skipped.
-    colour is used for everything; None colours by body side.
+    colour is used for everything; None colours by body side. scale is the size of
+    lines and dots relative to the usual one.
     """
     if not res.found:
         return
+    thickness = max(1, int(C.BONE_THICKNESS_PX * scale))
+    radius = max(1, int(C.JOINT_RADIUS_PX * scale))
     h, w = img.shape[:2]
     # Normalised -> integer pixel coordinates for OpenCV's drawing functions.
     # Joints the model does not have are NaN with score 0, so never drawn.
@@ -74,14 +77,15 @@ def draw_skeleton(img: np.ndarray, res: PoseResult, names, edges, colour=None):
     for a, b in edges:
         if ok[a] and ok[b]:
             cv2.line(img, tuple(pts[a]), tuple(pts[b]),
-                     colour or side_colour(names[a], names[b]), C.BONE_THICKNESS_PX, cv2.LINE_AA)
+                     colour or side_colour(names[a], names[b]), thickness, cv2.LINE_AA)
 
     for i, (x, y) in enumerate(pts):
         if ok[i]:
             fill = colour or side_colour(names[i], names[i])
             centre = (int(x), int(y))
-            cv2.circle(img, centre, C.JOINT_RADIUS_PX, fill, -1, cv2.LINE_AA)   # filled
-            cv2.circle(img, centre, C.JOINT_RADIUS_PX, (0, 0, 0), 1, cv2.LINE_AA) # outline
+            cv2.circle(img, centre, radius, fill, -1, cv2.LINE_AA)   # filled
+            if radius >= C.OUTLINE_MIN_RADIUS_PX:
+                cv2.circle(img, centre, radius, (0, 0, 0), 1, cv2.LINE_AA)   # outline
 
 
 def put_label(img: np.ndarray, lines, origin=(10, 25)):

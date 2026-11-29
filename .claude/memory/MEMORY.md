@@ -7,3 +7,4 @@
 - [Idea ledger](idea-ledger.md): brainstorm verdicts; calibration and body-model decisions of 2026-11-29
 - [Calibration plan](calibration-plan.md): approved three-stage plan; calibration takes, length fit, live IK
 - [Import and Convert plan](import-convert-plan.md): approved plan for importing phone videos and converting takes
+- [Live signals plan](live-signals-plan.md): approved design for configurable Live plots, original and corrected; coded, webcam check pending

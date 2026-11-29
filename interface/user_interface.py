@@ -7,11 +7,11 @@ A small Tkinter window for the pose sandbox, with two tabs. Live:
     |  [Capture]  [Load]  [Settings]  (o) MediaPipe ( ) MoveNet  |
     |  ( ) YOLO   [x] Show skeleton   [ ] Show corrected   P001  |  controls
     +------------------------------+----------------------------+
-    |                              |  arm table: wrist / elbow  |
-    |  live video                  |  x, y, z, elbow angle,     |
-    |                              |  wrist speed               |
+    |                              |  signal picker: a tab per  |
+    |  live video                  |  body region; original,    |
+    |                              |  corrected and colour      |
     +------------------------------+----------------------------+
-    |  plots: x | y | z | elbow angle | wrist speed  (over time) |  plots
+    |  plots of the ticked signals, one per quantity, over time |  plots
     +-----------------------------------------------------------+
     |  fps, inference time, recording time , frames, file name  |  status
     +-----------------------------------------------------------+
@@ -58,7 +58,7 @@ What each control does
                          Frame times come from the CSV of the same name if
                          there is one, else from the file's fps. Capture is
                          greyed out while the file plays; at the end the last
-                         frame, table and plots stay on screen.
+                         frame and plots stay on screen.
     Settings             edits the numbers, toggles, paths and colours listed in
                          settings.py and stores them in settings.json. Fields
                          marked * apply at the next launch, the others on Save.
@@ -66,27 +66,33 @@ What each control does
                          and Load are greyed out while the window is open.
     MediaPipe / MoveNet / YOLO
                          selects the one model that gives the joint locations
-                         for the skeleton, table, plots and CSV. A model is
+                         for the skeleton, plots and CSV. A model is
                          loaded the first time it is selected. Greyed out
                          during the prompt, countdown and take.
     Show skeleton        show or hide the skeleton. The model keeps running
                          and recording either way.
     Show corrected       show or hide the skeleton corrected by the individual's
                          fitted body model (lib.kinematics.PoseSolver), in
-                         constants.COLOUR_CORRECTED. Display only: table, plots
-                         and files keep the raw pose. A take in an individual's
+                         constants.COLOUR_CORRECTED, with thinner lines on top.
+                         The pose is corrected whenever it can be, for the plots;
+                         files keep the raw pose. A take in an individual's
                          folder uses that individual's model, everything else the
                          active one's; a take with an info file uses its field of
                          view. Red and disabled without a converged model, grey
                          with the 2D models; the status line says why.
 
-Arm table and plots
-    With MediaPipe both use world coordinates (metres, hips at the origin, y
-    downwards). MoveNet and YOLO are 2D: x and y are image pixels, z is empty,
-    and angle and speed (px/s) are those of the projection on the image. "Hand" means the wrist landmark. The elbow angle is the angle
-    between upper arm and forearm (180 deg = straight). Wrist speed is the
-    frame-to-frame speed, EMA-smoothed. Joints below
-    constants.ARM_SCORE_THRESHOLD show "-" in the table and a gap in the plots.
+Signal picker and plots
+    A signal (lib/signals.py) is a point's x, y, z or speed, the angle at a joint, or
+    a joint angle of the body model. Each can be plotted as original (thick, lighter
+    shade) and as corrected (thin, full colour, on top); the body model's joint angles
+    only as corrected. The choice is kept in settings.json.
+    With MediaPipe positions are world coordinates (metres, hips at the origin, y
+    downwards). MoveNet and YOLO are 2D: x and y are image pixels, z is empty, and
+    angle and speed (px/s) are those of the projection on the image. Corrected
+    positions are in the body model's own metres, whose scale differs a little from
+    MediaPipe's. Angles are unsigned, 180 deg = straight. Speed is the frame-to-frame
+    speed, EMA-smoothed. Points below constants.SIGNAL_SCORE_THRESHOLD are a gap in
+    the original's curve; the corrected one goes on.
     The plots scroll live over the last constants.PLOT_WINDOW_S seconds. When a
     take starts they restart at t = 0 (the CSV's t_s); when it ends they freeze
     on the take until Capture or Load is used again. A loaded file is plotted
@@ -121,163 +127,120 @@ from PIL import Image, ImageTk  # turns a numpy frame into something Tk can show
 
 # Figure + FigureCanvasTkAgg embeds matplotlib in Tk without pyplot, so no
 # global backend has to be selected.
+from matplotlib.colors import to_rgb
 from matplotlib.figure import Figure
 from matplotlib.backends.backend_tkagg import FigureCanvasTkAgg
 
 import constants as C
-from lib import kinematics, subjects, video
-from lib.arm_metrics import ArmTracker
+import settings
+from lib import kinematics, signals, subjects, video
 from lib.models import load_model
 from lib.utils import Ema, draw_skeleton, open_camera, put_label, write_pose_row, write_rows
 from interface.settings_window import SettingsWindow
+from interface.signal_picker import SignalPicker
 from interface.subjects_tab import CapturePrompt, SubjectsTab
 
 
-class ArmTable:
-    """Grid of labels: wrist/elbow x, y, z per side, then angle and speed."""
-
-    JOINT_ROWS = [("left", "wrist"), ("right", "wrist"), ("left", "elbow"), ("right", "elbow")]
-
-    def __init__(self, parent):
-        self.frame = tk.Frame(parent)
-        font = ("monospace", 11)
-        bold = ("monospace", 11, "bold")
-        colours = {"left": C.PLOT_COLOUR_LEFT, "right": C.PLOT_COLOUR_RIGHT}
-
-        self.title = tk.Label(self.frame, font=bold)
-        self.title.grid(row=0, column=0, columnspan=4, sticky="w", pady=(0, 6))
-        for c, head in enumerate(["joint", "x", "y", "z"]):
-            tk.Label(self.frame, text=head, font=bold, width=12 if c == 0 else 8,
-                     anchor="w" if c == 0 else "e").grid(row=1, column=c)
-
-        # self.cells[(side, joint)] = [x_label, y_label, z_label]
-        self.cells = {}
-        for r, (side, joint) in enumerate(self.JOINT_ROWS, start=2):
-            tk.Label(self.frame, text=f"{side} {'hand' if joint == 'wrist' else joint}",
-                     font=font, fg=colours[side], anchor="w", width=12).grid(row=r, column=0)
-            self.cells[(side, joint)] = []
-            for c in range(3):
-                lbl = tk.Label(self.frame, text="-", font=font, width=8, anchor="e")
-                lbl.grid(row=r, column=c + 1)
-                self.cells[(side, joint)].append(lbl)
-
-        r0 = 2 + len(self.JOINT_ROWS)
-        tk.Label(self.frame, text="", font=font).grid(row=r0, column=0)   # spacer
-        for c, head in enumerate(["arm", "elbow °", ""]):
-            lbl = tk.Label(self.frame, text=head, font=bold, width=12 if c == 0 else 9,
-                           anchor="w" if c == 0 else "e")
-            lbl.grid(row=r0 + 1, column=c)
-        self.speed_head = lbl
-        self.angle_cells, self.speed_cells = {}, {}
-        for r, side in enumerate(C.ARM_SIDES, start=r0 + 2):
-            tk.Label(self.frame, text=side, font=font, fg=colours[side], anchor="w",
-                     width=12).grid(row=r, column=0)
-            self.angle_cells[side] = tk.Label(self.frame, text="-", font=font, width=8, anchor="e")
-            self.angle_cells[side].grid(row=r, column=1)
-            self.speed_cells[side] = tk.Label(self.frame, text="-", font=font, width=8, anchor="e")
-            self.speed_cells[side].grid(row=r, column=2)
-
-    @staticmethod
-    def _fmt(v, spec):
-        return "-" if not np.isfinite(v) else format(v, spec)
-
-    def set_unit(self, unit: str):
-        self.unit = unit
-        space = "world, m" if unit == "m" else "2D image, px"
-        self.title.config(text=f"Arm tracking ({space})")
-        self.speed_head.config(text=f"hand {unit}/s")
-
-    def update(self, arm: dict):
-        for (side, joint), labels in self.cells.items():
-            for lbl, v in zip(labels, arm[side][joint]):
-                lbl.config(text=self._fmt(v, "+.3f" if self.unit == "m" else ".1f"))
-        for side in C.ARM_SIDES:
-            self.angle_cells[side].config(text=self._fmt(arm[side]["angle"], ".1f"))
-            self.speed_cells[side].config(text=self._fmt(arm[side]["speed"], ".2f"))
-
-
-class ArmPlot:
+class SignalPlot:
     """
-    Five subplots over time: wrist/elbow x, y, z; elbow angle; wrist speed.
-    Samples are kept in plain lists; redraw() rebuilds the line data.
+    The ticked signals over time, one subplot per quantity that has any. The frames'
+    poses are kept, and the curves are made of them in redraw(), so a signal that is
+    ticked late also shows what went before.
     """
 
     def __init__(self, parent):
         self.fig = Figure(figsize=C.PLOT_FIGSIZE_IN, dpi=C.PLOT_DPI)
-        axes = self.fig.subplots(1, 5)
-        self.ax_pos = axes[:3]
-        self.ax_angle, self.ax_speed = axes[3], axes[4]
-        for ax in axes:
-            ax.tick_params(labelsize=7)
-            ax.set_xlabel("t (s)", fontsize=8)
-            ax.grid(True, alpha=0.3)
-
-        col = {"left": C.PLOT_COLOUR_LEFT, "right": C.PLOT_COLOUR_RIGHT}
-        # self.pos_lines[(side, joint)][axis] -> Line2D
-        self.pos_lines = {}
-        for side in C.ARM_SIDES:
-            for joint, style in (("wrist", "-"), ("elbow", "--")):
-                self.pos_lines[(side, joint)] = [
-                    ax.plot([], [], style, color=col[side], lw=1.2,
-                            label=f"{side} {'hand' if joint == 'wrist' else 'elbow'}")[0]
-                    for ax in self.ax_pos]
-        self.angle_lines = {s: self.ax_angle.plot([], [], color=col[s], lw=1.2)[0]
-                            for s in C.ARM_SIDES}
-        self.speed_lines = {s: self.ax_speed.plot([], [], color=col[s], lw=1.2)[0]
-                            for s in C.ARM_SIDES}
-        # One shared legend (the x subplot's four lines describe all plots).
-        self.fig.legend(handles=[self.pos_lines[k][0] for k in self.pos_lines],
-                        loc="upper right", fontsize=7, ncol=4, frameon=False)
-        self.fig.subplots_adjust(left=0.04, right=0.99, bottom=0.2, top=0.8, wspace=0.35)
-
         self.canvas = FigureCanvasTkAgg(self.fig, master=parent)
         self.widget = self.canvas.get_tk_widget()
+        self.axes = {}        # quantity -> its subplot
+        self.lines = {}       # (signal id, version) -> Line2D
+        self.selection = {}   # as SignalPicker's
         self.clear(0.0, "m")
 
     def clear(self, t_origin: float, unit: str):
         """Drop all samples; times are shown relative to t_origin, positions in unit."""
-        titles = [f"x ({unit})", f"y ({unit}, down)",
-                  "z (m)" if unit == "m" else "z (none in 2D)",
-                  "elbow angle (°)" if unit == "m" else "elbow angle (°, 2D)",
-                  f"hand speed ({unit}/s)"]
-        for ax, title in zip((*self.ax_pos, self.ax_angle, self.ax_speed), titles):
-            ax.set_title(title, fontsize=9)
-        self.t_origin = t_origin
-        self.t = []
-        self.samples = []   # one ArmTracker.update() dict per frame
+        self.t_origin, self.unit = t_origin, unit
+        self.history = signals.History()
+        for line in self.lines.values():
+            line.set_data([], [])
+        self._set_titles()
 
-    def add(self, t_now: float, arm: dict, rolling: bool):
-        self.t.append(t_now - self.t_origin)
-        self.samples.append(arm)
+    def set_selection(self, selection: dict):
+        """Make the subplots and lines of the ticked signals."""
+        self.selection = selection
+        ticked = {signals.SIGNALS[key].quantity for key in selection}
+        quantities = [q for q in C.SIGNAL_QUANTITIES if q in ticked]
+        if quantities != list(self.axes) or not quantities:
+            self.fig.clear()
+            self.axes = {}
+            if quantities:
+                axes = self.fig.subplots(1, len(quantities), squeeze=False)[0]
+                self.axes = dict(zip(quantities, axes))
+                self.fig.subplots_adjust(left=0.05, right=0.99, bottom=0.2, top=0.88,
+                                         wspace=0.3)
+            else:
+                self.fig.text(0.5, 0.5, "Tick signals to plot them", ha="center",
+                              va="center", fontsize=10)
+        for ax in self.axes.values():
+            ax.clear()
+            ax.tick_params(labelsize=7)
+            ax.set_xlabel("t (s)", fontsize=8)
+            ax.grid(True, alpha=0.3)
+        self.lines = {}
+        for key, entry in selection.items():
+            signal = signals.SIGNALS[key]
+            full = np.array(to_rgb(entry["colour"]))
+            tint = tuple(full + (1 - full) * C.PLOT_ORIGINAL_TINT)
+            for version, colour, scale, z, note in (
+                    ("original", tint, 1.0, 2, ""),
+                    ("corrected", entry["colour"], C.CORRECTED_SCALE, 3, " corrected")):
+                if entry[version] and (version == "corrected" or signal.has_original):
+                    self.lines[key, version] = self.axes[signal.quantity].plot(
+                        [], [], color=colour, lw=C.PLOT_LINE_WIDTH_PT * scale, zorder=z,
+                        label=signal.label + note)[0]
+        for ax in self.axes.values():
+            if ax.get_lines():
+                ax.legend(loc="upper left", fontsize=7, framealpha=0.5)
+        self._set_titles()
+
+    def _set_titles(self):
+        unit, flat = self.unit, self.unit != "m"
+        titles = {"x": f"x ({unit})", "y": f"y ({unit}, down)",
+                  "z": "z (none in 2D)" if flat else "z (m)", "speed": f"speed ({unit}/s)",
+                  "angle": "angle (°, 2D)" if flat else "angle (°)",
+                  "state": "model joint angle (°)"}
+        for quantity, ax in self.axes.items():
+            ax.set_title(titles[quantity], fontsize=9)
+
+    def add(self, t_now: float, original, corrected, rolling: bool):
+        """Keep the poses of a frame (PoseResults; corrected may be None)."""
+        self.history.append(t_now - self.t_origin, original, corrected)
         if rolling:
-            # Drop samples older than the plot window.
-            cutoff = self.t[-1] - C.PLOT_WINDOW_S
-            k = 0
-            while k < len(self.t) and self.t[k] < cutoff:
-                k += 1
-            if k:
-                del self.t[:k]
-                del self.samples[:k]
+            # Drop frames older than the plot window needs.
+            self.history.drop_before(t_now - self.t_origin - C.PLOT_WINDOW_S
+                                     - signals.margin_s())
+
+    @property
+    def has_corrected(self) -> bool:
+        return self.history.has_corrected
 
     def redraw(self):
-        if not self.t:
-            return
-        t = np.array(self.t)
-        for (side, joint), lines in self.pos_lines.items():
-            xyz = np.array([s[side][joint] for s in self.samples])   # (N, 3)
-            for a, line in enumerate(lines):
-                line.set_data(t, xyz[:, a])
-        for side in C.ARM_SIDES:
-            self.angle_lines[side].set_data(t, [s[side]["angle"] for s in self.samples])
-            self.speed_lines[side].set_data(t, [s[side]["speed"] for s in self.samples])
-
-        # Fixed-width window; before it fills, the data starts at the left edge.
-        x1 = max(t[-1], t[0] + C.PLOT_WINDOW_S)
-        x0 = x1 - C.PLOT_WINDOW_S
-        for ax in (*self.ax_pos, self.ax_angle, self.ax_speed):
-            ax.relim()
-            ax.autoscale_view(scalex=False)
-            ax.set_xlim(x0, x1)
+        times = self.history.t
+        if len(times):
+            # Fixed-width window; before it fills, the data starts at the left edge.
+            x1 = max(times[-1], times[0] + C.PLOT_WINDOW_S)
+            x0 = x1 - C.PLOT_WINDOW_S
+            tracks = {v: self.history.track(v, x0 - signals.margin_s())
+                      for v in signals.History.VERSIONS}
+            for (key, version), line in self.lines.items():
+                track = tracks[version]
+                shown = track.t >= x0
+                line.set_data(track.t[shown],
+                              signals.curve(key, track, self.unit)[shown])
+            for ax in self.axes.values():
+                ax.relim()
+                ax.autoscale_view(scalex=False)
+                ax.set_xlim(x0, x1)
         self.canvas.draw_idle()
 
 
@@ -322,7 +285,6 @@ class PoseApp:
         self.model_key = next(iter(C.POSE_MODELS))   # the selected model
         self.models = {self.model_key: load_model(self.model_key)}
         self.unit = self.model.unit
-        self.arm_tracker = ArmTracker()
 
         # --- runtime state ------------------------------------------------
         self.cap = None             # cv2.VideoCapture of the camera or file
@@ -359,10 +321,13 @@ class PoseApp:
         # taking new samples until Capture is pressed again.
         self.plot_frozen = False
 
+        # Why the ticked signals could not be saved, shown in the status line.
+        self.save_note = ""
+
         # Smoothed readouts.
         self.loop_fps, self.infer_ms, self.ik_ms = Ema(), Ema(), Ema()
 
-        # Corrected skeleton, see _find_body_model.
+        # Corrected pose, see _find_body_model.
         self.body_model = None      # kinematic_model block to use, or None
         self.body_hfov = None       # field of view to use with it
         self.body_reason = ""       # why there is no model to use
@@ -424,7 +389,7 @@ class PoseApp:
         self.active_label = tk.Label(controls, text="")
         self.active_label.pack(side=tk.LEFT, padx=pad)
 
-        # Middle row: live video on the left, arm table on the right.
+        # Middle row: live video on the left, signal picker on the right.
         middle = tk.Frame(self.live)
         middle.pack(side=tk.TOP, fill=tk.X, padx=pad, pady=pad)
 
@@ -434,12 +399,13 @@ class PoseApp:
                               width=80, height=24)
         self.video.pack(side=tk.LEFT, anchor="n")
 
-        self.table = ArmTable(middle)
-        self.table.set_unit(self.unit)
-        self.table.frame.pack(side=tk.LEFT, anchor="n", padx=(3 * pad, pad))
+        self.picker = SignalPicker(middle, settings.plot_signals(), self._signals_changed)
+        self.picker.frame.pack(side=tk.LEFT, anchor="n", fill=tk.BOTH, expand=True,
+                               padx=(3 * pad, pad))
 
         # Plots strip, full width.
-        self.plot = ArmPlot(self.live)
+        self.plot = SignalPlot(self.live)
+        self.plot.set_selection(self.picker.selection)
         self.plot.widget.pack(side=tk.TOP, fill=tk.X, padx=pad)
 
         # Bottom: two status lines, performance and recording.
@@ -489,6 +455,20 @@ class PoseApp:
         self.chk_corrected.config(
             state=tk.NORMAL if self._can_correct else tk.DISABLED,
             disabledforeground=self.grey if self.body_model is not None else "red")
+        # A frozen plot can also show the corrected poses it holds.
+        self.picker.set_available(self._can_correct
+                                  or (self.plot_frozen and self.plot.has_corrected))
+
+    def _signals_changed(self, selection):
+        """Plot the signals ticked in the picker and remember them."""
+        self.plot.set_selection(selection)
+        self.plot.redraw()
+        try:
+            settings.save_plot_signals(selection)
+            self.save_note = ""
+        except (OSError, ValueError) as err:
+            self.save_note = f"   Could not save the ticked signals: {err}"
+            self.status_rec.config(text=self.save_note.strip())
 
     @property
     def _can_correct(self) -> bool:
@@ -519,17 +499,17 @@ class PoseApp:
         if not self._can_correct:
             reason = self.body_reason or f"needs {C.POSE_MODELS[C.CALIB_MODEL]}"
             return None, f"   corrected: {reason}"
-        if not self.show_corrected.get():
-            self.solver = None       # its pose would be out of date when shown again
-            return None, ""
         key = (self.body_model, self.body_hfov, w, h)
         try:
             if self.solver is None or self.solver_key != key:
                 self.solver = kinematics.PoseSolver(self.body_model, w, h, self.body_hfov)
+                if self.solver_key not in (None, key) and not self.plot_frozen:
+                    # No curve may join the poses of two body models.
+                    self.plot.clear(self.plot.t_origin, self.unit)
                 self.solver_key = key
                 self.ik_ms.value = None
             corrected = self.solver.solve(res)
-        except Exception as err:     # must not stop the loop or a take: skip the overlay
+        except Exception as err:     # must not stop the loop or a take: no corrected pose
             self.solver = None
             return None, f"   corrected: failed ({err})"
         if corrected is None:
@@ -555,10 +535,8 @@ class PoseApp:
         self.model_key = key
         self.unit = self.model.unit
         self.infer_ms.value = None
-        self.arm_tracker.reset()     # no speed across a model switch
-        self.solver = None           # nor a pose
+        self.solver = None           # no pose across a model switch
         self._sync_buttons()
-        self.table.set_unit(self.unit)
         if self.cap is not None and not self.plot_frozen:    # a frozen plot keeps its take
             self.plot.clear(0.0 if self.file_clock is not None else time.perf_counter(),
                             self.unit)
@@ -669,6 +647,7 @@ class PoseApp:
         self._start_source(cap, None)
         self.plot_frozen = False
         self.plot.clear(time.perf_counter(), self.unit)
+        self._sync_buttons()
         return True
 
     def _start_source(self, cap, file_clock):
@@ -678,8 +657,7 @@ class PoseApp:
         self.file_clock = file_clock
         self.frame_idx = 0
         self.t_prev = None
-        self.arm_tracker.reset()     # no speed across a source switch
-        self.solver = None           # nor a pose
+        self.solver = None           # no pose across a source switch
         self._sync_buttons()
         self._schedule_tick()
 
@@ -777,13 +755,15 @@ class PoseApp:
         self.file_t_start = None     # set when the first frame is read
         self.plot_frozen = False
         self.plot.clear(0.0, self.unit)   # plot time is the file's own time
+        self._sync_buttons()
 
     def end_file(self):
-        """End of the file: leave last frame, table and plots on screen."""
+        """End of the file: leave last frame and plots on screen."""
         frames = self.frame_idx
         self.close_source()
         self.plot.redraw()
         self.plot_frozen = True
+        self._sync_buttons()
         self.status_rec.config(
             text=f"Finished {self.file_path.name}   {frames} frames" if frames
             else f"No frames could be read from {self.file_path.name}")
@@ -795,6 +775,7 @@ class PoseApp:
         if self.plot_frozen:
             self.plot_frozen = False
             self.plot.clear(time.perf_counter(), self.unit)
+            self._sync_buttons()
 
     def cancel_countdown(self):
         self.countdown_end = None
@@ -859,6 +840,7 @@ class PoseApp:
         # Freeze the plots on the finished take.
         self.plot.redraw()
         self.plot_frozen = True
+        self._sync_buttons()
 
     # ------------------------------------------------------------------
     # Frame loop
@@ -901,7 +883,6 @@ class PoseApp:
 
         # --- inference on the unmirrored frame (a flip swaps left/right) ----
         res = self.model.process(frame, int(t_mp * 1000))
-        arm = self.arm_tracker.update(t_src, res)
 
         # --- countdown -----------------------------------------------------
         # The take starts on the first frame read after the deadline, so that
@@ -927,7 +908,7 @@ class PoseApp:
                            res.raw, self.model.joint_names, w, h)
             self.rec_frames += 1
 
-        # --- corrected pose, for display only -------------------------------
+        # --- corrected pose, for overlay and plots only ----------------------
         corrected, ik_text = self._correct(res, w, h)
 
         # --- timing --------------------------------------------------------
@@ -936,11 +917,10 @@ class PoseApp:
         self.t_prev = t_now
         self.infer_ms.update(res.infer_ms)
 
-        # --- arm table and plots -------------------------------------------
-        self.table.update(arm)
+        # --- plots ---------------------------------------------------------
         if not self.plot_frozen:
             # Rolling window except during a take, which is kept whole.
-            self.plot.add(t_src, arm, rolling=self.csv_writer is None)
+            self.plot.add(t_src, res, corrected, rolling=self.csv_writer is None)
             self.tick_count += 1
             if self.tick_count % C.PLOT_REDRAW_EVERY == 0:
                 self.plot.redraw()
@@ -964,12 +944,13 @@ class PoseApp:
         self.status_perf.config(text=perf)
         if self.file_clock is not None:
             self.status_rec.config(
-                text=f"Playing {self.file_path.name}   {t_src:5.1f} s   {self.frame_idx} frames")
+                text=f"Playing {self.file_path.name}   {t_src:5.1f} s   {self.frame_idx} frames"
+                     f"{self.save_note}")
         elif self.csv_writer is not None:
             elapsed = t_now - self.rec_t_start
             self.status_rec.config(
                 text=(f"REC {C.TAKE_KINDS[self.rec_kind]} {elapsed:5.1f} / {C.CAPTURE_DURATION_S:.0f} s   "
-                      f"{self.rec_frames} frames   -> {self.csv_path.name}"))
+                      f"{self.rec_frames} frames   -> {self.csv_path.name}{self.save_note}"))
 
         self._schedule_tick()
 
@@ -978,8 +959,9 @@ class PoseApp:
         img = frame.copy()
         if self.show_skeleton.get():
             draw_skeleton(img, res, C.POINT_NAMES, C.POINT_EDGES)
-        if corrected is not None:
-            draw_skeleton(img, corrected, C.POINT_NAMES, C.POINT_EDGES, C.COLOUR_CORRECTED)
+        if corrected is not None and self.show_corrected.get():
+            draw_skeleton(img, corrected, C.POINT_NAMES, C.POINT_EDGES, C.COLOUR_CORRECTED,
+                          C.CORRECTED_SCALE)
         # Mirror after drawing (skeleton stays on the body), before the text
         # (text stays readable).
         if C.UI_MIRROR:

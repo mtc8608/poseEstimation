@@ -18,7 +18,7 @@ Deviations of stage 2 from the text below:
 Findings on P001: rms 1.8 px; 50 to 70 degrees field of view moves the limb lengths by at most 1.4 cm. The depth term matters more: without it the forearms go from 23 to 26 cm and the torso from 56 to 52. Left/right agreement is imposed by a 1 cm prior, so it is no evidence. Hand width is not determined.
 
 Stage 3 as built, by user decision (display only):
-- `PoseSolver` corrects each frame of the webcam or a played file on the Live tab, not only pose takes; "Show corrected" checkbox, off at start, magenta, all points drawn. Table, plots and files stay raw.
+- `PoseSolver` corrects each frame of the webcam or a played file on the Live tab, not only pose takes; "Show corrected" checkbox, off at start, magenta, all points drawn. Files stay raw. Since [[live-signals-plan]] the pose is corrected whenever it can be, and can be plotted; the checkbox only controls the overlay.
 - The gate became a rule: only converged models; otherwise the checkbox is red and disabled, with the reason in the status line. P001 (not converged) and P002 (no model) are red.
 - The owner of a take's folder decides the model, else the active individual. The take's own field of view is used.
 - mink with 5 steps per frame, 40 at a start; no pose prior or smoothing. The own Levenberg-Marquardt with the prior got stuck on P001 and P004 (6 and 11 px rms).

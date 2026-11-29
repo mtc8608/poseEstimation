@@ -37,7 +37,7 @@ import constants as C
 # ----------------------------------------------------------------------------
 class PoseResult:
     """
-    Model-agnostic result so the drawing, CSV and arm code can treat all models
+    Model-agnostic result so the drawing, CSV and signals can treat all models
     the same way. N is 18: the points of constants.POINT_NAMES, in order. A
     point the model cannot give is NaN with score 0.
 
@@ -49,15 +49,18 @@ class PoseResult:
     z       : (N,) float array or None. MediaPipe's relative depth (smaller is
               closer to the camera, same scale as x). MoveNet has no depth.
     world   : (N, 3) float array or None. MediaPipe world coordinates in metres.
-    pos     : (N, 3) float array or None, what the arm metrics use: world metres
+    pos     : (N, 3) float array or None, what the signals use: world metres
               if the model has them, else image pixels with z = NaN.
     unit    : "m" or "px", the unit of pos.
+    state   : (32,) float array or None. Joint angles of the body model, degrees, in
+              the order of constants.STATE_COLUMNS without the root; only of a
+              corrected pose.
     raw     : PoseResult with the model's own joints (its joint_names), or None.
     infer_ms: time spent in this model for this frame, milliseconds.
     """
 
     def __init__(self, xy_norm=None, score=None, z=None, world=None, infer_ms=0.0,
-                 pos=None, unit="m", raw=None):
+                 pos=None, unit="m", raw=None, state=None):
         self.xy_norm = xy_norm
         self.score = score
         self.z = z
@@ -66,6 +69,7 @@ class PoseResult:
         self.pos = pos
         self.unit = unit
         self.raw = raw
+        self.state = state
 
     @property
     def found(self):

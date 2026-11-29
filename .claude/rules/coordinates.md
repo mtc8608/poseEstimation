@@ -13,8 +13,10 @@ paths:
 - **World** coordinates (MediaPipe only) are metres, origin near the mid-hip, y
   down. Use them for joint angles, positions and speeds. They are hip-centred, so
   they do not give the body's translation through the room.
-- **Arm metrics** use `PoseResult.pos`: world metres, or image pixels (z NaN) for
+- **Signals** use `PoseResult.pos`: world metres, or image pixels (z NaN) for
   a 2D model. A 2D angle or speed is that of the projection on the image.
+- **Corrected poses** have world metres of the body model, also relative to the mid-hip
+  and with MediaPipe's axes; their scale differs from MediaPipe's by a few percent.
 - **YOLO** is 2D only, outputs `(x, y, score)` in pixels of the letterboxed
   640x640 input, and must be mapped back to the original frame.
 - **MoveNet** is 2D only (`z` and `world` are None), outputs `(y, x, score)`
@@ -24,8 +26,11 @@ paths:
 - **Timestamps** passed to MediaPipe (VIDEO mode) must be strictly increasing,
   including across a switch between camera and file. `MediaPipePose.process`
   nudges equal timestamps.
-- **Score** is MediaPipe visibility or MoveNet/YOLO confidence. In arm metrics, a
-  joint below `C.ARM_SCORE_THRESHOLD` is NaN ("-" in the table, a gap in plots).
-- **Elbow angle** is unsigned with 180 = straight, so flexion = 180 - angle.
-- **Speed** smoothing restarts after a gap and across a source or model switch.
+- **Score** is MediaPipe visibility or MoveNet/YOLO confidence. In signals, a
+  point below `C.SIGNAL_SCORE_THRESHOLD` is NaN (a gap in plots). Corrected points all
+  have score 1.
+- **Angles** at a joint are unsigned with 180 = straight, so flexion = 180 - angle. The
+  body model's joint angles (`state`) are signed, see `lib/kinematics.py`.
+- **Speed** smoothing restarts after a gap and across a source or model switch, also of
+  the body model.
 - **Draw on copies.** The original frame is recorded and must not be modified.

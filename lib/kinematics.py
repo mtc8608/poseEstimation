@@ -565,6 +565,8 @@ class PoseSolver:
         """
         The corrected pose of a MediaPipe result, None if there is nothing to correct.
         All its points have score 1: the model also places the joints that are hidden.
+        World coordinates are the model's metres relative to the mid-hip, with
+        MediaPipe's axes; state holds its joint angles.
         """
         start = time.perf_counter()
         idx = [C.MP_JOINT_NAMES.index(name) for name in SITES]
@@ -582,10 +584,14 @@ class PoseSolver:
             self.reset()
             return None
         self.q = q
-        uv, _ = self.camera.project(self.body.points(q))
+        p = self.body.points(q)
+        uv, _ = self.camera.project(p)
+        angles = to_state(self.body, q)
         ms = (time.perf_counter() - start) * 1000
-        return to_common(PoseResult(uv / self.size, np.ones(len(SITES)), infer_ms=ms),
-                         SITES, *self.size)
+        out = to_common(PoseResult(uv / self.size, np.ones(len(SITES)), infer_ms=ms,
+                                   world=p - p[_HIPS].mean(axis=0)), SITES, *self.size)
+        out.state = np.array([angles[c] for c in C.STATE_COLUMNS[7:]])
+        return out
 
 
 # ----------------------------------------------------------------------------
