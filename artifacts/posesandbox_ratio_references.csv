@@ -1,0 +1,85 @@
+measure,reference,sex,n,mean,sd,p5,p50,p95,source_id,definition,source_row_ids,notes
+shoulder_width,body,M,4082,0.30418,0.01375,0.28176,0.30376,0.32728,ansur2_2014_raw,biacromialbreadth,133,
+torso,body,M,4082,0.39473,0.01900,0.36218,0.39571,0.42375,ansur2_2014_raw,acromialheight - trochanterionheight,611 619 786,
+upper_arm,body,M,4082,0.24511,0.00742,0.23333,0.24497,0.25754,ansur2_2014_raw,acromionradialelength,185,
+forearm,body,M,4082,0.19587,0.00777,0.18384,0.19554,0.20954,ansur2_2014_raw,radialestylionlength,370,
+thigh,body,M,4082,0.29919,0.01544,0.27478,0.29863,0.32511,ansur2_2014_raw,trochanterionheight - lateralfemoralepicondyleheight,619 786 800 902,
+shank,body,M,4082,0.30608,0.00993,0.29018,0.30582,0.32303,ansur2_2014_raw,lateralfemoralepicondyleheight - lateralmalleolusheight,800 902 922 1028,
+neck,body,M,4082,0.13496,0.01332,0.11338,0.13495,0.15778,ansur2_2014_raw,stature - acromialheight - tragiontopofhead,611 635 777,
+hand_width,body,M,4082,0.06459,0.00315,0.05965,0.06456,0.06980,ansur2_2014_raw,handbreadth,495,
+ankle_height,body,M,4082,0.05333,0.00385,0.04711,0.05320,0.05988,ansur2_2014_raw,lateralmalleolusheight,922 1028,
+foot_length,body,M,4082,0.19834,0.00706,0.18699,0.19838,0.20987,ansur2_2014_raw,footlength,1087,
+bicristal_breadth,body,M,4082,0.20146,0.01111,0.18314,0.20148,0.21929,ansur2_2014_raw,bicristalbreadth,766,
+stature,body,M,4082,1.28433,0.01612,1.25833,1.28424,1.31121,ansur2_2014_raw,stature,635 777,
+biacromialbreadth,body,M,4082,0.30418,0.01375,0.28176,0.30376,0.32728,ansur2_2014_raw,biacromialbreadth,133,
+bideltoidbreadth,body,M,4082,0.37352,0.02363,0.33601,0.37289,0.41299,ansur2_2014_raw,bideltoidbreadth,151,
+acromionradialelength,body,M,4082,0.24511,0.00742,0.23333,0.24497,0.25754,ansur2_2014_raw,acromionradialelength,185,
+radialestylionlength,body,M,4082,0.19587,0.00777,0.18384,0.19554,0.20954,ansur2_2014_raw,radialestylionlength,370,
+forearmhandlength,body,M,4082,0.35117,0.01061,0.33484,0.35052,0.36947,ansur2_2014_raw,forearmhandlength,388,
+forearmcenterofgriplength,body,M,4082,0.25521,0.00863,0.24168,0.25474,0.27044,ansur2_2014_raw,forearmcenterofgriplength,406,
+handlength,body,M,4082,0.14137,0.00560,0.13248,0.14122,0.15104,ansur2_2014_raw,handlength,477,
+handbreadth,body,M,4082,0.06459,0.00315,0.05965,0.06456,0.06980,ansur2_2014_raw,handbreadth,495,
+acromialheight,body,M,4082,1.05333,0.00385,1.04711,1.05320,1.05988,ansur2_2014_raw,acromialheight,611,
+trochanterionheight,body,M,4082,0.65860,0.01883,0.62958,0.65758,0.69136,ansur2_2014_raw,trochanterionheight,619 786,
+suprasternaleheight,body,M,4082,1.05187,0.01110,1.03364,1.05193,1.07025,ansur2_2014_raw,suprasternaleheight,627,
+stature,body,M,4082,1.28433,0.01612,1.25833,1.28424,1.31121,ansur2_2014_raw,stature,635 777,
+sittingheight,body,M,4082,0.67186,0.02208,0.63545,0.67188,0.70754,ansur2_2014_raw,sittingheight,643,
+hipbreadth,body,M,4082,0.25293,0.01652,0.22711,0.25239,0.28185,ansur2_2014_raw,hipbreadth,752,
+bicristalbreadth,body,M,4082,0.20146,0.01111,0.18314,0.20148,0.21929,ansur2_2014_raw,bicristalbreadth,766,
+lateralfemoralepicondyleheight,body,M,4082,0.35941,0.00994,0.34315,0.35939,0.37619,ansur2_2014_raw,lateralfemoralepicondyleheight,800 902,
+tibialheight,body,M,4082,0.34223,0.01008,0.32612,0.34195,0.35910,ansur2_2014_raw,tibialheight,888,
+kneeheightmidpatella,body,M,4082,0.35699,0.01126,0.33881,0.35666,0.37604,ansur2_2014_raw,kneeheightmidpatella,912,
+lateralmalleolusheight,body,M,4082,0.05333,0.00385,0.04711,0.05320,0.05988,ansur2_2014_raw,lateralmalleolusheight,922 1028,
+footlength,body,M,4082,0.19834,0.00706,0.18699,0.19838,0.20987,ansur2_2014_raw,footlength,1087,
+body,stature,M,4082,0.77874,0.00977,0.76266,0.77867,0.79470,ansur2_2014_raw,acromialheight - lateralmalleolusheight,611 922 1028,turns a typed height into body
+shoulder_width,body,F,1986,0.28738,0.01351,0.26510,0.28762,0.30918,ansur2_2014_raw,biacromialbreadth,142,
+torso,body,F,1986,0.38500,0.01758,0.35571,0.38517,0.41275,ansur2_2014_raw,acromialheight - trochanterionheight,607 615 779,
+upper_arm,body,F,1986,0.24458,0.00785,0.23200,0.24450,0.25806,ansur2_2014_raw,acromionradialelength,194,
+forearm,body,F,1986,0.18968,0.00863,0.17628,0.18938,0.20509,ansur2_2014_raw,radialestylionlength,361,
+thigh,body,F,1986,0.29820,0.01363,0.27608,0.29796,0.32062,ansur2_2014_raw,trochanterionheight - lateralfemoralepicondyleheight,615 779 793 897,
+shank,body,F,1986,0.31680,0.01284,0.29455,0.31737,0.33691,ansur2_2014_raw,lateralfemoralepicondyleheight - lateralmalleolusheight,793 897 917 1019,
+neck,body,F,1986,0.13133,0.01244,0.11155,0.13124,0.15267,ansur2_2014_raw,stature - acromialheight - tragiontopofhead,607 631 775,
+hand_width,body,F,1986,0.06148,0.00300,0.05652,0.06134,0.06656,ansur2_2014_raw,handbreadth,486,
+ankle_height,body,F,1986,0.04935,0.00384,0.04292,0.04938,0.05570,ansur2_2014_raw,lateralmalleolusheight,917 1019,
+foot_length,body,F,1986,0.19365,0.00712,0.18209,0.19350,0.20519,ansur2_2014_raw,footlength,1096,
+bicristal_breadth,body,F,1986,0.21491,0.01621,0.18920,0.21460,0.24196,ansur2_2014_raw,bicristalbreadth,759,
+stature,body,F,1986,1.28024,0.01509,1.25642,1.27985,1.30578,ansur2_2014_raw,stature,631 775,
+biacromialbreadth,body,F,1986,0.28738,0.01351,0.26510,0.28762,0.30918,ansur2_2014_raw,biacromialbreadth,142,
+bideltoidbreadth,body,F,1986,0.35424,0.02204,0.31993,0.35323,0.39289,ansur2_2014_raw,bideltoidbreadth,156,
+acromionradialelength,body,F,1986,0.24458,0.00785,0.23200,0.24450,0.25806,ansur2_2014_raw,acromionradialelength,194,
+radialestylionlength,body,F,1986,0.18968,0.00863,0.17628,0.18938,0.20509,ansur2_2014_raw,radialestylionlength,361,
+forearmhandlength,body,F,1986,0.34577,0.01203,0.32823,0.34461,0.36696,ansur2_2014_raw,forearmhandlength,379,
+forearmcenterofgriplength,body,F,1986,0.24974,0.00971,0.23488,0.24918,0.26652,ansur2_2014_raw,forearmcenterofgriplength,397,
+handlength,body,F,1986,0.14238,0.00616,0.13280,0.14216,0.15270,ansur2_2014_raw,handlength,468,
+handbreadth,body,F,1986,0.06148,0.00300,0.05652,0.06134,0.06656,ansur2_2014_raw,handbreadth,486,
+acromialheight,body,F,1986,1.04935,0.00384,1.04292,1.04938,1.05570,ansur2_2014_raw,acromialheight,607,
+trochanterionheight,body,F,1986,0.66435,0.01755,0.63584,0.66429,0.69354,ansur2_2014_raw,trochanterionheight,615 779,
+suprasternaleheight,body,F,1986,1.04517,0.01094,1.02755,1.04502,1.06378,ansur2_2014_raw,suprasternaleheight,623,
+stature,body,F,1986,1.28024,0.01509,1.25642,1.27985,1.30578,ansur2_2014_raw,stature,631 775,
+sittingheight,body,F,1986,0.67379,0.02225,0.63658,0.67434,0.71007,ansur2_2014_raw,sittingheight,639,
+hipbreadth,body,F,1986,0.27827,0.01956,0.24682,0.27743,0.31137,ansur2_2014_raw,hipbreadth,745,
+bicristalbreadth,body,F,1986,0.21491,0.01621,0.18920,0.21460,0.24196,ansur2_2014_raw,bicristalbreadth,759,
+lateralfemoralepicondyleheight,body,F,1986,0.36615,0.01250,0.34462,0.36639,0.38625,ansur2_2014_raw,lateralfemoralepicondyleheight,793 897,
+tibialheight,body,F,1986,0.34399,0.01021,0.32759,0.34392,0.36100,ansur2_2014_raw,tibialheight,879,
+kneeheightmidpatella,body,F,1986,0.35285,0.01079,0.33538,0.35268,0.37076,ansur2_2014_raw,kneeheightmidpatella,907,
+lateralmalleolusheight,body,F,1986,0.04935,0.00384,0.04292,0.04938,0.05570,ansur2_2014_raw,lateralmalleolusheight,917 1019,
+footlength,body,F,1986,0.19365,0.00712,0.18209,0.19350,0.20519,ansur2_2014_raw,footlength,1096,
+body,stature,F,1986,0.78121,0.00920,0.76582,0.78134,0.79591,ansur2_2014_raw,acromialheight - lateralmalleolusheight,607 917 1019,turns a typed height into body
+thigh,leg,M,,0.48951,,,,,deleva1996,ratio of means,830 874,cross-check: no body reference
+thigh,stature,M,,0.24250,,,,,deleva1996,ratio of means,830 676,cross-check: no body reference
+shank,leg,M,,0.51049,,,,,deleva1996,ratio of means,874 830,cross-check: no body reference
+shank,stature,M,,0.25290,,,,,deleva1996,ratio of means,874 676,cross-check: no body reference
+forearm,leg,M,,0.29136,,,,,deleva1996,ratio of means,416 830 874,cross-check: no body reference
+forearm,stature,M,,0.14434,,,,,deleva1996,ratio of means,416 676,cross-check: no body reference
+foot_length,leg,M,,0.29925,,,,,deleva1996,ratio of means,1105 830 874,cross-check: no body reference
+foot_length,stature,M,,0.14825,,,,,deleva1996,ratio of means,1105 676,cross-check: no body reference
+thigh,leg,F,,0.45657,,,,,deleva1996,ratio of means,829 873,cross-check: no body reference
+thigh,stature,F,,0.21239,,,,,deleva1996,ratio of means,829 675,cross-check: no body reference
+shank,leg,F,,0.54343,,,,,deleva1996,ratio of means,873 829,cross-check: no body reference
+shank,stature,F,,0.25280,,,,,deleva1996,ratio of means,873 675,cross-check: no body reference
+forearm,leg,F,,0.30616,,,,,deleva1996,ratio of means,415 829 873,cross-check: no body reference
+forearm,stature,F,,0.14242,,,,,deleva1996,ratio of means,415 675,cross-check: no body reference
+foot_length,leg,F,,0.28286,,,,,deleva1996,ratio of means,1106 829 873,cross-check: no body reference
+foot_length,stature,F,,0.13159,,,,,deleva1996,ratio of means,1106 675,cross-check: no body reference
+hand_breadth,hand_length,M,,0.46574,,,,,greiner1991,ratio of means,531 513,no body reference
+hand_breadth,hand_length,F,,0.43996,,,,,greiner1991,ratio of means,522 504,no body reference
