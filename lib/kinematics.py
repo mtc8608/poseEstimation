@@ -7,9 +7,12 @@ The kinematic body model of a person and the fit of their body lengths:
     SwingTwistLimit  mink limit of the ball joints
     ReprojectionTask mink task: image points
     DepthTask        mink task: MediaPipe depth relative to the hips
+    InertiaTask      mink task: the pose that the movement so far leads to
     clamp            put a configuration inside the joint limits
     to_state         configuration -> the values of constants.STATE_COLUMNS
     PoseSolver       corrects MediaPipe's poses with a person's fitted model
+    smooth_take      corrects a whole take, with what comes after each frame too
+    body_relative    a corrected pose seen from the torso
     read_take        the calibration frames of a raw CSV
     fit              lengths of a person from calibration takes, as ratios
     comparison       a fitted model next to the literature
@@ -418,6 +421,16 @@ def _huber_cost(r):
     return float(np.where(r <= d, r ** 2, 2 * d * r - d ** 2).sum())
 
 
+def _data_cost(p, frame, camera):
+    """Robust cost of the pixel and depth residuals."""
+    uv, _ = camera.project(p)
+    r2 = np.linalg.norm(uv - frame.px, axis=1) * frame.weight / C.FIT_SD_PX
+    z = p[:, 2]
+    rz = ((z - z[_HIPS].mean()) - (frame.world[:, 2] - frame.world[_HIPS, 2].mean())) \
+        * frame.weight / C.FIT_SD_DEPTH_M
+    return _huber_cost(r2) + _huber_cost(np.abs(rz))
+
+
 class _SiteTask(mink.Task):
     """Shared part of the two tasks below; the target is set every frame."""
 
@@ -463,6 +476,50 @@ class DepthTask(_SiteTask):
         r, j, _ = _depth_residual(p, jq, jl, self.frame)
         w = _huber(np.abs(r))
         return r * w, j * w[:, None]
+
+
+class InertiaTask(mink.Task):
+    """
+    Distance to the pose predicted from the frames before, so that velocities do not
+    jump. mink's PostureTask would leave the root out.
+    """
+
+    def __init__(self, body: Body):
+        super().__init__(cost=np.zeros(body.nv), gain=1.0)
+        self.target = None
+
+    def set_target(self, q_pred, sd=None):
+        """q_pred: the predicted pose, None for none; sd: (nv,), metres and radians."""
+        self.target = q_pred
+        self.cost = np.zeros_like(self.cost) if q_pred is None else 1 / sd
+
+    def compute_error(self, configuration):
+        out = np.zeros(configuration.nv)
+        if self.target is not None:
+            mujoco.mj_differentiatePos(configuration.model, out, 1.0, self.target,
+                                       configuration.q)
+        return out
+
+    def compute_jacobian(self, configuration):
+        return np.eye(configuration.nv)
+
+
+def _acceleration_sd(body: Body):
+    """(nv,) spread of the accelerations, m/s² and rad/s²; a key is the start of a name."""
+    def sd(name):
+        for key, value in C.INERTIA_SD_JOINT.items():
+            if name.startswith(key):
+                return math.radians(value)
+        return math.radians(C.INERTIA_SD_JOINT["default"])
+
+    out = np.empty(body.nv)
+    out[:3], out[3:6] = C.INERTIA_SD_ROOT_POS, math.radians(C.INERTIA_SD_ROOT_ROT)
+    for ball in body.balls:
+        for k, dof in enumerate(("swing", "twist", "swing")):    # about x, y and z
+            out[ball.dadr + k] = sd(f"{_part(ball.name)}_{dof}")
+    for h, adr in zip(body.hinges, body.hinge_d):
+        out[adr] = sd(_part(body.model.joint(h).name))
+    return out
 
 
 def _pose_prior(body: Body, q):
@@ -525,7 +582,9 @@ class _Ik:
     def __init__(self, body: Body, camera: Camera):
         self.body = body
         self.reprojection, self.depth = ReprojectionTask(body, camera), DepthTask(body)
-        self.tasks = [self.reprojection, self.depth, mink.DampingTask(body.model, cost=0.1)]
+        self.inertia = InertiaTask(body)
+        self.tasks = [self.reprojection, self.depth, mink.DampingTask(body.model, cost=0.1),
+                      self.inertia]
         self.limits = [mink.ConfigurationLimit(body.model), SwingTwistLimit(body)]
 
     def solve(self, frame, q, iterations):
@@ -547,7 +606,8 @@ class PoseSolver:
     """
     Corrects MediaPipe's poses with a person's fitted model: each is replaced by the
     pose of the model that fits it best, so bone lengths are constant and joints stay
-    within their limits. Frames must come in order; each starts from the one before.
+    within their limits. Frames must come in order; each starts from the one before and
+    is drawn to where the movement so far leads.
     """
 
     def __init__(self, model: dict, w: int, h: int, hfov_deg: float):
@@ -556,25 +616,48 @@ class PoseSolver:
         self.camera = Camera(w, h, hfov_deg)
         self.body = Body({k: model["lengths_cm"][k] / 100 for k in LENGTHS})
         self._ik = _Ik(self.body, self.camera)
-        self.q = None       # pose of the previous frame, None to start afresh
+        self.acceleration_sd = _acceleration_sd(self.body)
+        self.reset()
 
     def reset(self):
-        self.q = None
+        self.q = None            # pose of the previous frame, None to start afresh
+        self.t = None            # and its time
+        self.velocity = None     # (nv,) between the two previous frames, None unknown
 
-    def solve(self, res: PoseResult) -> PoseResult | None:
+    def observed(self, res: PoseResult) -> Frame | None:
+        """What a MediaPipe result says, None if there is nothing to correct."""
+        if not res.found or res.raw.world is None:
+            return None
+        idx = [C.MP_JOINT_NAMES.index(name) for name in SITES]
+        return Frame(res.raw.xy_norm[idx].astype(float) * self.size,
+                     res.raw.world[idx].astype(float), res.raw.score[idx])
+
+    def _predict(self, dt: float | None):
+        """Set the inertia task for a frame dt after the previous one."""
+        if self.velocity is None:
+            self._ik.inertia.set_target(None)
+            return
+        step = self.velocity * (C.INERTIA_VELOCITY_KEEP * dt)
+        target = clamp(self.body, self.body.integrate(self.q, step))
+        self._ik.inertia.set_target(target, self.acceleration_sd * dt ** 2)
+
+    def solve(self, res: PoseResult, t: float) -> PoseResult | None:
         """
-        The corrected pose of a MediaPipe result, None if there is nothing to correct.
+        The corrected pose of a MediaPipe result at t seconds, None if there is nothing
+        to correct.
         All its points have score 1: the model also places the joints that are hidden.
         World coordinates are the model's metres relative to the mid-hip, with
         MediaPipe's axes; state holds its joint angles.
         """
         start = time.perf_counter()
-        idx = [C.MP_JOINT_NAMES.index(name) for name in SITES]
-        if not res.found or res.raw.world is None:
+        frame = self.observed(res)
+        if frame is None:
             self.reset()
             return None
-        frame = Frame(res.raw.xy_norm[idx].astype(float) * self.size,
-                      res.raw.world[idx].astype(float), res.raw.score[idx])
+        dt = None if self.q is None else t - self.t
+        if dt is not None and not 0 < dt <= C.INERTIA_MAX_GAP_S:
+            self.velocity, dt = None, None       # nothing can be said about the movement
+        self._predict(dt)
         if self.q is None:
             q = self._ik.solve(frame, _init_root(self.body, frame, self.camera),
                                C.IK_START_ITERATIONS)
@@ -583,7 +666,15 @@ class PoseSolver:
         if not np.isfinite(q).all():
             self.reset()
             return None
-        self.q = q
+        if dt is not None:
+            velocity = np.empty(self.body.nv)
+            mujoco.mj_differentiatePos(self.body.model, velocity, dt, self.q, q)
+            self.velocity = velocity
+        self.q, self.t = q, t
+        return self.result(q, start)
+
+    def result(self, q, start: float) -> PoseResult:
+        """The pose q as a result; start: perf_counter time its computation began."""
         p = self.body.points(q)
         uv, _ = self.camera.project(p)
         angles = to_state(self.body, q)
@@ -592,6 +683,221 @@ class PoseSolver:
                                    world=p - p[_HIPS].mean(axis=0)), SITES, *self.size)
         out.state = np.array([angles[c] for c in C.STATE_COLUMNS[7:]])
         return out
+
+
+# ----------------------------------------------------------------------------
+# Poses of a whole take, the lengths fixed
+# ----------------------------------------------------------------------------
+def _limits(body: Body, q, margin=0.0):
+    """
+    (excess, d / dq) of every joint limit that q is within margin of or beyond, radians.
+    excess (n,) is negative inside the limit; d / dq is (n, nv).
+    """
+    rows, jac = [], []
+
+    def add(value, dofs, slope):
+        row = np.zeros(body.nv)
+        row[dofs] = slope
+        rows.append(value)
+        jac.append(row)
+
+    angles = q[body.hinge_q]
+    for sign, bound in ((1, body.hinge_range[:, 1]), (-1, body.hinge_range[:, 0])):
+        excess = sign * (angles - bound)
+        for k in np.flatnonzero(excess > -margin):
+            add(excess[k], body.hinge_d[k], sign)
+    for ball in body.balls:
+        quat = q[ball.qadr:ball.qadr + 4]
+
+        def excesses(quat):      # of the swing cone, and of both ends of the twist
+            a = ball.angles(quat)
+            ratio = ball.swing_ratio(a)
+            swing = float(np.linalg.norm(a[:2])) * (1 - 1 / ratio) if ratio > 0.1 else -np.inf
+            return np.array([swing, a[2] - ball.hi[2], ball.lo[2] - a[2]])
+
+        at = excesses(quat)
+        near = np.flatnonzero(at > -margin)
+        if len(near):
+            eps = SwingTwistLimit.EPS
+            turned = [excesses(_quat_mul(quat, _rotvec_to_quat(eps * step)))
+                      for step in np.eye(3)]
+            for k in near:
+                slope = np.array([(v[k] - at[k]) / eps for v in turned])
+                if np.abs(slope).max() < 100:     # not at the wrap of an angle
+                    add(at[k], slice(ball.dadr, ball.dadr + 3), slope)
+    return np.array(rows), np.array(jac).reshape(-1, body.nv)
+
+
+class _Run:
+    """
+    Consecutive frames without a gap, as one least-squares problem: the image points and
+    depths of every frame, and the acceleration at every frame that has two neighbours.
+    """
+
+    def __init__(self, body, camera, frames, times, sd):
+        self.body, self.camera, self.frames = body, camera, frames
+        self.dt = np.diff(times)
+        self.sd = sd
+        self.limit_sd = math.radians(C.SMOOTH_SD_LIMIT_DEG)
+
+    def _accelerations(self, qs):
+        """In SDs (n - 2, nv)."""
+        v = np.empty((len(self.dt), self.body.nv))
+        for k, dt in enumerate(self.dt):
+            mujoco.mj_differentiatePos(self.body.model, v[k], dt, qs[k], qs[k + 1])
+        return np.diff(v, axis=0) / ((self.dt[1:] + self.dt[:-1]) / 2)[:, None] / self.sd
+
+    def cost(self, qs):
+        total = float((self._accelerations(qs) ** 2).sum())
+        for q, frame in zip(qs, self.frames):
+            p = self.body.points(q)
+            over = np.maximum(_limits(self.body, q)[0], 0) / self.limit_sd
+            total += _data_cost(p, frame, self.camera) + float(over @ over)
+        return total
+
+    def system(self, qs):
+        """Generator, one step per frame; returns the bands of J'J (n, 3, nv, nv) and J'r."""
+        n, nv = len(qs), self.body.nv
+        bands = np.zeros((n, 3, nv, nv))     # bands[i, d] is the block (i, i - d)
+        g = np.zeros((n, nv))
+        for i, (q, frame) in enumerate(zip(qs, self.frames)):
+            p, jq, jl = self.body.points(q, True)
+            r2, j2, _ = _pixel_residual(p, jq, jl, frame, self.camera)
+            w2 = _huber(np.linalg.norm(r2, axis=1))[:, None]
+            rz, jz, _ = _depth_residual(p, jq, jl, frame)
+            wz = _huber(np.abs(rz))
+            a = np.vstack([(j2 * w2[..., None]).reshape(-1, nv), jz * wz[:, None]])
+            bands[i, 0] = a.T @ a
+            g[i] = a.T @ np.concatenate([(r2 * w2).ravel(), rz * wz])
+            yield i
+        for k, acc in enumerate(self._accelerations(qs)):
+            before, after = self.dt[k], self.dt[k + 1]
+            scale = 1 / ((before + after) / 2) / self.sd
+            c = np.array([1 / before, -1 / before - 1 / after, 1 / after])[:, None] * scale
+            for i in range(3):
+                g[k + i] += c[i] * acc
+                for j in range(i + 1):
+                    bands[k + i, i - j][np.diag_indices(nv)] += c[i] * c[j]
+        # A pose on a limit must not be pushed through it, so that limit counts too.
+        for i, q in enumerate(qs):
+            excess, jac = _limits(self.body, q, math.radians(C.SMOOTH_LIMIT_MARGIN_DEG))
+            for value, row in zip(excess, jac):
+                if value > 0 or row @ g[i] < 0:
+                    bands[i, 0] += np.outer(row, row) / self.limit_sd ** 2
+                    g[i] += max(value, 0.0) * row / self.limit_sd ** 2
+        return bands, g
+
+    @staticmethod
+    def solve(bands, g, damping):
+        """Step for (J'J + damping) step = -J'r, by block Cholesky."""
+        n, _, nv, _ = bands.shape
+        low = np.zeros_like(bands)
+        y = np.zeros((n, nv))
+        for i in range(n):
+            diag = bands[i, 0] + np.diag(damping * np.maximum(np.diag(bands[i, 0]), 1e-6) + 1e-9)
+            rhs = -g[i]
+            if i >= 2:
+                low[i, 2] = np.linalg.solve(low[i - 2, 0], bands[i, 2].T).T
+                diag = diag - low[i, 2] @ low[i, 2].T
+                rhs = rhs - low[i, 2] @ y[i - 2]
+            if i >= 1:
+                block = bands[i, 1]
+                if i >= 2:
+                    block = block - low[i, 2] @ low[i - 1, 1].T
+                low[i, 1] = np.linalg.solve(low[i - 1, 0], block.T).T
+                diag = diag - low[i, 1] @ low[i, 1].T
+                rhs = rhs - low[i, 1] @ y[i - 1]
+            low[i, 0] = np.linalg.cholesky(diag)
+            y[i] = np.linalg.solve(low[i, 0], rhs)
+        x = np.zeros((n, nv))
+        for i in reversed(range(n)):
+            rhs = y[i]
+            if i + 1 < n:
+                rhs = rhs - low[i + 1, 1].T @ x[i + 1]
+            if i + 2 < n:
+                rhs = rhs - low[i + 2, 2].T @ x[i + 2]
+            x[i] = np.linalg.solve(low[i, 0].T, rhs)
+        return x
+
+
+def smooth_take(solver: PoseSolver, results, times):
+    """
+    Generator of (fraction done, text) that returns the corrected pose of every frame of
+    a take (None without one). It starts from the poses that PoseSolver.solve gives, and
+    then fits the frames together, so that those after a frame count as well.
+    """
+    body, n = solver.body, len(results)
+    frames = [solver.observed(res) for res in results]
+    start = time.perf_counter()
+    qs = [None] * n
+    try:
+        solver.reset()
+        for i, res in enumerate(results):
+            if solver.solve(res, float(times[i])) is not None:
+                qs[i] = solver.q
+            yield 0.4 * (i + 1) / n, f"Poses {i + 1} / {n}"
+    finally:
+        solver.reset()
+
+    runs, at = [], None       # (first, end) of the frames without a gap between them
+    for i in range(n + 1):
+        joined = (at is not None and i < n and qs[i] is not None
+                  and 0 < times[i] - times[i - 1] <= C.INERTIA_MAX_GAP_S)
+        if not joined:
+            if at is not None and i - at >= 3:
+                runs.append((at, i))
+            at = i if i < n and qs[i] is not None else None
+    for number, (first, end) in enumerate(runs):
+        run = _Run(body, solver.camera, frames[first:end], np.asarray(times[first:end]),
+                   solver.acceleration_sd)
+        x, damping = qs[first:end], 1e-3
+        cost = run.cost(x)
+        for step in range(C.SMOOTH_ITERATIONS):
+            done = 0.4 + 0.6 * (number + step / C.SMOOTH_ITERATIONS) / len(runs)
+            system = run.system(x)
+            while True:
+                try:
+                    next(system)
+                except StopIteration as stop:
+                    bands, g = stop.value
+                    break
+                yield done, f"Smoothing {number + 1} / {len(runs)}, step {step + 1}"
+            gain = 0.0
+            for _ in range(C.SMOOTH_TRIES):
+                dx = run.solve(bands, g, damping)
+                new = [body.integrate(q, d) for q, d in zip(x, dx)]
+                new_cost = run.cost(new)
+                if new_cost < cost:
+                    gain = (cost - new_cost) / cost
+                    x, cost, damping = new, new_cost, max(damping / 5, 1e-7)
+                    break
+                damping *= 5
+                yield done, f"Smoothing {number + 1} / {len(runs)}, step {step + 1}"
+            if gain < C.SMOOTH_TOLERANCE:
+                break
+        qs[first:end] = [clamp(body, q) for q in x]
+    return [None if q is None else solver.result(q, start) for q in qs]
+
+
+# ----------------------------------------------------------------------------
+# A pose seen from the torso
+# ----------------------------------------------------------------------------
+def body_relative(pos, model: dict):
+    """
+    The points (18, 3) of a corrected pose with the neck point at 0, the trunk's axes (x
+    to the person's left, y down, z backwards) and the body's length as unit. model: the
+    kinematic_model block it was corrected with. In the body model the mid-hip and the
+    shoulders are fixed to the trunk, so they and the neck give its axes.
+    """
+    at = {name: np.asarray(p, float) for name, p in zip(C.POINT_NAMES, pos)}
+    origin = at["neck"]
+    y = (at["left_hip"] + at["right_hip"]) / 2 - origin
+    y /= np.linalg.norm(y)
+    x = at["left_shoulder"] - at["right_shoulder"]
+    x -= (x @ y) * y
+    x /= np.linalg.norm(x)
+    length = float(_BODY @ [model["lengths_cm"][k] for k in LENGTHS]) / 100
+    return (np.asarray(pos, float) - origin) @ np.column_stack([x, y, np.cross(x, y)]) / length
 
 
 # ----------------------------------------------------------------------------
@@ -793,14 +1099,8 @@ class _Fit:
 
     def frame_cost(self, q, item):
         frame, camera, weight = item
-        p = self.body.points(q)
-        uv, _ = camera.project(p)
-        r2 = np.linalg.norm(uv - frame.px, axis=1) * frame.weight / C.FIT_SD_PX
-        z = p[:, 2]
-        rz = ((z - z[_HIPS].mean()) - (frame.world[:, 2] - frame.world[_HIPS, 2].mean())) \
-            * frame.weight / C.FIT_SD_DEPTH_M
         prior, _ = _pose_prior(self.body, q)
-        return weight ** 2 * (_huber_cost(r2) + _huber_cost(np.abs(rz)) + prior @ prior)
+        return weight ** 2 * (_data_cost(self.body.points(q), frame, camera) + prior @ prior)
 
     def cost(self, x, qs):
         self.body.set_lengths(x)

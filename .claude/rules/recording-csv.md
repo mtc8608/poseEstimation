@@ -6,7 +6,7 @@ paths:
 # Recordings and CSV
 
 - **Layout**: a take has two CSVs. Change a header and its writer together, and
-  check `FileClock`, which reads `frame` and `t_s`.
+  check `FileClock` and `read_raw` (`lib/replay.py`), which read them.
   - `<stem>.csv`, wide: one row per frame, columns `C.POSE_CSV_HEADER`, written by
     `lib.utils.write_pose_row`. The 18 points of `C.POINT_NAMES`, then
     `C.STATE_COLUMNS`, which stay blank until the kinematic model exists.

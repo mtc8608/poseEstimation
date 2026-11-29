@@ -629,10 +629,10 @@ class ProgressWindow:
     """
     Modal window that runs steps, a generator of (fraction done, text) that may return
     a text (message); blocks until it closes. It closes by itself when all went well;
-    closing it earlier cancels.
+    closing it earlier cancels. on_open(window) is called before it blocks.
     """
 
-    def __init__(self, parent, title, steps):
+    def __init__(self, parent, title, steps, on_open=None):
         self.steps = steps
         self.message = ""
         pad = C.UI_PADDING
@@ -651,6 +651,8 @@ class ProgressWindow:
         self.win.wait_visibility()     # a grab needs a visible window
         self.win.grab_set()
         self.job = self.win.after(1, self._step)
+        if on_open is not None:
+            on_open(self)
         self.win.wait_window()
 
     def _step(self):

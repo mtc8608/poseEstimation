@@ -21,7 +21,7 @@ Stage 3 as built, by user decision (display only):
 - `PoseSolver` corrects each frame of the webcam or a played file on the Live tab, not only pose takes; "Show corrected" checkbox, off at start, magenta, all points drawn. Files stay raw. Since [[live-signals-plan]] the pose is corrected whenever it can be, and can be plotted; the checkbox only controls the overlay.
 - The gate became a rule: only converged models; otherwise the checkbox is red and disabled, with the reason in the status line. P001 (not converged) and P002 (no model) are red.
 - The owner of a take's folder decides the model, else the active individual. The take's own field of view is used.
-- mink with 5 steps per frame, 40 at a start; no pose prior or smoothing. The own Levenberg-Marquardt with the prior got stuck on P001 and P004 (6 and 11 px rms).
+- mink with 5 steps per frame, 40 at a start; no pose prior. Inertia between frames since [[replay-inertia-plan]]. The own Levenberg-Marquardt with the prior got stuck on P001 and P004 (6 and 11 px rms).
 - Not done, not asked: `q_*` and `model_version` in the CSV.
 
 Findings of stage 3: IK 5.5 ms per frame, about 33 to 37 fps in playback with MediaPipe; 1.7 (P003) and 2.2 px rms (P004) on the takes they were fitted from, so not independent. Height scale against MediaPipe's differs by 1 to 4% and rescaling the depth made no difference. Twists jump: forearm and shoulder twist reach 26 to 34 degrees between frames at the 95th percentile.

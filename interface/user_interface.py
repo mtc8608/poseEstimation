@@ -1,11 +1,14 @@
 """
 interface/user_interface.py
 
-A small Tkinter window for the pose sandbox, with two tabs. Live:
+A small Tkinter window for the pose sandbox: a bar with the Settings button, and below it
+three tabs. Live:
 
     +-----------------------------------------------------------+
-    |  [Capture]  [Load]  [Settings]  (o) MediaPipe ( ) MoveNet  |
-    |  ( ) YOLO   [x] Show skeleton   [ ] Show corrected   P001  |  controls
+    |  [Settings]                                               |  bar
+    +-----------------------------------------------------------+
+    |  [Capture]  (o) MediaPipe ( ) MoveNet ( ) YOLO            |
+    |  [x] Show skeleton   [ ] Show corrected   P001            |  controls
     +------------------------------+----------------------------+
     |                              |  signal picker: a tab per  |
     |  live video                  |  body region; original,    |
@@ -16,14 +19,15 @@ A small Tkinter window for the pose sandbox, with two tabs. Live:
     |  fps, inference time, recording time , frames, file name  |  status
     +-----------------------------------------------------------+
 
+Replay: plays a video file back and forth, see interface/replay_tab.py.
 Individuals: the people who are recorded, their data and their takes, see
-interface/subjects_tab.py. Play there shows a take on the Live tab, as Load does.
+interface/subjects_tab.py. Play there opens a take on the Replay tab, as Load does.
 Import there makes a take of a video file (import_take), with constants.CALIB_MODEL
 for a calibration and the selected model for a pose take. Export there writes copies
 of takes' videos to constants.EXPORTS_DIR.
-Leaving the Live tab stops a playing file and releases the camera; returning
-opens the camera again. The tabs are locked during the Capture prompt, the
-countdown and the take, and while the Load dialog or Settings window is open.
+Leaving the Live tab releases the camera, returning opens it again; leaving the Replay
+tab pauses it. The other tabs are locked during the Capture prompt, the countdown and the
+take, and while the Settings window is open.
 
 Run it from the project folder with the project venv:
 
@@ -36,8 +40,7 @@ What each control does
                          and for what: a pose or a calibration take
                          (constants.TAKE_KINDS, also the file name's prefix; a
                          calibration selects constants.CALIB_MODEL). It then
-                         switches to the camera if a file was loaded, then runs
-                         a constants.COUNTDOWN_S countdown (big digit over the
+                         runs a constants.COUNTDOWN_S countdown (big digit over the
                          video); pressing it again during the countdown
                          cancels. At zero a take starts: the 18
                          points go to a new CSV in the individual's folder in
@@ -47,23 +50,16 @@ What each control does
                          same name. The take always runs for
                          constants.CAPTURE_DURATION_S seconds; the last
                          constants.CAPTURE_HIGHLIGHT_S are counted down with a
-                         red digit. Load is greyed out from the click until the
-                         take ends. The points CSV has one row per frame
+                         red digit. The points CSV has one row per frame
                          (constants.POSE_CSV_HEADER), the raw one a row per
                          joint (constants.RAW_CSV_HEADER), with frame and t_s
                          counted from the start of that take; CSV frame N is
                          video frame N.
-    Load                 releases the camera and plays a video file at its
-                         recorded speed, running the model on every frame.
-                         Frame times come from the CSV of the same name if
-                         there is one, else from the file's fps. Capture is
-                         greyed out while the file plays; at the end the last
-                         frame and plots stay on screen.
     Settings             edits the numbers, toggles, paths and colours listed in
                          settings.py and stores them in settings.json. Fields
                          marked * apply at the next launch, the others on Save.
                          Greyed out during the countdown and the take; Capture
-                         and Load are greyed out while the window is open.
+                         is greyed out while the window is open.
     MediaPipe / MoveNet / YOLO
                          selects the one model that gives the joint locations
                          for the skeleton, plots and CSV. A model is
@@ -72,20 +68,20 @@ What each control does
     Show skeleton        show or hide the skeleton. The model keeps running
                          and recording either way.
     Show corrected       show or hide the skeleton corrected by the individual's
-                         fitted body model (lib.kinematics.PoseSolver), in
+                         fitted body model (lib.kinematics.PoseSolver, with
+                         inertia between frames), in
                          constants.COLOUR_CORRECTED, with thinner lines on top.
                          The pose is corrected whenever it can be, for the plots;
-                         files keep the raw pose. A take in an individual's
-                         folder uses that individual's model, everything else the
-                         active one's; a take with an info file uses its field of
-                         view. Red and disabled without a converged model, grey
-                         with the 2D models; the status line says why.
+                         files keep the raw pose. The active individual's model
+                         is used. Red and disabled without a converged model,
+                         grey with the 2D models; the status line says why.
 
 Signal picker and plots
     A signal (lib/signals.py) is a point's x, y, z or speed, the angle at a joint, or
     a joint angle of the body model. Each can be plotted as original (thick, lighter
     shade) and as corrected (thin, full colour, on top); the body model's joint angles
-    only as corrected. The choice is kept in settings.json.
+    only as corrected. The choice is kept in settings.json and shared by the Live and
+    the Replay tab.
     With MediaPipe positions are world coordinates (metres, hips at the origin, y
     downwards). MoveNet and YOLO are 2D: x and y are image pixels, z is empty, and
     angle and speed (px/s) are those of the projection on the image. Corrected
@@ -95,17 +91,17 @@ Signal picker and plots
     the original's curve; the corrected one goes on.
     The plots scroll live over the last constants.PLOT_WINDOW_S seconds. When a
     take starts they restart at t = 0 (the CSV's t_s); when it ends they freeze
-    on the take until Capture or Load is used again. A loaded file is plotted
-    against its own time.
+    on the take until Capture is used again.
 
 All the pose work lives in the lib/ folder, all fixed values in constants.py, the
-Settings window in interface/settings_window.py and the Individuals tab in
-interface/subjects_tab.py; this file only builds the main window and calls them.
+Settings window in interface/settings_window.py, the Replay and Individuals tabs in
+interface/replay_tab.py and interface/subjects_tab.py; this file only builds the main
+window and calls them.
 
 How the loop works (and why there are no threads)
     Tkinter must be driven from one thread, its "main loop". Instead of a
     while-loop we schedule a function, _tick(), with root.after(). Each tick
-    reads one frame (camera or file), runs the model(s), draws, records, updates the labels and
+    reads one frame, runs the model(s), draws, records, updates the labels and
     schedules the next tick. cap.read() waits for the camera's next frame
     (about 33 ms at 30 fps), so the window still has time to handle clicks
     between frames. Keeping it all on one thread means nothing in here needs
@@ -119,159 +115,21 @@ import time                     # timestamps and fps measurement
 import tkinter as tk            # the standard-library GUI toolkit
 from datetime import datetime   # names each recording after its start time
 from pathlib import Path
-from tkinter import filedialog, ttk  # the Load dialog; the tabs
+from tkinter import ttk         # the tabs
 
 import cv2                      # colour conversion, flipping, joining panels
-import numpy as np
 from PIL import Image, ImageTk  # turns a numpy frame into something Tk can show
-
-# Figure + FigureCanvasTkAgg embeds matplotlib in Tk without pyplot, so no
-# global backend has to be selected.
-from matplotlib.colors import to_rgb
-from matplotlib.figure import Figure
-from matplotlib.backends.backend_tkagg import FigureCanvasTkAgg
 
 import constants as C
 import settings
-from lib import kinematics, signals, subjects, video
+from lib import kinematics, subjects, video
 from lib.models import load_model
 from lib.utils import Ema, draw_skeleton, open_camera, put_label, write_pose_row, write_rows
+from interface.playback import SignalPlot
+from interface.replay_tab import ReplayTab
 from interface.settings_window import SettingsWindow
 from interface.signal_picker import SignalPicker
 from interface.subjects_tab import CapturePrompt, SubjectsTab
-
-
-class SignalPlot:
-    """
-    The ticked signals over time, one subplot per quantity that has any. The frames'
-    poses are kept, and the curves are made of them in redraw(), so a signal that is
-    ticked late also shows what went before.
-    """
-
-    def __init__(self, parent):
-        self.fig = Figure(figsize=C.PLOT_FIGSIZE_IN, dpi=C.PLOT_DPI)
-        self.canvas = FigureCanvasTkAgg(self.fig, master=parent)
-        self.widget = self.canvas.get_tk_widget()
-        self.axes = {}        # quantity -> its subplot
-        self.lines = {}       # (signal id, version) -> Line2D
-        self.selection = {}   # as SignalPicker's
-        self.clear(0.0, "m")
-
-    def clear(self, t_origin: float, unit: str):
-        """Drop all samples; times are shown relative to t_origin, positions in unit."""
-        self.t_origin, self.unit = t_origin, unit
-        self.history = signals.History()
-        for line in self.lines.values():
-            line.set_data([], [])
-        self._set_titles()
-
-    def set_selection(self, selection: dict):
-        """Make the subplots and lines of the ticked signals."""
-        self.selection = selection
-        ticked = {signals.SIGNALS[key].quantity for key in selection}
-        quantities = [q for q in C.SIGNAL_QUANTITIES if q in ticked]
-        if quantities != list(self.axes) or not quantities:
-            self.fig.clear()
-            self.axes = {}
-            if quantities:
-                axes = self.fig.subplots(1, len(quantities), squeeze=False)[0]
-                self.axes = dict(zip(quantities, axes))
-                self.fig.subplots_adjust(left=0.05, right=0.99, bottom=0.2, top=0.88,
-                                         wspace=0.3)
-            else:
-                self.fig.text(0.5, 0.5, "Tick signals to plot them", ha="center",
-                              va="center", fontsize=10)
-        for ax in self.axes.values():
-            ax.clear()
-            ax.tick_params(labelsize=7)
-            ax.set_xlabel("t (s)", fontsize=8)
-            ax.grid(True, alpha=0.3)
-        self.lines = {}
-        for key, entry in selection.items():
-            signal = signals.SIGNALS[key]
-            full = np.array(to_rgb(entry["colour"]))
-            tint = tuple(full + (1 - full) * C.PLOT_ORIGINAL_TINT)
-            for version, colour, scale, z, note in (
-                    ("original", tint, 1.0, 2, ""),
-                    ("corrected", entry["colour"], C.CORRECTED_SCALE, 3, " corrected")):
-                if entry[version] and (version == "corrected" or signal.has_original):
-                    self.lines[key, version] = self.axes[signal.quantity].plot(
-                        [], [], color=colour, lw=C.PLOT_LINE_WIDTH_PT * scale, zorder=z,
-                        label=signal.label + note)[0]
-        for ax in self.axes.values():
-            if ax.get_lines():
-                ax.legend(loc="upper left", fontsize=7, framealpha=0.5)
-        self._set_titles()
-
-    def _set_titles(self):
-        unit, flat = self.unit, self.unit != "m"
-        titles = {"x": f"x ({unit})", "y": f"y ({unit}, down)",
-                  "z": "z (none in 2D)" if flat else "z (m)", "speed": f"speed ({unit}/s)",
-                  "angle": "angle (°, 2D)" if flat else "angle (°)",
-                  "state": "model joint angle (°)"}
-        for quantity, ax in self.axes.items():
-            ax.set_title(titles[quantity], fontsize=9)
-
-    def add(self, t_now: float, original, corrected, rolling: bool):
-        """Keep the poses of a frame (PoseResults; corrected may be None)."""
-        self.history.append(t_now - self.t_origin, original, corrected)
-        if rolling:
-            # Drop frames older than the plot window needs.
-            self.history.drop_before(t_now - self.t_origin - C.PLOT_WINDOW_S
-                                     - signals.margin_s())
-
-    @property
-    def has_corrected(self) -> bool:
-        return self.history.has_corrected
-
-    def redraw(self):
-        times = self.history.t
-        if len(times):
-            # Fixed-width window; before it fills, the data starts at the left edge.
-            x1 = max(times[-1], times[0] + C.PLOT_WINDOW_S)
-            x0 = x1 - C.PLOT_WINDOW_S
-            tracks = {v: self.history.track(v, x0 - signals.margin_s())
-                      for v in signals.History.VERSIONS}
-            for (key, version), line in self.lines.items():
-                track = tracks[version]
-                shown = track.t >= x0
-                line.set_data(track.t[shown],
-                              signals.curve(key, track, self.unit)[shown])
-            for ax in self.axes.values():
-                ax.relim()
-                ax.autoscale_view(scalex=False)
-                ax.set_xlim(x0, x1)
-        self.canvas.draw_idle()
-
-
-class FileClock:
-    """
-    Time of each frame of a video file, in seconds.
-
-    Uses t_s from the CSV of the same name when there is one. It has a row per
-    frame; CSVs of older takes have several, and none for frames without a pose,
-    so those are interpolated. Frames past the last known time, or all frames
-    when there is no CSV, advance at 1 / fps.
-    """
-
-    def __init__(self, video_path: Path, fps: float):
-        self.fps = fps if np.isfinite(fps) and fps > 0 else C.VIDEO_FPS
-        known = {0: 0.0}   # frame -> t_s; a take starts at t_s = 0
-        try:
-            with open(video_path.with_suffix(".csv"), newline="") as f:
-                for row in csv.DictReader(f):
-                    known[int(row["frame"])] = float(row["t_s"])
-        except (OSError, KeyError, TypeError, ValueError, csv.Error):
-            known = {0: 0.0}   # no CSV, or not one of ours: use the fps
-        frames = sorted(known)
-        self.times = np.interp(np.arange(frames[-1] + 1), frames,
-                               [known[k] for k in frames])
-
-    def t(self, frame_idx: int) -> float:
-        last = len(self.times) - 1
-        if frame_idx <= last:
-            return float(self.times[frame_idx])
-        return float(self.times[last]) + (frame_idx - last) / self.fps
 
 
 class PoseApp:
@@ -287,12 +145,8 @@ class PoseApp:
         self.unit = self.model.unit
 
         # --- runtime state ------------------------------------------------
-        self.cap = None             # cv2.VideoCapture of the camera or file
-        self.file_clock = None      # FileClock while a file plays, else None
-        self.file_path = None       # last loaded file
-        self.file_t_start = None    # perf_counter time of the file's t = 0
-        self.frame_idx = 0          # frames read from the current source
-        self.dialog_open = False    # the Load dialog or Capture prompt is showing
+        self.cap = None             # cv2.VideoCapture of the camera
+        self.dialog_open = False    # the Capture prompt is showing
         self.settings_open = False  # the Settings window is open
         self.closing = False        # the window is being closed
         self.tick_job = None        # id of the scheduled _tick, to cancel it
@@ -350,6 +204,13 @@ class PoseApp:
     def _build_widgets(self):
         pad = C.UI_PADDING
 
+        # The settings are of the whole program, so above the tabs.
+        bar = tk.Frame(self.root)
+        bar.pack(side=tk.TOP, fill=tk.X, padx=pad, pady=(pad, 0))
+        self.btn_settings = tk.Button(bar, text="Settings", width=14,
+                                      command=self.open_settings)
+        self.btn_settings.pack(side=tk.LEFT, padx=pad)
+
         self.notebook = ttk.Notebook(self.root)
         self.notebook.pack(side=tk.TOP, fill=tk.BOTH, expand=True)
         self.live = tk.Frame(self.notebook)
@@ -362,11 +223,6 @@ class PoseApp:
         self.btn_capture = tk.Button(controls, text="Capture", width=14,
                                      command=self.toggle_capture)
         self.btn_capture.pack(side=tk.LEFT, padx=pad)
-        self.btn_load = tk.Button(controls, text="Load", width=14, command=self.load_file)
-        self.btn_load.pack(side=tk.LEFT, padx=pad)
-        self.btn_settings = tk.Button(controls, text="Settings", width=14,
-                                      command=self.open_settings)
-        self.btn_settings.pack(side=tk.LEFT, padx=pad)
 
         # One variable shared by the radio buttons, so one is always selected.
         self.model_var = tk.StringVar(value=self.model_key)
@@ -415,6 +271,10 @@ class PoseApp:
                                    font=("monospace", 10))
         self.status_rec.pack(side=tk.TOP, fill=tk.X, padx=pad, pady=(0, pad))
 
+        self.replay = ReplayTab(self.notebook, self._replay_context, self._signals_changed,
+                                self.picker.selection)
+        self.notebook.add(self.replay.frame, text="Replay")
+
         self.subjects_tab = None     # not there yet when it first reports
         self.subjects_tab = SubjectsTab(self.notebook, self._active_changed, self._play_take,
                                         self.import_take)
@@ -428,25 +288,24 @@ class PoseApp:
     # ------------------------------------------------------------------
     def _sync_buttons(self):
         """Set the buttons from the current state, in one place."""
-        capture, load, settings = tk.NORMAL, tk.NORMAL, tk.NORMAL
+        capture, settings = tk.NORMAL, tk.NORMAL
         text, colour = "Capture", "black"
         if self.csv_writer is not None:          # recording: no early stop
-            capture, load, settings = tk.DISABLED, tk.DISABLED, tk.DISABLED
+            capture, settings = tk.DISABLED, tk.DISABLED
             text = "Recording"
         elif self.countdown_end is not None:     # Capture cancels the countdown
-            load, settings = tk.DISABLED, tk.DISABLED
+            settings = tk.DISABLED
             text, colour = "Cancel", "orange"
-        elif self.file_clock is not None:        # a file is playing
-            capture = tk.DISABLED
         if self.dialog_open or self.settings_open:
-            capture, load, settings = tk.DISABLED, tk.DISABLED, tk.DISABLED
+            capture, settings = tk.DISABLED, tk.DISABLED
         self.btn_capture.config(text=text, fg=colour, state=capture)
-        self.btn_load.config(state=load)
         self.btn_settings.config(state=settings)
         # Leaving the Live tab would release the camera.
         locked = (self.csv_writer is not None or self.countdown_end is not None
                   or self.dialog_open or self.settings_open)
-        self.notebook.tab(self.subjects_tab.frame, state=tk.DISABLED if locked else tk.NORMAL)
+        for tab in self.notebook.tabs():     # the one that shows stays usable
+            off = locked and tab != self.notebook.select()
+            self.notebook.tab(tab, state=tk.DISABLED if off else tk.NORMAL)
         # A take holds one model.
         for btn in self.model_buttons:
             btn.config(state=tk.DISABLED if locked else tk.NORMAL)
@@ -460,41 +319,51 @@ class PoseApp:
                                   or (self.plot_frozen and self.plot.has_corrected))
 
     def _signals_changed(self, selection):
-        """Plot the signals ticked in the picker and remember them."""
+        """Plot the signals ticked in one of the pickers, on both tabs, and remember them."""
+        self.picker.set_selection(selection)
         self.plot.set_selection(selection)
         self.plot.redraw()
+        self.replay.set_selection(selection)
         try:
             settings.save_plot_signals(selection)
             self.save_note = ""
         except (OSError, ValueError) as err:
             self.save_note = f"   Could not save the ticked signals: {err}"
             self.status_rec.config(text=self.save_note.strip())
+            self.replay.say(self.save_note.strip())
 
     @property
     def _can_correct(self) -> bool:
         return self.body_model is not None and self.model_key == C.CALIB_MODEL
 
     def _find_body_model(self):
+        """The body model for the camera. Read once here, not per frame."""
+        self.body_model, self.body_hfov, self.body_reason = self._body_model(None)
+
+    def _body_model(self, path: Path | None):
         """
-        The body model for the current source: that of the individual whose folder the
-        playing file is in, else the active individual's. Read once here, not per frame.
+        (kinematic_model block or None, field of view, reason why none) of a video: that
+        of the individual whose folder it is in, else the active individual's, as for the
+        camera (None).
         """
         person, hfov = self.subjects_tab.active, C.CAMERA_HFOV_DEG
-        self.body_model, self.body_hfov = None, None
-        if self.file_clock is not None:
-            folder = subjects.person_folder(self.file_path)
+        if path is not None:
+            folder = subjects.person_folder(path)
             if folder is not None:
                 person = subjects.load(folder)
             try:
-                info = subjects.info(self.file_path.parent, self.file_path.stem)
+                info = subjects.info(path.parent, path.stem)
             except (OSError, ValueError) as err:
-                self.body_reason = str(err)
-                return
+                return None, hfov, str(err)
             hfov = info.get("camera_hfov_deg") or hfov
-        self.body_model, self.body_reason = subjects.usable_model(person, kinematics.LENGTHS)
-        self.body_hfov = hfov
+        model, reason = subjects.usable_model(person, kinematics.LENGTHS)
+        return model, hfov, reason
 
-    def _correct(self, res, w, h):
+    def _replay_context(self, path: Path):
+        """What the Replay tab needs to open a video: _body_model and the model to run."""
+        return (*self._body_model(path), self.model_key)
+
+    def _correct(self, res, w, h, t):
         """(corrected pose or None, text for the status line) of a frame."""
         if not self._can_correct:
             reason = self.body_reason or f"needs {C.POSE_MODELS[C.CALIB_MODEL]}"
@@ -508,7 +377,7 @@ class PoseApp:
                     self.plot.clear(self.plot.t_origin, self.unit)
                 self.solver_key = key
                 self.ik_ms.value = None
-            corrected = self.solver.solve(res)
+            corrected = self.solver.solve(res, t)
         except Exception as err:     # must not stop the loop or a take: no corrected pose
             self.solver = None
             return None, f"   corrected: failed ({err})"
@@ -538,8 +407,7 @@ class PoseApp:
         self.solver = None           # no pose across a model switch
         self._sync_buttons()
         if self.cap is not None and not self.plot_frozen:    # a frozen plot keeps its take
-            self.plot.clear(0.0 if self.file_clock is not None else time.perf_counter(),
-                            self.unit)
+            self.plot.clear(time.perf_counter(), self.unit)
 
     def _active_changed(self):
         active = self.subjects_tab.active if self.subjects_tab is not None else None
@@ -548,12 +416,10 @@ class PoseApp:
             self._sync_buttons()
 
     def _play_take(self, path: Path):
-        """Show the Live tab and play a take on it, without opening the camera first."""
-        self.current_tab = str(self.live)     # so _on_tab_changed has nothing to do
-        self.notebook.select(self.live)
-        self.play_file(path)
-        if self.cap is None:     # it could not be opened; the status says why
-            self.start_camera()
+        """Open a take on the Replay tab."""
+        self.notebook.select(self.replay.frame)
+        self.root.update_idletasks()
+        self.replay.open(path)
 
     def import_take(self, person, path: Path, name: str, hfov_deg: float):
         """
@@ -618,21 +484,24 @@ class PoseApp:
                 file.unlink(missing_ok=True)
 
     def _on_tab_changed(self, _event=None):
-        """Hand the camera over between the tabs."""
-        tab = self.notebook.select()
-        if tab == self.current_tab:
+        """Hand the camera over between the tabs, and stop what the old one was doing."""
+        old, new = self.current_tab, self.notebook.select()
+        if new == old:
             return
-        if tab == str(self.live):
+        if old == str(self.subjects_tab.frame):
             if not self.subjects_tab.confirm_discard():
-                self.notebook.select(self.current_tab)
+                self.notebook.select(old)
                 return
-            self.current_tab = tab
             self.subjects_tab.cancel()
-            self.start_camera()
-        else:
-            self.current_tab = tab
+        self.current_tab = new
+        if old == str(self.live):
             self.close_source()
             self.status_rec.config(text="Not recording")
+        elif old == str(self.replay.frame):
+            self.replay.pause()
+        if new == str(self.live):
+            self.start_camera()
+        elif new == str(self.subjects_tab.frame):
             self.subjects_tab.reload()
 
     def start_camera(self) -> bool:
@@ -644,25 +513,23 @@ class PoseApp:
         except SystemExit as err:
             self.status_perf.config(text=str(err))
             return False
-        self._start_source(cap, None)
+        self._start_source(cap)
         self.plot_frozen = False
         self.plot.clear(time.perf_counter(), self.unit)
         self._sync_buttons()
         return True
 
-    def _start_source(self, cap, file_clock):
-        """Run the frame loop on cap; file_clock is None for the camera."""
+    def _start_source(self, cap):
+        """Run the frame loop on cap."""
         self.close_source()
         self.cap = cap
-        self.file_clock = file_clock
-        self.frame_idx = 0
         self.t_prev = None
         self.solver = None           # no pose across a source switch
         self._sync_buttons()
         self._schedule_tick()
 
     def close_source(self):
-        """Stop the frame loop and release the camera or file."""
+        """Stop the frame loop and release the camera."""
         # A recording or countdown cannot outlive the camera, so end it first.
         if self.countdown_end is not None:
             self.cancel_countdown()
@@ -674,7 +541,6 @@ class PoseApp:
         if self.cap is not None:
             self.cap.release()
             self.cap = None
-        self.file_clock = None
         self._sync_buttons()
 
     def toggle_capture(self):
@@ -708,24 +574,7 @@ class PoseApp:
             if self.model_key != C.CALIB_MODEL:    # could not be loaded; the status says why
                 return
         if self.cap is not None or self.start_camera():
-            # The button is disabled while a file plays, so an open source
-            # here is always the camera.
             self.start_countdown()
-
-    def load_file(self):
-        """Pick a video and play it; cancelling the dialog changes nothing."""
-        # The frame loop keeps running behind the dialog, so lock the buttons.
-        self.dialog_open = True
-        self._sync_buttons()
-        try:
-            path = filedialog.askopenfilename(
-                parent=self.root, title="Load video", initialdir=C.RECORDINGS_DIR,
-                filetypes=[("Video", "*.mp4 *.avi *.mov *.mkv"), ("All files", "*")])
-        finally:
-            self.dialog_open = False
-            self._sync_buttons()
-        if path:
-            self.play_file(Path(path))
 
     def open_settings(self):
         """Open the Settings window; the other buttons are locked meanwhile."""
@@ -734,7 +583,8 @@ class PoseApp:
         SettingsWindow(self.root, self._settings_saved, self._settings_closed)
 
     def _settings_saved(self, waiting: int):
-        self.subjects_tab.reload()       # the recordings folder may have changed
+        if self.subjects_tab.mode == "view":     # reloading would end the editing
+            self.subjects_tab.reload()           # the recordings folder may have changed
         text = "Settings saved"
         if waiting:
             text += f"; {waiting} change{'s' if waiting > 1 else ''} at next launch"
@@ -743,30 +593,6 @@ class PoseApp:
     def _settings_closed(self):
         self.settings_open = False
         self._sync_buttons()
-
-    def play_file(self, path: Path):
-        cap = cv2.VideoCapture(str(path))
-        if not cap.isOpened():
-            cap.release()
-            self.status_rec.config(text=f"Could not open {path.name}")
-            return
-        self.file_path = path
-        self._start_source(cap, FileClock(path, cap.get(cv2.CAP_PROP_FPS)))
-        self.file_t_start = None     # set when the first frame is read
-        self.plot_frozen = False
-        self.plot.clear(0.0, self.unit)   # plot time is the file's own time
-        self._sync_buttons()
-
-    def end_file(self):
-        """End of the file: leave last frame and plots on screen."""
-        frames = self.frame_idx
-        self.close_source()
-        self.plot.redraw()
-        self.plot_frozen = True
-        self._sync_buttons()
-        self.status_rec.config(
-            text=f"Finished {self.file_path.name}   {frames} frames" if frames
-            else f"No frames could be read from {self.file_path.name}")
 
     def start_countdown(self):
         self.countdown_end = time.perf_counter() + C.COUNTDOWN_S
@@ -846,39 +672,20 @@ class PoseApp:
     # Frame loop
     # ------------------------------------------------------------------
     def _schedule_tick(self):
-        delay = C.UI_TICK_MS
-        if self.file_clock is not None and self.file_t_start is not None:
-            # Wait until the next frame is due. No frame is ever skipped, so
-            # playback runs late if inference cannot keep up.
-            due = self.file_t_start + self.file_clock.t(self.frame_idx)
-            delay = max(1, round((due - time.perf_counter()) * 1000))
-        self.tick_job = self.root.after(delay, self._tick)
+        self.tick_job = self.root.after(C.UI_TICK_MS, self._tick)
 
     def _tick(self):
         """One frame: read, infer, record, draw, update status, reschedule."""
         self.tick_job = None
         ok, frame = self.cap.read()     # BGR, shape (H, W, 3)
         if not ok:
-            if self.file_clock is not None:
-                self.end_file()
-            else:
-                self.close_source()
-                self.status_perf.config(text="Camera read failed; camera stopped.")
+            self.close_source()
+            self.status_perf.config(text="Camera read failed; camera stopped.")
             return
 
         t_now = time.perf_counter()
-        # t_src drives speed, plots and MediaPipe: the wall clock for the
-        # camera, the recorded time for a file. t_mp is the same clock on the
-        # app's time base, so MediaPipe timestamps keep increasing.
-        if self.file_clock is None:
-            t_src = t_now
-            t_mp = t_now - self.t_app_start
-        else:
-            t_src = self.file_clock.t(self.frame_idx)
-            if self.file_t_start is None:
-                self.file_t_start = t_now - t_src
-            t_mp = self.file_t_start - self.t_app_start + t_src
-        self.frame_idx += 1
+        # MediaPipe's timestamps are the same clock on the app's time base.
+        t_mp = t_now - self.t_app_start
         h, w = frame.shape[:2]
 
         # --- inference on the unmirrored frame (a flip swaps left/right) ----
@@ -909,7 +716,7 @@ class PoseApp:
             self.rec_frames += 1
 
         # --- corrected pose, for overlay and plots only ----------------------
-        corrected, ik_text = self._correct(res, w, h)
+        corrected, ik_text = self._correct(res, w, h, t_now)
 
         # --- timing --------------------------------------------------------
         if self.t_prev is not None and t_now > self.t_prev:
@@ -920,7 +727,7 @@ class PoseApp:
         # --- plots ---------------------------------------------------------
         if not self.plot_frozen:
             # Rolling window except during a take, which is kept whole.
-            self.plot.add(t_src, res, corrected, rolling=self.csv_writer is None)
+            self.plot.add(t_now, res, corrected, rolling=self.csv_writer is None)
             self.tick_count += 1
             if self.tick_count % C.PLOT_REDRAW_EVERY == 0:
                 self.plot.redraw()
@@ -942,11 +749,7 @@ class PoseApp:
                 f"{C.POSE_MODELS[self.model_key]} {self.infer_ms.value:5.1f} ms"
                 f"{'' if res.found else ' (no pose)'}{ik_text}")
         self.status_perf.config(text=perf)
-        if self.file_clock is not None:
-            self.status_rec.config(
-                text=f"Playing {self.file_path.name}   {t_src:5.1f} s   {self.frame_idx} frames"
-                     f"{self.save_note}")
-        elif self.csv_writer is not None:
+        if self.csv_writer is not None:
             elapsed = t_now - self.rec_t_start
             self.status_rec.config(
                 text=(f"REC {C.TAKE_KINDS[self.rec_kind]} {elapsed:5.1f} / {C.CAPTURE_DURATION_S:.0f} s   "
@@ -1001,6 +804,7 @@ class PoseApp:
             return
         self.closing = True
         self.close_source()         # also stops and saves a running capture
+        self.replay.close()
         for model in self.models.values():
             model.close()
         self.root.destroy()

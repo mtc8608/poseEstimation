@@ -1,7 +1,7 @@
 """
 interface/signal_picker.py
 
-The picker of the Live tab of interface/user_interface.py: which signals are plotted,
+The picker of the Live and the Replay tab of interface/user_interface.py: which signals are plotted,
 as original, corrected or both, and in which colour. One tab per body region
 (constants.SIGNAL_REGIONS), in it a section per category. The signals themselves are
 in lib/signals.py.
@@ -117,6 +117,12 @@ class SignalPicker:
         canvas.bind_class(tag, "<MouseWheel>", lambda e: scroll(-1 if e.delta > 0 else 1))
         for widget in (canvas, inside, *inside.winfo_children()):
             widget.bindtags((*widget.bindtags(), tag))
+
+    def set_selection(self, selection: dict):
+        """Show a selection made elsewhere; on_change is not called."""
+        self.selection = {k: dict(v) for k, v in selection.items()}
+        for key, row in self.rows.items():
+            row.show(self.selection.get(key))
 
     def _copy(self):
         return {k: dict(v) for k, v in self.selection.items()}

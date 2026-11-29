@@ -16,7 +16,7 @@ It only defines values; its last line overlays `settings.json` on them.
   or a direct reference.
 - **Overrides**: only the Settings window (`settings.py`) overrides a value. Do not add a
   second mechanism (env var, module global, config file). `settings.json` also keeps the
-  signals ticked on the Live tab (`settings.save_plot_signals`), which override nothing.
+  ticked signals (`settings.save_plot_signals`), which override nothing.
 - **Paths** are built from `C.PROJECT_DIR`, never from the working directory.
 - **Joint lists**: the position in `MP_JOINT_NAMES` / `MN_JOINT_NAMES` IS the
   model's landmark index. Never reorder them. Look indices up by name, as

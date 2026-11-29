@@ -211,6 +211,30 @@ VIDEO_FPS = 30.0
 # endregion
 
 
+# region Replay (lib/replay.py and interface/replay_tab.py)
+# The video is shown at most this large, pixels; smaller ones are not enlarged.
+REPLAY_VIDEO_SIZE = (640, 480)
+PLOT_CURSOR_COLOUR = "#000000"
+# The 3D body (interface/body_view.py): image size in pixels; lengths in body lengths.
+BODY_VIEW_SIZE = (400, 480)
+BODY_VIEW_COLOUR = "#f0f0f0"                 # background
+BODY_VIEW_LOOKAT = (0.0, 0.0, -0.4)          # x left, y backwards, z up from the neck
+BODY_VIEW_ANGLES = (90.0, -10.0)             # start azimuth and elevation, degrees
+BODY_VIEW_DISTANCE = (2.5, 0.5, 10.0)        # of the camera: at the start, least, most
+BODY_VIEW_BONE_RADIUS = 0.012
+BODY_VIEW_JOINT_RADIUS = 0.02
+BODY_VIEW_DEG_PER_PX = 0.5                   # turn per pixel dragged
+BODY_VIEW_ZOOM = 0.9                         # distance factor per step of the wheel
+PLOT_CURSOR_FPS = 15      # the plots' cursor is moved at most this often while playing
+# A frame up to this many ahead is reached by reading on, others by seeking.
+REPLAY_READ_ON_FRAMES = 12
+# A seek aims this many frames before the wanted one; the next if that failed.
+REPLAY_SEEK_BACK_FRAMES = (2, 15, 60)
+# A frame found by a seek is recognised by its time, to within this.
+REPLAY_TIME_TOLERANCE_MS = 1.0
+# endregion
+
+
 # region Importing and exporting videos (lib/video.py)
 # Export formats: key (also in the file name) -> name on screen, PyAV encoder, its
 # options (crf and q: quality, lower is better). Both are .mp4 files.
@@ -367,6 +391,23 @@ FIT_SD_POSE_DEFAULT_DEG = 60.0
 # and from the torso's place when there is none (first frame, person lost).
 IK_ITERATIONS = 5
 IK_START_ITERATIONS = 40
+
+# Inertia: the spread, per axis, of the acceleration that a body part is expected to
+# have: m/s² for the root's position, degrees/s² for its rotation and the joints (a key
+# is the start of a joint's name, the first that fits counts). Smaller is steadier but
+# slower to follow. Assumptions, tuned on P003's and P004's takes.
+INERTIA_SD_ROOT_POS = 20.0
+INERTIA_SD_ROOT_ROT = 4500.0
+INERTIA_SD_JOINT = {"trunk": 1500.0, "neck": 10000.0, "default": 30000.0}
+INERTIA_VELOCITY_KEEP = 0.8    # share of the velocity expected to continue
+INERTIA_MAX_GAP_S = 0.25       # no expectation across a longer time between frames
+
+# Correcting a whole take at once: steps at most, and the relative gain to stop at.
+SMOOTH_ITERATIONS = 25
+SMOOTH_TOLERANCE = 1e-4
+SMOOTH_TRIES = 10             # dampings tried per step, until one lowers the cost
+SMOOTH_SD_LIMIT_DEG = 1.0     # joint limits are this soft meanwhile, then exact
+SMOOTH_LIMIT_MARGIN_DEG = 0.5    # a pose this close to a limit is held by it
 # endregion
 
 
