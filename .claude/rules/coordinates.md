@@ -13,14 +13,18 @@ paths:
 - **World** coordinates (MediaPipe only) are metres, origin near the mid-hip, y
   down. Use them for joint angles, positions and speeds. They are hip-centred, so
   they do not give the body's translation through the room.
+- **Arm metrics** use `PoseResult.pos`: world metres, or image pixels (z NaN) for
+  a 2D model. A 2D angle or speed is that of the projection on the image.
+- **YOLO** is 2D only, outputs `(x, y, score)` in pixels of the letterboxed
+  640x640 input, and must be mapped back to the original frame.
 - **MoveNet** is 2D only (`z` and `world` are None), outputs `(y, x, score)`
   relative to the letterboxed 192x192 input, and must be mapped back to the
   original frame.
-- **Colour order**: OpenCV frames are BGR; MediaPipe, MoveNet and PIL need RGB.
+- **Colour order**: OpenCV frames are BGR; MediaPipe, MoveNet, YOLO and PIL need RGB.
 - **Timestamps** passed to MediaPipe (VIDEO mode) must be strictly increasing,
   including across a switch between camera and file. `MediaPipePose.process`
   nudges equal timestamps.
-- **Score** is MediaPipe visibility or MoveNet confidence. In arm metrics, a
+- **Score** is MediaPipe visibility or MoveNet/YOLO confidence. In arm metrics, a
   joint below `C.ARM_SCORE_THRESHOLD` is NaN ("-" in the table, a gap in plots).
 - **Elbow angle** is unsigned with 180 = straight, so flexion = 180 - angle.
 - **Speed** smoothing restarts after a gap and across a source switch.

@@ -11,7 +11,8 @@ paths:
 - **One writer**: `user_interface.py` uses `write_rows`. Do not write CSV rows anywhere else.
 - **No rows for a model on a frame** means not detected. Low-score joints are
   still written, with their score.
-- **Empty cells**: `z_rel` and `world_*` are empty for MoveNet.
+- **Empty cells**: `z_rel` and `world_*` are empty for MoveNet and YOLO. A take holds
+  one model; joints it does not have get no rows.
 - **Time**: `frame` and `t_s` count from the start of the take. `t_s` is the true frame time; `C.VIDEO_FPS` is only nominal.
 - **Individuals**: each has a folder `recordings/P###/` with their takes and
   `subject.json`. A take goes to the folder of the person chosen at Capture.

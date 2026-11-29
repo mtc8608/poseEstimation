@@ -47,6 +47,7 @@ class Field:
 FIELDS = [
     Field("Paths", "MediaPipe model", "MEDIAPIPE_MODEL", "file", restart=True),
     Field("Paths", "MoveNet model", "MOVENET_MODEL", "file", restart=True),
+    Field("Paths", "YOLO model", "YOLO_MODEL", "file", restart=True),
     Field("Paths", "Recordings folder", "RECORDINGS_DIR", "folder"),
 
     Field("Camera", "Camera index (/dev/videoN)", "CAMERA_INDEX", "int", 0, 63, restart=True),
@@ -56,8 +57,8 @@ FIELDS = [
     Field("Models", "MediaPipe detection confidence", "MP_MIN_DETECTION_CONFIDENCE", "float", 0, 1, restart=True),
     Field("Models", "MediaPipe presence confidence", "MP_MIN_PRESENCE_CONFIDENCE", "float", 0, 1, restart=True),
     Field("Models", "MediaPipe tracking confidence", "MP_MIN_TRACKING_CONFIDENCE", "float", 0, 1, restart=True),
-    Field("Models", "Run MoveNet", "UI_RUN_MOVENET", "bool", restart=True),
     Field("Models", "MoveNet CPU threads", "MN_NUM_THREADS", "int", 1, 64, restart=True),
+    Field("Models", "YOLO detection confidence", "YOLO_MIN_CONFIDENCE", "float", 0, 1, restart=True),
 
     Field("Thresholds", "Draw score threshold", "DRAW_SCORE_THRESHOLD", "float", 0, 1),
     Field("Thresholds", "Arm score threshold", "ARM_SCORE_THRESHOLD", "float", 0, 1),

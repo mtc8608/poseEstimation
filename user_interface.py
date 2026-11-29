@@ -4,15 +4,16 @@ user_interface.py
 A small Tkinter window for the pose sandbox, with two tabs. Live:
 
     +-----------------------------------------------------------+
-    |  [Capture]  [Load]  [Settings]   [x] MediaPipe   P001 ...  |  controls
+    |  [Capture]  [Load]  [Settings]  (o) MediaPipe ( ) MoveNet  |
+    |  ( ) YOLO   [x] Show skeleton   P001 ...                   |  controls
     +------------------------------+----------------------------+
     |                              |  arm table: wrist / elbow  |
-    |  live video: MediaPipe panel |  x, y, z (m), elbow angle, |
+    |  live video                  |  x, y, z, elbow angle,     |
     |                              |  wrist speed               |
     +------------------------------+----------------------------+
     |  plots: x | y | z | elbow angle | wrist speed  (over time) |  plots
     +-----------------------------------------------------------+
-    |  fps, inference times, recording time, frames, file name  |  status
+    |  fps, inference time, recording time , frames, file name  |  status
     +-----------------------------------------------------------+
 
 Individuals: the people who are recorded and their data, see subjects_tab.py.
@@ -54,17 +55,19 @@ What each control does
                          marked * apply at the next launch, the others on Save.
                          Greyed out during the countdown and the take; Capture
                          and Load are greyed out while the window is open.
-    MediaPipe checkbox   show or hide the skeleton. The model keeps running
+    MediaPipe / MoveNet / YOLO
+                         selects the one model that gives the joint locations
+                         for the skeleton, table, plots and CSV. A model is
+                         loaded the first time it is selected. Greyed out
+                         during the prompt, countdown and take.
+    Show skeleton        show or hide the skeleton. The model keeps running
                          and recording either way.
 
-MoveNet is switched off here for now (constants.UI_RUN_MOVENET): it is not
-loaded, not run and not recorded. Setting the constant to True brings back its
-panel, checkbox and CSV rows.
-
 Arm table and plots
-    Both use MediaPipe world coordinates (metres, hips at the origin, y
-    downwards). "Hand" means the wrist landmark. The elbow angle is the angle
-    between upper arm and forearm (180 deg = straight). Wrist speed is the 3D
+    With MediaPipe both use world coordinates (metres, hips at the origin, y
+    downwards). MoveNet and YOLO are 2D: x and y are image pixels, z is empty,
+    and angle and speed (px/s) are those of the projection on the image. "Hand" means the wrist landmark. The elbow angle is the angle
+    between upper arm and forearm (180 deg = straight). Wrist speed is the
     frame-to-frame speed, EMA-smoothed. Joints below
     constants.ARM_SCORE_THRESHOLD show "-" in the table and a gap in the plots.
     The plots scroll live over the last constants.PLOT_WINDOW_S seconds. When a
@@ -105,7 +108,7 @@ from matplotlib.backends.backend_tkagg import FigureCanvasTkAgg
 
 import constants as C
 from lib.arm_metrics import ArmTracker
-from lib.models import MediaPipePose, MoveNetPose, PoseResult
+from lib.models import load_model
 from lib.utils import Ema, draw_skeleton, open_camera, put_label, write_rows
 from settings_window import SettingsWindow
 from subjects_tab import CapturePrompt, SubjectsTab
@@ -122,8 +125,8 @@ class ArmTable:
         bold = ("monospace", 11, "bold")
         colours = {"left": C.PLOT_COLOUR_LEFT, "right": C.PLOT_COLOUR_RIGHT}
 
-        tk.Label(self.frame, text="Arm tracking (MediaPipe world, m)", font=bold) \
-            .grid(row=0, column=0, columnspan=4, sticky="w", pady=(0, 6))
+        self.title = tk.Label(self.frame, font=bold)
+        self.title.grid(row=0, column=0, columnspan=4, sticky="w", pady=(0, 6))
         for c, head in enumerate(["joint", "x", "y", "z"]):
             tk.Label(self.frame, text=head, font=bold, width=12 if c == 0 else 8,
                      anchor="w" if c == 0 else "e").grid(row=1, column=c)
@@ -141,9 +144,11 @@ class ArmTable:
 
         r0 = 2 + len(self.JOINT_ROWS)
         tk.Label(self.frame, text="", font=font).grid(row=r0, column=0)   # spacer
-        for c, head in enumerate(["arm", "elbow °", "hand m/s"]):
-            tk.Label(self.frame, text=head, font=bold, width=12 if c == 0 else 8,
-                     anchor="w" if c == 0 else "e").grid(row=r0 + 1, column=c)
+        for c, head in enumerate(["arm", "elbow °", ""]):
+            lbl = tk.Label(self.frame, text=head, font=bold, width=12 if c == 0 else 9,
+                           anchor="w" if c == 0 else "e")
+            lbl.grid(row=r0 + 1, column=c)
+        self.speed_head = lbl
         self.angle_cells, self.speed_cells = {}, {}
         for r, side in enumerate(C.ARM_SIDES, start=r0 + 2):
             tk.Label(self.frame, text=side, font=font, fg=colours[side], anchor="w",
@@ -157,10 +162,16 @@ class ArmTable:
     def _fmt(v, spec):
         return "-" if not np.isfinite(v) else format(v, spec)
 
+    def set_unit(self, unit: str):
+        self.unit = unit
+        space = "world, m" if unit == "m" else "2D image, px"
+        self.title.config(text=f"Arm tracking ({space})")
+        self.speed_head.config(text=f"hand {unit}/s")
+
     def update(self, arm: dict):
         for (side, joint), labels in self.cells.items():
             for lbl, v in zip(labels, arm[side][joint]):
-                lbl.config(text=self._fmt(v, "+.3f"))
+                lbl.config(text=self._fmt(v, "+.3f" if self.unit == "m" else ".1f"))
         for side in C.ARM_SIDES:
             self.angle_cells[side].config(text=self._fmt(arm[side]["angle"], ".1f"))
             self.speed_cells[side].config(text=self._fmt(arm[side]["speed"], ".2f"))
@@ -177,9 +188,7 @@ class ArmPlot:
         axes = self.fig.subplots(1, 5)
         self.ax_pos = axes[:3]
         self.ax_angle, self.ax_speed = axes[3], axes[4]
-        for ax, title in zip(axes, ["x (m)", "y (m, down)", "z (m)", "elbow angle (°)",
-                                    "hand speed (m/s)"]):
-            ax.set_title(title, fontsize=9)
+        for ax in axes:
             ax.tick_params(labelsize=7)
             ax.set_xlabel("t (s)", fontsize=8)
             ax.grid(True, alpha=0.3)
@@ -204,10 +213,16 @@ class ArmPlot:
 
         self.canvas = FigureCanvasTkAgg(self.fig, master=parent)
         self.widget = self.canvas.get_tk_widget()
-        self.clear(0.0)
+        self.clear(0.0, "m")
 
-    def clear(self, t_origin: float):
-        """Drop all samples; times are shown relative to t_origin."""
+    def clear(self, t_origin: float, unit: str):
+        """Drop all samples; times are shown relative to t_origin, positions in unit."""
+        titles = [f"x ({unit})", f"y ({unit}, down)",
+                  "z (m)" if unit == "m" else "z (none in 2D)",
+                  "elbow angle (°)" if unit == "m" else "elbow angle (°, 2D)",
+                  f"hand speed ({unit}/s)"]
+        for ax, title in zip((*self.ax_pos, self.ax_angle, self.ax_speed), titles):
+            ax.set_title(title, fontsize=9)
         self.t_origin = t_origin
         self.t = []
         self.samples = []   # one ArmTracker.update() dict per frame
@@ -283,9 +298,10 @@ class PoseApp:
         self.root = root
         self.root.title(C.UI_TITLE)
 
-        # --- pose models: loaded once, reused across camera restarts --------
-        self.mp_pose = MediaPipePose()
-        self.mn_pose = MoveNetPose() if C.UI_RUN_MOVENET else None
+        # --- pose models: loaded once, on first selection  --------
+        self.model_key = next(iter(C.POSE_MODELS))   # the selected model
+        self.models = {self.model_key: load_model(self.model_key)}
+        self.unit = self.model.unit
         self.arm_tracker = ArmTracker()
 
         # --- runtime state ------------------------------------------------
@@ -321,7 +337,7 @@ class PoseApp:
         self.plot_frozen = False
 
         # Smoothed readouts.
-        self.loop_fps, self.mp_ms, self.mn_ms = Ema(), Ema(), Ema()
+        self.loop_fps, self.infer_ms = Ema(), Ema()
 
         # Tk needs a reference to the current image kept alive somewhere,
         # otherwise Python garbage-collects it and the label goes blank.
@@ -357,12 +373,19 @@ class PoseApp:
                                       command=self.open_settings)
         self.btn_settings.pack(side=tk.LEFT, padx=pad)
 
+        # One variable shared by the radio buttons, so one is always selected.
+        self.model_var = tk.StringVar(value=self.model_key)
+        self.model_buttons = []
+        for key, name in C.POSE_MODELS.items():
+            btn = tk.Radiobutton(controls, text=name, value=key, variable=self.model_var,
+                                 command=self.select_model)
+            btn.pack(side=tk.LEFT)
+            self.model_buttons.append(btn)
+
         # BooleanVar holds a checkbox's state; we read it on every frame.
-        self.show_mp = tk.BooleanVar(value=True)
-        self.show_mn = tk.BooleanVar(value=C.UI_RUN_MOVENET)
-        tk.Checkbutton(controls, text="MediaPipe", variable=self.show_mp).pack(side=tk.LEFT, padx=pad)
-        if C.UI_RUN_MOVENET:
-            tk.Checkbutton(controls, text="MoveNet", variable=self.show_mn).pack(side=tk.LEFT, padx=pad)
+        self.show_skeleton = tk.BooleanVar(value=True)
+        tk.Checkbutton(controls, text="Show skeleton", variable=self.show_skeleton) \
+            .pack(side=tk.LEFT, padx=pad)
         self.active_label = tk.Label(controls, text="")
         self.active_label.pack(side=tk.LEFT, padx=pad)
 
@@ -377,6 +400,7 @@ class PoseApp:
         self.video.pack(side=tk.LEFT, anchor="n")
 
         self.table = ArmTable(middle)
+        self.table.set_unit(self.unit)
         self.table.frame.pack(side=tk.LEFT, anchor="n", padx=(3 * pad, pad))
 
         # Plots strip, full width.
@@ -420,6 +444,34 @@ class PoseApp:
         locked = (self.csv_writer is not None or self.countdown_end is not None
                   or self.dialog_open or self.settings_open)
         self.notebook.tab(self.subjects_tab.frame, state=tk.DISABLED if locked else tk.NORMAL)
+        # A take holds one model.
+        for btn in self.model_buttons:
+            btn.config(state=tk.DISABLED if locked else tk.NORMAL)
+
+    @property
+    def model(self):
+        return self.models[self.model_key]
+
+    def select_model(self):
+        """Make the model of the pressed radio button the one that runs."""
+        key = self.model_var.get()
+        if key == self.model_key:
+            return
+        try:
+            if key not in self.models:
+                self.models[key] = load_model(key)
+        except Exception as err:     # missing or broken model file: keep the old model
+            self.model_var.set(self.model_key)
+            self.status_rec.config(text=f"Could not load {C.POSE_MODELS[key]}: {err}")
+            return
+        self.model_key = key
+        self.unit = self.model.unit
+        self.infer_ms.value = None
+        self.arm_tracker.reset()     # no speed across a model switch
+        self.table.set_unit(self.unit)
+        if self.cap is not None and not self.plot_frozen:    # a frozen plot keeps its take
+            self.plot.clear(0.0 if self.file_clock is not None else time.perf_counter(),
+                            self.unit)
 
     def _active_changed(self):
         active = self.subjects_tab.active if self.subjects_tab is not None else None
@@ -454,7 +506,7 @@ class PoseApp:
             return False
         self._start_source(cap, None)
         self.plot_frozen = False
-        self.plot.clear(time.perf_counter())
+        self.plot.clear(time.perf_counter(), self.unit)
         return True
 
     def _start_source(self, cap, file_clock):
@@ -554,7 +606,7 @@ class PoseApp:
         self.file_path = path
         self.file_t_start = None     # set when the first frame is read
         self.plot_frozen = False
-        self.plot.clear(0.0)         # plot time is the file's own time
+        self.plot.clear(0.0, self.unit)   # plot time is the file's own time
 
     def end_file(self):
         """End of the file: leave last frame, table and plots on screen."""
@@ -572,7 +624,7 @@ class PoseApp:
         # Back to the live rolling plot while counting down.
         if self.plot_frozen:
             self.plot_frozen = False
-            self.plot.clear(time.perf_counter())
+            self.plot.clear(time.perf_counter(), self.unit)
 
     def cancel_countdown(self):
         self.countdown_end = None
@@ -607,7 +659,7 @@ class PoseApp:
         self.rec_t_start = t_now
         self.rec_frames = 0
         # Plots restart at t = 0 so their time axis matches the CSV's t_s.
-        self.plot.clear(t_now)
+        self.plot.clear(t_now, self.unit)
         self._sync_buttons()
 
     def stop_capture(self):
@@ -667,9 +719,8 @@ class PoseApp:
         h, w = frame.shape[:2]
 
         # --- inference on the unmirrored frame (a flip swaps left/right) ----
-        mp_res = self.mp_pose.process(frame, int(t_mp * 1000))
-        mn_res = self.mn_pose.process(frame) if self.mn_pose is not None else PoseResult()
-        arm = self.arm_tracker.update(t_src, mp_res)
+        res = self.model.process(frame, int(t_mp * 1000))
+        arm = self.arm_tracker.update(t_src, res)
 
         # --- countdown -----------------------------------------------------
         # The take starts on the first frame read after the deadline, so that
@@ -688,20 +739,15 @@ class PoseApp:
             t_rec = t_now - self.rec_t_start   # seconds since this take started
             if self.video_writer is not None:
                 self.video_writer.write(frame)   # raw BGR, unmirrored, no overlays
-            write_rows(self.csv_writer, self.rec_frames, t_rec, "mediapipe",
-                       mp_res, C.MP_JOINT_NAMES, w, h)
-            if self.mn_pose is not None:
-                write_rows(self.csv_writer, self.rec_frames, t_rec, "movenet",
-                           mn_res, C.MN_JOINT_NAMES, w, h)
+            write_rows(self.csv_writer, self.rec_frames, t_rec, self.model_key,
+                       res, C.MP_JOINT_NAMES, w, h)
             self.rec_frames += 1
 
         # --- timing --------------------------------------------------------
         if self.t_prev is not None and t_now > self.t_prev:
             self.loop_fps.update(1.0 / (t_now - self.t_prev))
         self.t_prev = t_now
-        self.mp_ms.update(mp_res.infer_ms)
-        if self.mn_pose is not None:
-            self.mn_ms.update(mn_res.infer_ms)
+        self.infer_ms.update(res.infer_ms)
 
         # --- arm table and plots -------------------------------------------
         self.table.update(arm)
@@ -713,7 +759,7 @@ class PoseApp:
                 self.plot.redraw()
 
         # --- compose and show the video ------------------------------------
-        shown = self._compose(frame, mp_res, mn_res)
+        shown = self._compose(frame, res)
         if self.countdown_end is not None:
             remaining = self.countdown_end - t_now
             self._draw_countdown(shown, math.ceil(remaining), C.COLOUR_TEXT)
@@ -726,10 +772,8 @@ class PoseApp:
 
         # --- status lines --------------------------------------------------
         perf = (f"loop {self.loop_fps.value or 0:5.1f} fps   "
-                f"MediaPipe {self.mp_ms.value:5.1f} ms{'' if mp_res.found else ' (no pose)'}")
-        if self.mn_pose is not None:
-            perf += (f"   MoveNet {self.mn_ms.value:5.1f} ms"
-                     f"{'' if mn_res.found else ' (no pose)'}")
+                f"{C.POSE_MODELS[self.model_key]} {self.infer_ms.value:5.1f} ms"
+                f"{'' if res.found else ' (no pose)'}")
         self.status_perf.config(text=perf)
         if self.file_clock is not None:
             self.status_rec.config(
@@ -742,35 +786,17 @@ class PoseApp:
 
         self._schedule_tick()
 
-    def _compose(self, frame, mp_res, mn_res):
-        """
-        Build the image to display from the panels whose checkbox is ticked.
-        Drawing happens on copies so the original frame is never modified.
-        """
-        panels = []
-        if self.show_mp.get():
-            panels.append(self._panel(frame, mp_res, C.MP_JOINT_NAMES, C.MP_EDGES,
-                                      "MediaPipe PoseLandmarker (full)"))
-        if self.mn_pose is not None and self.show_mn.get():
-            panels.append(self._panel(frame, mn_res, C.MN_JOINT_NAMES, C.MN_EDGES,
-                                      "MoveNet Lightning (int8)"))
-        if not panels:
-            # No panel ticked: show the plain camera view.
-            plain = cv2.flip(frame, 1) if C.UI_MIRROR else frame.copy()
-            panels.append(plain)
-        # Side by side, left to right, in checkbox order.
-        return cv2.hconcat(panels) if len(panels) > 1 else panels[0]
-
-    @staticmethod
-    def _panel(frame, res, names, edges, title):
-        """One model's panel: skeleton drawn, then mirrored, then the title text."""
+    def _compose(self, frame, res):
+        """The image to display. Drawn on a copy: the original is recorded."""
         img = frame.copy()
-        draw_skeleton(img, res, names, edges)
+        if self.show_skeleton.get():
+            draw_skeleton(img, res, C.MP_JOINT_NAMES, C.MP_EDGES)
         # Mirror after drawing (skeleton stays on the body), before the text
         # (text stays readable).
         if C.UI_MIRROR:
             img = cv2.flip(img, 1)
-        put_label(img, [title])
+        if self.show_skeleton.get():
+            put_label(img, [C.POSE_MODELS[self.model_key]])
         return img
 
     @staticmethod
@@ -804,7 +830,8 @@ class PoseApp:
             return
         self.closing = True
         self.close_source()         # also stops and saves a running capture
-        self.mp_pose.close()
+        for model in self.models.values():
+            model.close()
         self.root.destroy()
 
 

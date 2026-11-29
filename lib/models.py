@@ -6,6 +6,12 @@ The pose models and the interface to them:
     PoseResult     model-agnostic container for one model's output on one frame
     MediaPipePose  wrapper around MediaPipe's PoseLandmarker task
     MoveNetPose    wrapper around MoveNet Lightning on the LiteRT interpreter
+    YoloPose       wrapper around YOLO26 nano pose on OpenCV's DNN module
+    to_common      converts any model's output to the one common layout
+    load_model     makes the wrapper for a key of constants.POSE_MODELS
+
+Every wrapper has process(frame_bgr, timestamp_ms) -> PoseResult in the common
+layout, and close().
 
 All fixed values come from constants.py.
 """
@@ -31,8 +37,9 @@ import constants as C
 # ----------------------------------------------------------------------------
 class PoseResult:
     """
-    Model-agnostic result so the drawing and CSV code can treat both models
-    the same way.
+    Model-agnostic result so the drawing, CSV and arm code can treat all models
+    the same way. N is 33: the joints of constants.MP_JOINT_NAMES, in order. A
+    joint the model does not have is NaN with score 0.
 
     Attributes
     ----------
@@ -42,20 +49,77 @@ class PoseResult:
     z       : (N,) float array or None. MediaPipe's relative depth (smaller is
               closer to the camera, same scale as x). MoveNet has no depth.
     world   : (N, 3) float array or None. MediaPipe world coordinates in metres.
+    pos     : (N, 3) float array or None, what the arm metrics use: world metres
+              if the model has them, else image pixels with z = NaN.
+    unit    : "m" or "px", the unit of pos.
     infer_ms: time spent in this model for this frame, milliseconds.
     """
 
-    def __init__(self, xy_norm=None, score=None, z=None, world=None, infer_ms=0.0):
+    def __init__(self, xy_norm=None, score=None, z=None, world=None, infer_ms=0.0,
+                 pos=None, unit="m"):
         self.xy_norm = xy_norm
         self.score = score
         self.z = z
         self.world = world
         self.infer_ms = infer_ms
+        self.pos = pos
+        self.unit = unit
 
     @property
     def found(self):
         # True when the model returned a person on this frame.
         return self.xy_norm is not None
+
+
+def to_common(res: PoseResult, names, w: int, h: int) -> PoseResult:
+    """
+    The layer that makes the models interchangeable: res, whose joints are
+    names, in the layout of constants.MP_JOINT_NAMES, with pos and unit filled
+    in. w, h is the frame size in pixels.
+    """
+    unit = "m" if res.world is not None else "px"
+    if not res.found:
+        return PoseResult(infer_ms=res.infer_ms)
+
+    n = len(C.MP_JOINT_NAMES)
+    idx = [C.MP_JOINT_NAMES.index(name) for name in names]
+
+    def spread(values, fill):
+        if values is None:
+            return None
+        out = np.full((n, *values.shape[1:]), fill, dtype=np.float32)
+        out[idx] = values
+        return out
+
+    xy, score = spread(res.xy_norm, np.nan), spread(res.score, 0.0)
+    z, world = spread(res.z, np.nan), spread(res.world, np.nan)
+    if world is not None:
+        pos = world
+    else:
+        pos = np.column_stack([xy * np.array([w, h]), np.full(n, np.nan)])
+    return PoseResult(xy, score, z, world, res.infer_ms, pos, unit)
+
+
+def letterbox(frame_rgb: np.ndarray, size: int):
+    """
+    Resize the frame to a square input WITHOUT distorting it.
+
+    A webcam frame is 4:3 or 16:9 but the model wants a square. Squashing
+    it would change the body proportions and the angles between limbs, so
+    we scale the long side to the input size and pad the short side with
+    black ("letterboxing"). We return the scale and padding so the
+    keypoints can be mapped back to the original frame afterwards.
+    """
+    h, w = frame_rgb.shape[:2]
+    scale = size / max(h, w)                        # same scale on both axes
+    new_w, new_h = int(round(w * scale)), int(round(h * scale))
+    resized = cv2.resize(frame_rgb, (new_w, new_h), interpolation=cv2.INTER_LINEAR)
+
+    canvas = np.zeros((size, size, 3), dtype=np.uint8)   # black square
+    pad_x = (size - new_w) // 2                           # centre horizontally
+    pad_y = (size - new_h) // 2                           # centre vertically
+    canvas[pad_y:pad_y + new_h, pad_x:pad_x + new_w] = resized
+    return canvas, scale, pad_x, pad_y
 
 
 # ----------------------------------------------------------------------------
@@ -77,6 +141,8 @@ class MediaPipePose:
     asynchronous callback and may drop frames; VIDEO mode is simpler to read
     and keeps the two models in lockstep on the same frame.)
     """
+
+    unit = "m"    # unit of PoseResult.pos
 
     def __init__(self, model_path=C.MEDIAPIPE_MODEL):
         options = mp_vision.PoseLandmarkerOptions(
@@ -124,7 +190,8 @@ class MediaPipePose:
         score = np.array([lm.visibility for lm in lms], dtype=np.float32)
         world = np.array([[w.x, w.y, w.z] for w in wlms], dtype=np.float32)
 
-        return PoseResult(xy_norm=xy, score=score, z=z, world=world, infer_ms=infer_ms)
+        h, w = frame_bgr.shape[:2]
+        return to_common(PoseResult(xy, score, z, world, infer_ms), C.MP_JOINT_NAMES, w, h)
 
     def close(self):
         self.landmarker.close()
@@ -150,6 +217,8 @@ class MoveNetPose:
     what you see.
     """
 
+    unit = "px"
+
     def __init__(self, model_path=C.MOVENET_MODEL, num_threads=C.MN_NUM_THREADS):
         self.interpreter = Interpreter(model_path=str(model_path), num_threads=num_threads)
         self.interpreter.allocate_tensors()  # reserve memory for all tensors
@@ -164,32 +233,10 @@ class MoveNetPose:
         assert inp["shape"][1] == inp["shape"][2], "MoveNet input should be square"
         assert tuple(out["shape"][-2:]) == (17, 3), "unexpected MoveNet output shape"
 
-    def _letterbox(self, frame_rgb: np.ndarray):
-        """
-        Resize the frame to a square input WITHOUT distorting it.
-
-        A webcam frame is 4:3 or 16:9 but the model wants a square. Squashing
-        it would change the body proportions and the angles between limbs, so
-        we scale the long side to the input size and pad the short side with
-        black ("letterboxing"). We return the scale and padding so the
-        keypoints can be mapped back to the original frame afterwards.
-        """
-        h, w = frame_rgb.shape[:2]
-        size = self.input_size
-        scale = size / max(h, w)                        # same scale on both axes
-        new_w, new_h = int(round(w * scale)), int(round(h * scale))
-        resized = cv2.resize(frame_rgb, (new_w, new_h), interpolation=cv2.INTER_LINEAR)
-
-        canvas = np.zeros((size, size, 3), dtype=np.uint8)   # black square
-        pad_x = (size - new_w) // 2                           # centre horizontally
-        pad_y = (size - new_h) // 2                           # centre vertically
-        canvas[pad_y:pad_y + new_h, pad_x:pad_x + new_w] = resized
-        return canvas, scale, pad_x, pad_y
-
-    def process(self, frame_bgr: np.ndarray) -> PoseResult:
+    def process(self, frame_bgr: np.ndarray, timestamp_ms: int) -> PoseResult:
         h, w = frame_bgr.shape[:2]
         frame_rgb = cv2.cvtColor(frame_bgr, cv2.COLOR_BGR2RGB)
-        square, scale, pad_x, pad_y = self._letterbox(frame_rgb)
+        square, scale, pad_x, pad_y = letterbox(frame_rgb, self.input_size)
 
         # Add the batch dimension: [192, 192, 3] -> [1, 192, 192, 3].
         input_tensor = np.expand_dims(square, axis=0).astype(self.input_dtype)
@@ -217,4 +264,67 @@ class MoveNetPose:
         if float(score.max()) < C.DRAW_SCORE_THRESHOLD:
             return PoseResult(infer_ms=infer_ms, score=score)
 
-        return PoseResult(xy_norm=xy, score=score, infer_ms=infer_ms)
+        return to_common(PoseResult(xy, score, infer_ms=infer_ms), C.MN_JOINT_NAMES, w, h)
+
+    def close(self):
+        pass    # nothing to release
+
+
+# ----------------------------------------------------------------------------
+# YOLO wrapper
+# ----------------------------------------------------------------------------
+class YoloPose:
+    """
+    Runs YOLO26 nano pose (exported to ONNX) through OpenCV's DNN module.
+
+    Model contract (checked at load time below):
+        input : [1, 3, 640, 640] float32, RGB, 0..1
+        output: [1, 56, 8400] float32, one column per candidate person:
+                box (4), person confidence, then 17 x (x, y, score) with x and
+                y in pixels of the 640x640 INPUT image.
+
+    Stateless like MoveNet. YOLO finds every person; we keep the one with the
+    highest confidence.
+    """
+
+    unit = "px"
+    SIZE = 640    # fixed when the model was exported
+
+    def __init__(self, model_path=C.YOLO_MODEL):
+        self.net = cv2.dnn.readNetFromONNX(str(model_path))
+        # The first run is slow, so do it here rather than on a live frame.
+        self.net.setInput(np.zeros((1, 3, self.SIZE, self.SIZE), dtype=np.float32))
+        out = self.net.forward()
+        assert out.shape[:2] == (1, 56), "unexpected YOLO output shape"
+
+    def process(self, frame_bgr: np.ndarray, timestamp_ms: int) -> PoseResult:
+        h, w = frame_bgr.shape[:2]
+        frame_rgb = cv2.cvtColor(frame_bgr, cv2.COLOR_BGR2RGB)
+        square, scale, pad_x, pad_y = letterbox(frame_rgb, self.SIZE)
+        blob = cv2.dnn.blobFromImage(square, 1 / 255.0)   # HWC 0..255 -> NCHW 0..1
+
+        t0 = time.perf_counter()
+        self.net.setInput(blob)
+        out = self.net.forward()[0]                       # [56, 8400]
+        infer_ms = (time.perf_counter() - t0) * 1000.0
+
+        best = int(out[4].argmax())
+        if out[4, best] < C.YOLO_MIN_CONFIDENCE:
+            return PoseResult(infer_ms=infer_ms)
+        kps = out[5:, best].reshape(17, 3)
+
+        # Undo the letterbox, then normalise.
+        xy = (kps[:, :2] - [pad_x, pad_y]) / scale / [w, h]
+        return to_common(PoseResult(xy.astype(np.float32), kps[:, 2], infer_ms=infer_ms),
+                         C.MN_JOINT_NAMES, w, h)
+
+    def close(self):
+        pass    # nothing to release
+
+
+# ----------------------------------------------------------------------------
+# Choosing a model
+# ----------------------------------------------------------------------------
+def load_model(key: str):
+    """The wrapper for a key of constants.POSE_MODELS."""
+    return {"mediapipe": MediaPipePose, "movenet": MoveNetPose, "yolo": YoloPose}[key]()

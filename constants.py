@@ -34,6 +34,9 @@ MEDIAPIPE_MODEL = PROJECT_DIR / "models" / "pose_landmarker_full.task"
 # MoveNet SinglePose Lightning, int8-quantised TFLite build from Kaggle Models.
 MOVENET_MODEL = PROJECT_DIR / "models" / "movenet_lightning.tflite"
 
+# YOLO26 nano pose, exported from Ultralytics' yolo26n-pose.pt (next to it).
+YOLO_MODEL = PROJECT_DIR / "models" / "yolo26n_pose.onnx"
+
 # Default folder for the per-run landmark CSV files.
 RECORDINGS_DIR = PROJECT_DIR / "recordings"
 # endregion
@@ -59,8 +62,21 @@ MN_NUM_THREADS = 4   # CPU threads the LiteRT interpreter may use
 # endregion
 
 
+# region YOLO pose options
+YOLO_MIN_CONFIDENCE = 0.5    # person detections below this are ignored
+# endregion
+
+
+# region Model choice
+# Key (also the CSV's model column) -> name on screen. One model runs at a
+# time; the first one is selected at start-up.
+POSE_MODELS = {"mediapipe": "MediaPipe", "movenet": "MoveNet", "yolo": "YOLO"}
+# endregion
+
+
 # region Skeleton definitions
-# MediaPipe BlazePose topology: 33 landmarks. The index in this list IS the
+# MediaPipe BlazePose topology: 33 landmarks. It is also the COMMON layout that
+# every model's output is converted to (lib.models.to_common). The index in this list IS the
 # landmark index the model returns, so the order must not be changed.
 MP_JOINT_NAMES = [
     "nose",                                           # 0
@@ -100,7 +116,7 @@ MP_EDGES = [
     (27, 29), (28, 30), (29, 31), (30, 32), (27, 31), (28, 32),
 ]
 
-# MoveNet uses the 17-keypoint COCO topology. Again, list index = model index.
+# MoveNet and YOLO use the 17-keypoint COCO topology. Again, list index = model index.
 MN_JOINT_NAMES = [
     "nose",                              # 0
     "left_eye", "right_eye",             # 1, 2
@@ -111,19 +127,6 @@ MN_JOINT_NAMES = [
     "left_hip", "right_hip",             # 11, 12
     "left_knee", "right_knee",           # 13, 14
     "left_ankle", "right_ankle",         # 15, 16
-]
-
-MN_EDGES = [
-    # face
-    (0, 1), (0, 2), (1, 3), (2, 4),
-    # neck lines from the nose to the shoulders (as in Google's MoveNet demo)
-    (0, 5), (0, 6),
-    # arms
-    (5, 7), (7, 9), (6, 8), (8, 10),
-    # torso
-    (5, 6), (5, 11), (6, 12), (11, 12),
-    # legs
-    (11, 13), (13, 15), (12, 14), (14, 16),
 ]
 # endregion
 
@@ -177,10 +180,6 @@ CAPTURE_DURATION_S = 10.0
 CAPTURE_HIGHLIGHT_S = 3
 COLOUR_HIGHLIGHT = (0, 0, 255)   # red
 
-# MoveNet is switched off in the UI for now: not loaded, not run, not recorded,
-# no panel. Set to True to bring back the second panel and its CSV rows.
-UI_RUN_MOVENET = False
-
 # Video saved next to each CSV take: the raw (unmirrored, no overlays) camera
 # frame, i.e. exactly what the models saw. VIDEO_FPS is the nominal rate
 # written into the file; the CSV's t_s column holds the true frame times.
@@ -191,10 +190,10 @@ VIDEO_FPS = 30.0
 
 
 # region Arm tracking (table and plots in user_interface.py)
-# All arm metrics use MediaPipe WORLD coordinates (metres, hips at origin,
-# y downwards). The "hand" is the wrist landmark.
+# Arm metrics use MediaPipe WORLD coordinates (metres, hips at origin, y
+# downwards), or image pixels for the 2D models. The "hand" is the wrist landmark.
 ARM_SIDES = ("left", "right")
-# (shoulder, elbow, wrist) MediaPipe landmark indices per side.
+# (shoulder, elbow, wrist) common-layout indices per side.
 ARM_JOINT_IDX = {
     side: tuple(MP_JOINT_NAMES.index(f"{side}_{j}") for j in ("shoulder", "elbow", "wrist"))
     for side in ARM_SIDES
@@ -238,17 +237,17 @@ SUBJECT_LENGTH_RANGE_CM = (2, 100)   # body segments and widths
 CSV_HEADER = [
     "frame",       # running frame counter, starts at 0
     "t_s",         # seconds since the start of the run (camera read time)
-    "model",       # "mediapipe" or "movenet"
-    "joint_idx",   # index in that model's own topology (0..32 or 0..16)
+    "model",       # "mediapipe", "movenet" or "yolo"
+    "joint_idx",   # index in MP_JOINT_NAMES, for every model
     "joint",       # joint name, person's anatomical left/right
     "x_norm",      # normalised x in the original (unmirrored) frame
     "y_norm",      # normalised y, downwards
     "x_px",        # pixel x in the original frame
     "y_px",        # pixel y in the original frame
-    "z_rel",       # MediaPipe relative depth; empty for MoveNet
-    "score",       # MediaPipe visibility or MoveNet confidence, 0..1
+    "z_rel",       # MediaPipe relative depth; empty for 2D models
+    "score",       # MediaPipe visibility or 2D model confidence, 0..1
     "world_x_m",   # MediaPipe world coordinates in metres, hips at origin;
-    "world_y_m",   #   y is DOWNWARDS (MediaPipe convention), empty for MoveNet
+    "world_y_m",   #   y is DOWNWARDS (MediaPipe convention), empty for 2D models
     "world_z_m",
 ]
 # endregion

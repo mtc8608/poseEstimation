@@ -62,7 +62,8 @@ def draw_skeleton(img: np.ndarray, res: PoseResult, names, edges):
         return
     h, w = img.shape[:2]
     # Normalised -> integer pixel coordinates for OpenCV's drawing functions.
-    pts = (res.xy_norm * np.array([w, h])).astype(int)
+    # Joints the model does not have are NaN with score 0, so never drawn.
+    pts = np.nan_to_num(res.xy_norm * np.array([w, h])).astype(int)
     ok = res.score >= C.DRAW_SCORE_THRESHOLD
 
     # Bones first, so the joint dots sit on top of the lines.
@@ -115,12 +116,15 @@ def write_rows(writer, frame_idx, t_s, model_name, res: PoseResult, names, w, h)
     """
     Append one row per joint for this model and frame, in the column order of
     constants.CSV_HEADER. When no person was found nothing is written for that
-    model, so a missing frame in the CSV means "not detected".
+    model, so a missing frame in the CSV means "not detected". Joints the model
+    does not have (NaN) get no row.
     """
     if not res.found:
         return
     for i, name in enumerate(names):
         x_n, y_n = float(res.xy_norm[i, 0]), float(res.xy_norm[i, 1])
+        if np.isnan(x_n):
+            continue
         row = [
             frame_idx, f"{t_s:.4f}", model_name, i, name,
             f"{x_n:.5f}", f"{y_n:.5f}", f"{x_n * w:.1f}", f"{y_n * h:.1f}",
