@@ -7,7 +7,7 @@ forms.
 
     SubjectsTab     list of individuals on the left; on the right the form with
                     their data, the table of their lengths and the list of
-                    their takes, which can be played, deleted or exported;
+                    their takes, each with buttons to play, delete or export it;
                     outside videos can be imported as takes. The individual
                     selected in the list is the active one. The form and the
                     tape measurements are read-only until Edit or Add new is
@@ -187,40 +187,45 @@ class SubjectsTab:
         self.heading = tk.Label(right, anchor="w", font=("monospace", 11, "bold"))
         self.heading.pack(side=tk.TOP, fill=tk.X)
 
-        form = tk.Frame(right)
-        form.pack(side=tk.TOP, anchor="w", pady=pad)
+        top = tk.Frame(right)
+        top.pack(side=tk.TOP, fill=tk.X, pady=pad)
+        form = tk.Frame(top)
+        form.pack(side=tk.LEFT, anchor="n", fill=tk.X, expand=True)
+        form.columnconfigure(1, weight=1)
         self.vars, self.inputs = {}, {}     # key -> StringVar, key -> widget
         # The lengths are typed in the table.
         lengths = {subjects.length_key(length) for length in kinematics.LENGTHS} - {None}
         self.vars.update((key, tk.StringVar(form)) for key in lengths)
         fields = [f for f in subjects.FIELDS if f.kind != "notes" and f.key not in lengths]
-        half = (len(fields) + 1) // 2       # two columns of label + box
-        for i, field in enumerate(fields):
-            row, col = i % half, 2 * (i // half)
+        for row, field in enumerate(fields):
             tk.Label(form, text=field.label, anchor="w") \
-                .grid(row=row, column=col, sticky="w", padx=(0, 2 * pad), pady=2)
+                .grid(row=row, column=0, sticky="w", padx=(0, pad), pady=2)
             var = tk.StringVar(form)
             if field.kind == "choice":
-                box = ttk.Combobox(form, textvariable=var, values=("", *field.choices), width=18)
+                box = ttk.Combobox(form, textvariable=var, values=("", *field.choices))
             else:
-                box = tk.Entry(form, textvariable=var, width=20)
+                box = tk.Entry(form, textvariable=var)
                 self.entry_bg = box.cget("bg")
-            box.grid(row=row, column=col + 1, sticky="w", padx=(0, 4 * pad))
+            box.grid(row=row, column=1, sticky="we")
             self.vars[field.key], self.inputs[field.key] = var, box
-        tk.Label(form, text="Notes", anchor="w").grid(row=half, column=0, sticky="nw", pady=2)
-        self.notes = tk.Text(form, height=5, width=60)
-        self.notes.grid(row=half, column=1, columnspan=3, sticky="we", pady=2)
+        tk.Label(form, text="Notes", anchor="w") \
+            .grid(row=len(fields), column=0, sticky="nw", pady=2)
+        self.notes = tk.Text(form, height=5, width=28)
+        self.notes.grid(row=len(fields), column=1, sticky="we", pady=2)
 
-        self.error = tk.Label(right, fg="red", anchor="w")
-        self.error.pack(side=tk.TOP, fill=tk.X)
-        buttons = tk.Frame(right)
-        buttons.pack(side=tk.TOP, anchor="w", pady=pad)
+        buttons = tk.Frame(top)
+        buttons.pack(side=tk.LEFT, anchor="n", padx=(pad, 0))
         self.btn_edit = tk.Button(buttons, text="Edit", width=10, command=self.edit)
         self.btn_save = tk.Button(buttons, text="Save", width=10, command=self.save)
         self.btn_cancel = tk.Button(buttons, text="Cancel", width=10, command=self.cancel)
         self.btn_fit = tk.Button(buttons, text="Fit model", width=10, command=self.fit)
-        for button in (self.btn_edit, self.btn_save, self.btn_cancel, self.btn_fit):
-            button.pack(side=tk.LEFT, padx=(0, pad))
+        self.btn_import = tk.Button(buttons, text="Import", width=10,
+                                    command=self.import_video)
+        for button in (self.btn_edit, self.btn_save, self.btn_cancel, self.btn_fit,
+                       self.btn_import):
+            button.pack(side=tk.TOP, pady=(0, pad))
+        self.error = tk.Label(right, fg="red", anchor="w")
+        self.error.pack(side=tk.TOP, fill=tk.X)
 
         self.model_table = ModelTable(self.frame, self.vars)
         self.inputs.update(self.model_table.inputs)
@@ -228,21 +233,32 @@ class SubjectsTab:
 
         self.takes_label = tk.Label(right, anchor="w")
         self.takes_label.pack(side=tk.TOP, fill=tk.X)
-        self.takes = tk.Listbox(right, exportselection=False, height=6,
-                                selectmode=tk.EXTENDED)
-        self.takes.pack(side=tk.TOP, fill=tk.BOTH, expand=True)
-        self.takes.bind("<<ListboxSelect>>", lambda _e: self._sync())
-        take_buttons = tk.Frame(right)
-        take_buttons.pack(side=tk.TOP, anchor="w", pady=(pad, 0))
-        self.btn_play = tk.Button(take_buttons, text="Play", width=10, command=self.play)
-        self.btn_delete = tk.Button(take_buttons, text="Delete", width=10,
-                                    command=self.delete_takes)
-        self.btn_import = tk.Button(take_buttons, text="Import", width=10,
-                                    command=self.import_video)
-        self.btn_export = tk.Button(take_buttons, text="Export", width=10,
-                                    command=self.export_takes)
-        for button in (self.btn_play, self.btn_delete, self.btn_import, self.btn_export):
-            button.pack(side=tk.LEFT, padx=(0, pad))
+        self.take_buttons = {}      # name of a take -> its Play, Delete, Export
+        table = tk.Frame(right, relief=tk.SUNKEN, borderwidth=1)
+        table.pack(side=tk.TOP, fill=tk.BOTH, expand=True)
+        self.btn_edit.update_idletasks()
+        # Frames do not scroll, so the rows are in a frame inside a canvas.
+        self.canvas = tk.Canvas(table, highlightthickness=0,
+                                height=6 * self.btn_edit.winfo_reqheight())
+        bar = tk.Scrollbar(table, command=self.canvas.yview)
+        bar.pack(side=tk.RIGHT, fill=tk.Y)
+        self.canvas.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
+        self.canvas.config(yscrollcommand=bar.set)
+        self.takes = tk.Frame(self.canvas)
+        self.takes.columnconfigure(0, weight=1)
+        inside = self.canvas.create_window(0, 0, window=self.takes, anchor="nw")
+        self.canvas.bind("<Configure>",
+                         lambda e: self.canvas.itemconfig(inside, width=e.width))
+        self.takes.bind("<Configure>", lambda _e: self.canvas.config(
+            scrollregion=self.canvas.bbox("all")))
+        # The wheel goes to the widget under it, so every one of a row has this tag.
+        self.wheel = f"wheel{self.canvas}"
+        for event, step in (("<Button-4>", -1), ("<Button-5>", 1)):
+            self.canvas.bind_class(self.wheel, event, lambda _e, n=step: self._scroll(n))
+        self.canvas.bind_class(self.wheel, "<MouseWheel>",
+                               lambda e: self._scroll(-1 if e.delta > 0 else 1))
+        for widget in (self.canvas, self.takes):
+            self._add_wheel(widget)
 
         self.reload()
 
@@ -339,14 +355,34 @@ class SubjectsTab:
         self.error.config(text=problem)
         self._sync()
 
-    def _list_takes(self, names):
-        self.takes.delete(0, tk.END)
-        for name in names:
-            self.takes.insert(tk.END, name)
-        self.takes_label.config(text=f"Takes: {len(names)}")
+    def _add_wheel(self, widget):
+        widget.bindtags((*widget.bindtags(), self.wheel))
 
-    def _selected_takes(self) -> list[str]:
-        return [self.takes.get(row) for row in self.takes.curselection()]
+    def _scroll(self, step):
+        if self.canvas.yview() != (0.0, 1.0):     # a canvas scrolls even if all is visible
+            self.canvas.yview_scroll(step, tk.UNITS)
+
+    def _list_takes(self, names):
+        for widget in self.takes.winfo_children():
+            widget.destroy()
+        self.takes.config(height=1)     # an emptied frame keeps its height otherwise
+        self.take_buttons = {}
+        for row, name in enumerate(names):
+            label = tk.Label(self.takes, text=name, anchor="w")
+            label.grid(row=row, column=0, sticky="we")
+            self._add_wheel(label)
+            buttons = []
+            for col, (text, command) in enumerate((("Play", self.play),
+                                                   ("Delete", self.delete_take),
+                                                   ("Export", self.export_take)), start=1):
+                button = tk.Button(self.takes, text=text, width=6,
+                                   command=lambda c=command, n=name: c(n))
+                button.grid(row=row, column=col, padx=(C.UI_PADDING, 0))
+                self._add_wheel(button)
+                buttons.append(button)
+            self.take_buttons[name] = buttons
+        self.canvas.yview_moveto(0)
+        self.takes_label.config(text=f"Takes: {len(names)}")
 
     def _sync(self):
         """Set the widget states from the current state, in one place."""
@@ -363,13 +399,13 @@ class SubjectsTab:
         self.btn_fit.config(state=tk.NORMAL if can_edit else tk.DISABLED)
         for button in (self.btn_save, self.btn_cancel):
             button.config(state=tk.NORMAL if editing else tk.DISABLED)
-        chosen = [] if editing or self.active is None else self._selected_takes()
-        can_play = len(chosen) == 1 and self._video(chosen[0]).is_file()
-        self.btn_play.config(state=tk.NORMAL if can_play else tk.DISABLED)
-        self.btn_delete.config(state=tk.NORMAL if chosen else tk.DISABLED)
         self.btn_import.config(state=tk.NORMAL if can_edit else tk.DISABLED)
-        can_export = bool(chosen) and all(self._video(name).is_file() for name in chosen)
-        self.btn_export.config(state=tk.NORMAL if can_export else tk.DISABLED)
+        can_use = not editing and self.active is not None
+        for name, (play, delete, export) in self.take_buttons.items():
+            has_video = can_use and self._video(name).is_file()
+            play.config(state=tk.NORMAL if has_video else tk.DISABLED)
+            delete.config(state=tk.NORMAL if can_use else tk.DISABLED)
+            export.config(state=tk.NORMAL if has_video else tk.DISABLED)
         self.heading.config(text="New individual" if self.mode == "add"
                             else self.active.label if self.active else "No individual selected")
 
@@ -471,30 +507,25 @@ class SubjectsTab:
         """Where the video of a take of the active individual is."""
         return self.active.folder / f"{name}{C.VIDEO_EXT}"
 
-    def play(self):
-        """Play the video of the selected take."""
-        path = self._video(self._selected_takes()[0])
+    def play(self, name):
+        """Play the video of a take."""
+        path = self._video(name)
         if path.is_file():
             self.on_play(path)
         else:
             self._show()
             self.error.config(text=f"{path.name} is gone")
 
-    def delete_takes(self):
-        """Delete the selected takes for good, after a confirmation."""
+    def delete_take(self, name):
+        """Delete a take for good, after a confirmation."""
         person = subjects.load(self.active.folder)     # its model may have changed
-        files, lines, sources = [], [], []
-        for name in self._selected_takes():
-            paths = subjects.take_files(person, name)
-            files += paths
-            lines.append(", ".join(path.name for path in paths) or f"{name}: no files")
-            if name in subjects.model_sources(person):
-                sources.append(name)
-        text = ("Delete these files? They cannot be recovered.\n\n" + "\n".join(lines))
-        if sources:
-            text += ("\n\nThe saved model was fitted from " + ", ".join(sources)
-                     + ". It is kept, but cannot be fitted from that again.")
-        if not messagebox.askyesno("Delete takes", text, default=messagebox.NO,
+        files = subjects.take_files(person, name)
+        text = ("Delete these files? They cannot be recovered.\n\n"
+                + (", ".join(path.name for path in files) or f"{name}: no files"))
+        if name in subjects.model_sources(person):
+            text += (f"\n\nThe saved model was fitted from {name}"
+                     ". It is kept, but cannot be fitted from that again.")
+        if not messagebox.askyesno("Delete take", text, default=messagebox.NO,
                                    icon=messagebox.WARNING, parent=self.frame):
             return
         problem = ""
@@ -527,21 +558,20 @@ class SubjectsTab:
         name, hfov = prompt.result
         self._run(f"Import into {person.label}", self.on_import(person, path, name, hfov))
 
-    def export_takes(self):
-        """Write copies of the selected takes' videos to the exports folder."""
-        person, names = self.active, self._selected_takes()
-        prompt = ExportPrompt(self.frame, names)
+    def export_take(self, name):
+        """Write copies of a take's video to the exports folder."""
+        person = self.active
+        prompt = ExportPrompt(self.frame, name)
         if prompt.result is None:
             return
         fmt, with_skeleton = prompt.result
         try:
-            jobs = []      # (source, target, draw function or None)
-            for name in names:
-                stem, source = f"{person.id}_{name}", self._video(name)
-                jobs.append((source, C.EXPORTS_DIR / f"{stem}_{fmt}{C.VIDEO_EXT}", None))
-                if with_skeleton:
-                    jobs.append((source, C.EXPORTS_DIR / f"{stem}_skeleton_{fmt}{C.VIDEO_EXT}",
-                                 video.skeleton(person.folder / f"{name}.csv")))
+            stem, source = f"{person.id}_{name}", self._video(name)
+            # (source, target, draw function or None)
+            jobs = [(source, C.EXPORTS_DIR / f"{stem}_{fmt}{C.VIDEO_EXT}", None)]
+            if with_skeleton:
+                jobs.append((source, C.EXPORTS_DIR / f"{stem}_skeleton_{fmt}{C.VIDEO_EXT}",
+                             video.skeleton(person.folder / f"{name}.csv")))
             there = [target.name for _, target, _ in jobs if target.exists()]
             if there:
                 raise ValueError(f"already in {C.EXPORTS_DIR.name}: {', '.join(there)}")
@@ -741,7 +771,7 @@ class ExportPrompt:
     result is (key of constants.VIDEO_FORMATS, also with skeleton), None if cancelled.
     """
 
-    def __init__(self, parent, names):
+    def __init__(self, parent, name):
         self.result = None
         pad = C.UI_PADDING
 
@@ -749,7 +779,7 @@ class ExportPrompt:
         self.win.title("Export")
         self.win.transient(parent.winfo_toplevel())
         self.win.protocol("WM_DELETE_WINDOW", self.cancel)
-        tk.Label(self.win, text="\n".join(names), anchor="w", justify=tk.LEFT) \
+        tk.Label(self.win, text=name, anchor="w") \
             .pack(side=tk.TOP, fill=tk.X, padx=pad, pady=pad)
         self.fmt_var = tk.StringVar(self.win, value=next(iter(C.VIDEO_FORMATS)))
         for key, (name, *_) in C.VIDEO_FORMATS.items():
