@@ -13,6 +13,8 @@ expressed by parameterising something already here.
   `lib/arm_metrics.py` (arm metrics), `lib/utils.py` (camera, drawing, smoothing,
   CSV). No main loop and no command-line handling in `lib/`.
 - **Wiring**: `user_interface.py` (Tkinter) calls `lib/`.
+- **Individuals**: `lib/subjects.py` (fields, checks, files); their UI is
+  `subjects_tab.py`.
 - **New model**: a wrapper in `lib/models.py` whose `process()` returns a
   `PoseResult`, plus its joint list and edges in `constants.py`. Drawing and CSV
   code then work unchanged.

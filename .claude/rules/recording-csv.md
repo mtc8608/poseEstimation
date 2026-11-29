@@ -13,8 +13,11 @@ paths:
   still written, with their score.
 - **Empty cells**: `z_rel` and `world_*` are empty for MoveNet.
 - **Time**: `frame` and `t_s` count from the start of the take. `t_s` is the true frame time; `C.VIDEO_FPS` is only nominal.
+- **Individuals**: each has a folder `recordings/P###/` with their takes and
+  `subject.json`. A take goes to the folder of the person chosen at Capture.
 - **UI takes**: the `.csv` and `.mp4` share a stem, and CSV frame N is video
   frame N. The video is the raw frame: unmirrored, no overlays.
 - **Take length**: frames with 0 <= t_s < `C.CAPTURE_DURATION_S`.
 - **Closing**: release the video writer and close the CSV on every exit path.
-- **`recordings/` is data**: never overwrite, edit or delete existing files.
+- **`recordings/` is data**: never overwrite, edit or delete existing files. The
+  one editable file is `subject.json`, written only by `lib/subjects.py`.
