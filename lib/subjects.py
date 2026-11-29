@@ -175,7 +175,8 @@ def takes(subject: Subject) -> list[str]:
     if not subject.folder.is_dir():
         return []
     return sorted({p.stem for p in subject.folder.iterdir()
-                   if p.suffix in (".csv", C.VIDEO_EXT)})
+                   if p.suffix in (".csv", C.VIDEO_EXT)
+                   and not p.name.endswith(C.RAW_CSV_SUFFIX)})
 
 
 # ----------------------------------------------------------------------------

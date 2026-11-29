@@ -116,14 +116,16 @@ def write_rows(writer, frame_idx, t_s, model_name, res: PoseResult, names, w, h)
     """
     Append one row per joint for this model and frame, in the column order of
     constants.CSV_HEADER. When no person was found nothing is written for that
-    model, so a missing frame in the CSV means "not detected". Joints the model
-    does not have (NaN) get no row.
+    model, so a missing frame in the CSV means "not detected". A point the
+    model cannot give (NaN) has a row with only its name.
     """
     if not res.found:
         return
     for i, name in enumerate(names):
         x_n, y_n = float(res.xy_norm[i, 0]), float(res.xy_norm[i, 1])
         if np.isnan(x_n):
+            writer.writerow([frame_idx, f"{t_s:.4f}", model_name, i, name]
+                            + [""] * (len(C.CSV_HEADER) - 5))
             continue
         row = [
             frame_idx, f"{t_s:.4f}", model_name, i, name,

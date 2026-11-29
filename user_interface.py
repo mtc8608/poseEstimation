@@ -32,9 +32,10 @@ What each control does
                          switches to the camera if a file was loaded, then runs
                          a constants.COUNTDOWN_S countdown (big digit over the
                          video); pressing it again during the countdown
-                         cancels. At zero a take starts: landmarks
-                         go to a new CSV in the individual's folder in
-                         recordings/ and the raw camera
+                         cancels. At zero a take starts: the 18
+                         points go to a new CSV in the individual's folder in
+                         recordings/, the model's full output to a second one
+                         ending in constants.RAW_CSV_SUFFIX, and the raw camera
                          frames (unmirrored, no overlays) to an .mp4 with the
                          same name. The take always runs for
                          constants.CAPTURE_DURATION_S seconds; the last
@@ -322,6 +323,8 @@ class PoseApp:
         self.csv_file = None
         self.csv_writer = None
         self.csv_path = None
+        self.raw_file = None        # the model's full output
+        self.raw_writer = None
         self.video_writer = None    # cv2.VideoWriter for the raw frames
         self.video_path = None
         self.rec_t_start = None     # perf_counter time the take started
@@ -634,20 +637,28 @@ class PoseApp:
     def start_capture(self, w, h, t_now):
         """
         Open the CSV and the video for a new take in the folder of rec_subject;
-        w, h is the frame size. If the CSV cannot be opened there is no take.
+        w, h is the frame size. If a CSV cannot be opened there is no take.
         """
         self.countdown_end = None
         folder = self.rec_subject.folder
         stem = f"pose_{datetime.now():%Y%m%d_%H%M%S}"
         self.csv_path = folder / f"{stem}.csv"
+        csv_file = None
         try:
-            self.csv_file = open(self.csv_path, "w", newline="")
+            csv_file = open(self.csv_path, "w", newline="")
+            self.raw_file = open(folder / f"{stem}{C.RAW_CSV_SUFFIX}", "w", newline="")
         except OSError as err:
+            if csv_file is not None:      # only the raw one failed
+                csv_file.close()
+                self.csv_path.unlink(missing_ok=True)
             self._sync_buttons()
             self.status_rec.config(text=f"Could not start the take: {err}")
             return
+        self.csv_file = csv_file
         self.csv_writer = csv.writer(self.csv_file)
         self.csv_writer.writerow(C.CSV_HEADER)
+        self.raw_writer = csv.writer(self.raw_file)
+        self.raw_writer.writerow(C.CSV_HEADER)
         self.video_path = folder / f"{stem}{C.VIDEO_EXT}"
         self.video_writer = cv2.VideoWriter(
             str(self.video_path), cv2.VideoWriter_fourcc(*C.VIDEO_FOURCC),
@@ -665,6 +676,8 @@ class PoseApp:
     def stop_capture(self):
         if self.csv_file is not None:
             self.csv_file.close()
+        if self.raw_file is not None:
+            self.raw_file.close()
         if self.video_writer is not None:
             self.video_writer.release()   # finalises the .mp4 index
         video_note = (f" + {self.video_path.name}" if self.video_path is not None
@@ -672,6 +685,7 @@ class PoseApp:
         self.status_rec.config(
             text=f"Saved {self.rec_frames} frames to {self.csv_path.name}{video_note}")
         self.csv_file = self.csv_writer = None
+        self.raw_file = self.raw_writer = None
         self.video_writer = self.video_path = None
         self.rec_t_start = None
         self._sync_buttons()
@@ -740,7 +754,10 @@ class PoseApp:
             if self.video_writer is not None:
                 self.video_writer.write(frame)   # raw BGR, unmirrored, no overlays
             write_rows(self.csv_writer, self.rec_frames, t_rec, self.model_key,
-                       res, C.MP_JOINT_NAMES, w, h)
+                       res, C.POINT_NAMES, w, h)
+            if res.found:
+                write_rows(self.raw_writer, self.rec_frames, t_rec, self.model_key,
+                           res.raw, self.model.joint_names, w, h)
             self.rec_frames += 1
 
         # --- timing --------------------------------------------------------
@@ -790,7 +807,7 @@ class PoseApp:
         """The image to display. Drawn on a copy: the original is recorded."""
         img = frame.copy()
         if self.show_skeleton.get():
-            draw_skeleton(img, res, C.MP_JOINT_NAMES, C.MP_EDGES)
+            draw_skeleton(img, res, C.POINT_NAMES, C.POINT_EDGES)
         # Mirror after drawing (skeleton stays on the body), before the text
         # (text stays readable).
         if C.UI_MIRROR:

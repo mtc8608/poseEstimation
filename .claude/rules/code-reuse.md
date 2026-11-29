@@ -16,8 +16,8 @@ expressed by parameterising something already here.
 - **Individuals**: `lib/subjects.py` (fields, checks, files); their UI is
   `subjects_tab.py`.
 - **New model**: a wrapper in `lib/models.py` whose `process()` returns a
-  `PoseResult` passed through `to_common` (the 33 joints of `C.MP_JOINT_NAMES`),
-  plus its joint list, an entry in `C.POSE_MODELS` and one in `load_model`.
+  `PoseResult` passed through `to_common` (the 18 points of `C.POINT_NAMES`),
+  plus its joint list (`joint_names`), an entry in `C.POSE_MODELS` and one in `load_model`.
   Drawing, CSV, table and plots then work unchanged.
 - **Drawing**: `draw_skeleton`, `put_label`, `side_colour`.
 - **Smoothing**: `Ema`.

@@ -38,8 +38,8 @@ import constants as C
 class PoseResult:
     """
     Model-agnostic result so the drawing, CSV and arm code can treat all models
-    the same way. N is 33: the joints of constants.MP_JOINT_NAMES, in order. A
-    joint the model does not have is NaN with score 0.
+    the same way. N is 18: the points of constants.POINT_NAMES, in order. A
+    point the model cannot give is NaN with score 0.
 
     Attributes
     ----------
@@ -52,11 +52,12 @@ class PoseResult:
     pos     : (N, 3) float array or None, what the arm metrics use: world metres
               if the model has them, else image pixels with z = NaN.
     unit    : "m" or "px", the unit of pos.
+    raw     : PoseResult with the model's own joints (its joint_names), or None.
     infer_ms: time spent in this model for this frame, milliseconds.
     """
 
     def __init__(self, xy_norm=None, score=None, z=None, world=None, infer_ms=0.0,
-                 pos=None, unit="m"):
+                 pos=None, unit="m", raw=None):
         self.xy_norm = xy_norm
         self.score = score
         self.z = z
@@ -64,6 +65,7 @@ class PoseResult:
         self.infer_ms = infer_ms
         self.pos = pos
         self.unit = unit
+        self.raw = raw
 
     @property
     def found(self):
@@ -71,33 +73,38 @@ class PoseResult:
         return self.xy_norm is not None
 
 
-def to_common(res: PoseResult, names, w: int, h: int) -> PoseResult:
+def to_common(raw: PoseResult, names, w: int, h: int) -> PoseResult:
     """
-    The layer that makes the models interchangeable: res, whose joints are
-    names, in the layout of constants.MP_JOINT_NAMES, with pos and unit filled
-    in. w, h is the frame size in pixels.
+    The layer that makes the models interchangeable: raw, whose joints are
+    names, as the 18 points of constants.POINT_NAMES, with pos, unit and raw
+    filled in. w, h is the frame size in pixels. A point made of several joints
+    is their mean and has their lowest score.
     """
-    unit = "m" if res.world is not None else "px"
-    if not res.found:
-        return PoseResult(infer_ms=res.infer_ms)
+    if not raw.found:
+        return PoseResult(infer_ms=raw.infer_ms)
 
-    n = len(C.MP_JOINT_NAMES)
-    idx = [C.MP_JOINT_NAMES.index(name) for name in names]
+    n = len(C.POINT_NAMES)
+    sources = []    # (point index, joint indices) of the points this model has
+    for i, point in enumerate(C.POINT_NAMES):
+        joints = C.POINT_SOURCES.get(point, (point,))
+        if all(j in names for j in joints):
+            sources.append((i, [names.index(j) for j in joints]))
 
-    def spread(values, fill):
+    def points(values, fill, combine):
         if values is None:
             return None
         out = np.full((n, *values.shape[1:]), fill, dtype=np.float32)
-        out[idx] = values
+        for i, idx in sources:
+            out[i] = combine(values[idx], axis=0)
         return out
 
-    xy, score = spread(res.xy_norm, np.nan), spread(res.score, 0.0)
-    z, world = spread(res.z, np.nan), spread(res.world, np.nan)
+    xy, score = points(raw.xy_norm, np.nan, np.mean), points(raw.score, 0.0, np.min)
+    z, world = points(raw.z, np.nan, np.mean), points(raw.world, np.nan, np.mean)
     if world is not None:
-        pos = world
+        pos, unit = world, "m"
     else:
-        pos = np.column_stack([xy * np.array([w, h]), np.full(n, np.nan)])
-    return PoseResult(xy, score, z, world, res.infer_ms, pos, unit)
+        pos, unit = np.column_stack([xy * np.array([w, h]), np.full(n, np.nan)]), "px"
+    return PoseResult(xy, score, z, world, raw.infer_ms, pos, unit, raw)
 
 
 def letterbox(frame_rgb: np.ndarray, size: int):
@@ -143,6 +150,7 @@ class MediaPipePose:
     """
 
     unit = "m"    # unit of PoseResult.pos
+    joint_names = C.MP_JOINT_NAMES
 
     def __init__(self, model_path=C.MEDIAPIPE_MODEL):
         options = mp_vision.PoseLandmarkerOptions(
@@ -191,7 +199,7 @@ class MediaPipePose:
         world = np.array([[w.x, w.y, w.z] for w in wlms], dtype=np.float32)
 
         h, w = frame_bgr.shape[:2]
-        return to_common(PoseResult(xy, score, z, world, infer_ms), C.MP_JOINT_NAMES, w, h)
+        return to_common(PoseResult(xy, score, z, world, infer_ms), self.joint_names, w, h)
 
     def close(self):
         self.landmarker.close()
@@ -218,6 +226,7 @@ class MoveNetPose:
     """
 
     unit = "px"
+    joint_names = C.MN_JOINT_NAMES
 
     def __init__(self, model_path=C.MOVENET_MODEL, num_threads=C.MN_NUM_THREADS):
         self.interpreter = Interpreter(model_path=str(model_path), num_threads=num_threads)
@@ -264,7 +273,7 @@ class MoveNetPose:
         if float(score.max()) < C.DRAW_SCORE_THRESHOLD:
             return PoseResult(infer_ms=infer_ms, score=score)
 
-        return to_common(PoseResult(xy, score, infer_ms=infer_ms), C.MN_JOINT_NAMES, w, h)
+        return to_common(PoseResult(xy, score, infer_ms=infer_ms), self.joint_names, w, h)
 
     def close(self):
         pass    # nothing to release
@@ -288,6 +297,7 @@ class YoloPose:
     """
 
     unit = "px"
+    joint_names = C.MN_JOINT_NAMES
     SIZE = 640    # fixed when the model was exported
 
     def __init__(self, model_path=C.YOLO_MODEL):
@@ -316,7 +326,7 @@ class YoloPose:
         # Undo the letterbox, then normalise.
         xy = (kps[:, :2] - [pad_x, pad_y]) / scale / [w, h]
         return to_common(PoseResult(xy.astype(np.float32), kps[:, 2], infer_ms=infer_ms),
-                         C.MN_JOINT_NAMES, w, h)
+                         self.joint_names, w, h)
 
     def close(self):
         pass    # nothing to release

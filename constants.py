@@ -75,9 +75,8 @@ POSE_MODELS = {"mediapipe": "MediaPipe", "movenet": "MoveNet", "yolo": "YOLO"}
 
 
 # region Skeleton definitions
-# MediaPipe BlazePose topology: 33 landmarks. It is also the COMMON layout that
-# every model's output is converted to (lib.models.to_common). The index in this list IS the
-# landmark index the model returns, so the order must not be changed.
+# MediaPipe BlazePose topology: 33 landmarks. The index in this list
+# IS the landmark index the model returns, so the order must not be changed.
 MP_JOINT_NAMES = [
     "nose",                                           # 0
     "left_eye_inner", "left_eye", "left_eye_outer",    # 1, 2, 3
@@ -97,25 +96,6 @@ MP_JOINT_NAMES = [
     "left_foot_index", "right_foot_index",             # 31, 32
 ]
 
-# Pairs of landmark indices joined by a line when the skeleton is drawn.
-# This is the same list as MediaPipe's own POSE_CONNECTIONS; it is written out
-# here so the drawing code does not depend on the legacy mp.solutions module.
-MP_EDGES = [
-    # face
-    (0, 1), (1, 2), (2, 3), (3, 7), (0, 4), (4, 5), (5, 6), (6, 8), (9, 10),
-    # shoulders and arms (11/12 shoulders, 13/14 elbows, 15/16 wrists)
-    (11, 12), (11, 13), (13, 15), (12, 14), (14, 16),
-    # hands (pinky, index finger, thumb hanging off each wrist)
-    (15, 17), (15, 19), (15, 21), (17, 19),
-    (16, 18), (16, 20), (16, 22), (18, 20),
-    # torso
-    (11, 23), (12, 24), (23, 24),
-    # legs (23/24 hips, 25/26 knees, 27/28 ankles)
-    (23, 25), (24, 26), (25, 27), (26, 28),
-    # feet (heel and toe tip)
-    (27, 29), (28, 30), (29, 31), (30, 32), (27, 31), (28, 32),
-]
-
 # MoveNet and YOLO use the 17-keypoint COCO topology. Again, list index = model index.
 MN_JOINT_NAMES = [
     "nose",                              # 0
@@ -128,6 +108,33 @@ MN_JOINT_NAMES = [
     "left_knee", "right_knee",           # 13, 14
     "left_ankle", "right_ankle",         # 15, 16
 ]
+
+# The ONE skeleton every model's output is converted to (lib.models.to_common),
+# used for drawing, table, plots and CSV: 18 points.
+POINT_NAMES = ["head", "neck"] + [
+    f"{side}_{part}" for side in ("left", "right")
+    for part in ("shoulder", "elbow", "wrist", "hand", "hip", "knee", "ankle", "foot")
+]
+POINT_EDGES = [(POINT_NAMES.index(a), POINT_NAMES.index(b)) for a, b in [
+    ("head", "neck"), ("left_hip", "right_hip"),
+    *((f"{side}_{a}" if a != "neck" else a, f"{side}_{b}")
+      for side in ("left", "right")
+      for a, b in (("neck", "shoulder"), ("shoulder", "elbow"), ("elbow", "wrist"),
+                   ("wrist", "hand"), ("shoulder", "hip"), ("hip", "knee"),
+                   ("knee", "ankle"), ("ankle", "foot"))),
+]]
+# The joints whose mean is a point; a point not listed is the joint of the same
+# name. The knuckles of index finger and little finger give the middle of the
+# hand, the toe tip the end of the foot. A point with a joint the model does
+# not have is blank: MoveNet and YOLO have no hands or feet.
+POINT_SOURCES = {
+    "head": ("left_ear", "right_ear"),
+    "neck": ("left_shoulder", "right_shoulder"),
+    "left_hand": ("left_pinky", "left_index"),
+    "right_hand": ("right_pinky", "right_index"),
+    "left_foot": ("left_foot_index",),
+    "right_foot": ("right_foot_index",),
+}
 # endregion
 
 
@@ -193,9 +200,9 @@ VIDEO_FPS = 30.0
 # Arm metrics use MediaPipe WORLD coordinates (metres, hips at origin, y
 # downwards), or image pixels for the 2D models. The "hand" is the wrist landmark.
 ARM_SIDES = ("left", "right")
-# (shoulder, elbow, wrist) common-layout indices per side.
+# (shoulder, elbow, wrist) POINT_NAMES indices per side.
 ARM_JOINT_IDX = {
-    side: tuple(MP_JOINT_NAMES.index(f"{side}_{j}") for j in ("shoulder", "elbow", "wrist"))
+    side: tuple(POINT_NAMES.index(f"{side}_{j}") for j in ("shoulder", "elbow", "wrist"))
     for side in ARM_SIDES
 }
 # A joint below this visibility is treated as missing: "-" in the table and a
@@ -234,11 +241,14 @@ SUBJECT_LENGTH_RANGE_CM = (2, 100)   # body segments and widths
 
 
 # region CSV layout ("long" format: one row per joint, per model, per frame)
+# Each take has two files with these columns: the 18 points (POINT_NAMES), and
+# with this ending the model's own full output.
+RAW_CSV_SUFFIX = "_raw.csv"
 CSV_HEADER = [
     "frame",       # running frame counter, starts at 0
     "t_s",         # seconds since the start of the run (camera read time)
     "model",       # "mediapipe", "movenet" or "yolo"
-    "joint_idx",   # index in MP_JOINT_NAMES, for every model
+    "joint_idx",   # index in POINT_NAMES, or in the raw file in the model's own list
     "joint",       # joint name, person's anatomical left/right
     "x_norm",      # normalised x in the original (unmirrored) frame
     "y_norm",      # normalised y, downwards
