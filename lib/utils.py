@@ -8,7 +8,8 @@ The general technical parts:
     draw_skeleton  draws bones and joints onto a frame
     put_label      writes readable text lines onto a frame
     Ema            exponential moving average for smoothed readouts
-    write_rows     appends one model's joints for one frame to the CSV
+    write_rows     appends one model's joints for one frame to the raw CSV
+    write_pose_row appends the 18 points of one frame to the pose CSV
 
 All fixed values come from constants.py.
 """
@@ -112,29 +113,43 @@ class Ema:
 # ----------------------------------------------------------------------------
 # CSV dump
 # ----------------------------------------------------------------------------
+def _field_cells(res: PoseResult, i, w, h) -> list[str]:
+    """The cells of constants.POINT_FIELDS for joint i; empty where the model has none."""
+    x_n, y_n = float(res.xy_norm[i, 0]), float(res.xy_norm[i, 1])
+    cells = [
+        f"{x_n:.5f}", f"{y_n:.5f}", f"{x_n * w:.1f}", f"{y_n * h:.1f}",
+        f"{res.z[i]:.5f}" if res.z is not None else "",
+        f"{res.score[i]:.4f}",
+    ]
+    if res.world is not None:
+        return cells + [f"{v:.5f}" for v in res.world[i]]
+    return cells + ["", "", ""]
+
+
 def write_rows(writer, frame_idx, t_s, model_name, res: PoseResult, names, w, h):
     """
     Append one row per joint for this model and frame, in the column order of
-    constants.CSV_HEADER. When no person was found nothing is written for that
-    model, so a missing frame in the CSV means "not detected". A point the
-    model cannot give (NaN) has a row with only its name.
+    constants.RAW_CSV_HEADER. When no person was found nothing is written for that
+    model, so a missing frame in the CSV means "not detected".
     """
     if not res.found:
         return
     for i, name in enumerate(names):
-        x_n, y_n = float(res.xy_norm[i, 0]), float(res.xy_norm[i, 1])
-        if np.isnan(x_n):
-            writer.writerow([frame_idx, f"{t_s:.4f}", model_name, i, name]
-                            + [""] * (len(C.CSV_HEADER) - 5))
-            continue
-        row = [
-            frame_idx, f"{t_s:.4f}", model_name, i, name,
-            f"{x_n:.5f}", f"{y_n:.5f}", f"{x_n * w:.1f}", f"{y_n * h:.1f}",
-            f"{res.z[i]:.5f}" if res.z is not None else "",
-            f"{res.score[i]:.4f}",
-        ]
-        if res.world is not None:
-            row += [f"{v:.5f}" for v in res.world[i]]
+        writer.writerow([frame_idx, f"{t_s:.4f}", model_name, i, name]
+                        + _field_cells(res, i, w, h))
+
+
+def write_pose_row(writer, frame_idx, t_s, model_name, res: PoseResult, w, h):
+    """
+    Append the row of this frame, in the column order of
+    constants.POSE_CSV_HEADER. The cells of a point the model cannot give (NaN)
+    are empty, and all of them when no person was found. The kinematic-state
+    cells are always empty for now.
+    """
+    row = [frame_idx, f"{t_s:.4f}", model_name]
+    for i in range(len(C.POINT_NAMES)):
+        if res.found and not np.isnan(res.xy_norm[i, 0]):
+            row += _field_cells(res, i, w, h)
         else:
-            row += ["", "", ""]
-        writer.writerow(row)
+            row += [""] * len(C.POINT_FIELDS)
+    writer.writerow(row + [""] * len(C.STATE_COLUMNS))

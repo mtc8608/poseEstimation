@@ -41,8 +41,9 @@ What each control does
                          constants.CAPTURE_DURATION_S seconds; the last
                          constants.CAPTURE_HIGHLIGHT_S are counted down with a
                          red digit. Load is greyed out from the click until the
-                         take ends. CSV columns are
-                         constants.CSV_HEADER, with frame and t_s
+                         take ends. The points CSV has one row per frame
+                         (constants.POSE_CSV_HEADER), the raw one a row per
+                         joint (constants.RAW_CSV_HEADER), with frame and t_s
                          counted from the start of that take; CSV frame N is
                          video frame N.
     Load                 releases the camera and plays a video file at its
@@ -110,7 +111,7 @@ from matplotlib.backends.backend_tkagg import FigureCanvasTkAgg
 import constants as C
 from lib.arm_metrics import ArmTracker
 from lib.models import load_model
-from lib.utils import Ema, draw_skeleton, open_camera, put_label, write_rows
+from lib.utils import Ema, draw_skeleton, open_camera, put_label, write_pose_row, write_rows
 from interface.settings_window import SettingsWindow
 from interface.subjects_tab import CapturePrompt, SubjectsTab
 
@@ -267,9 +268,10 @@ class FileClock:
     """
     Time of each frame of a video file, in seconds.
 
-    Uses t_s from the CSV of the same name when there is one. The CSV has no
-    rows for frames without a pose, so those are interpolated. Frames past the
-    last known time, or all frames when there is no CSV, advance at 1 / fps.
+    Uses t_s from the CSV of the same name when there is one. It has a row per
+    frame; CSVs of older takes have several, and none for frames without a pose,
+    so those are interpolated. Frames past the last known time, or all frames
+    when there is no CSV, advance at 1 / fps.
     """
 
     def __init__(self, video_path: Path, fps: float):
@@ -656,9 +658,9 @@ class PoseApp:
             return
         self.csv_file = csv_file
         self.csv_writer = csv.writer(self.csv_file)
-        self.csv_writer.writerow(C.CSV_HEADER)
+        self.csv_writer.writerow(C.POSE_CSV_HEADER)
         self.raw_writer = csv.writer(self.raw_file)
-        self.raw_writer.writerow(C.CSV_HEADER)
+        self.raw_writer.writerow(C.RAW_CSV_HEADER)
         self.video_path = folder / f"{stem}{C.VIDEO_EXT}"
         self.video_writer = cv2.VideoWriter(
             str(self.video_path), cv2.VideoWriter_fourcc(*C.VIDEO_FOURCC),
@@ -753,8 +755,8 @@ class PoseApp:
             t_rec = t_now - self.rec_t_start   # seconds since this take started
             if self.video_writer is not None:
                 self.video_writer.write(frame)   # raw BGR, unmirrored, no overlays
-            write_rows(self.csv_writer, self.rec_frames, t_rec, self.model_key,
-                       res, C.POINT_NAMES, w, h)
+            write_pose_row(self.csv_writer, self.rec_frames, t_rec, self.model_key,
+                           res, w, h)
             if res.found:
                 write_rows(self.raw_writer, self.rec_frames, t_rec, self.model_key,
                            res.raw, self.model.joint_names, w, h)

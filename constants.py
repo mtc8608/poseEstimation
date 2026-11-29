@@ -240,15 +240,15 @@ SUBJECT_LENGTH_RANGE_CM = (2, 100)   # body segments and widths
 # endregion
 
 
-# region CSV layout ("long" format: one row per joint, per model, per frame)
-# Each take has two files with these columns: the 18 points (POINT_NAMES), and
-# with this ending the model's own full output.
+# region CSV layout
+# Each take has two files. The one with this ending holds the model's own full
+# output in "long" format: one row per joint, per frame.
 RAW_CSV_SUFFIX = "_raw.csv"
-CSV_HEADER = [
+RAW_CSV_HEADER = [
     "frame",       # running frame counter, starts at 0
     "t_s",         # seconds since the start of the run (camera read time)
     "model",       # "mediapipe", "movenet" or "yolo"
-    "joint_idx",   # index in POINT_NAMES, or in the raw file in the model's own list
+    "joint_idx",   # index in the model's own joint list
     "joint",       # joint name, person's anatomical left/right
     "x_norm",      # normalised x in the original (unmirrored) frame
     "y_norm",      # normalised y, downwards
@@ -260,6 +260,28 @@ CSV_HEADER = [
     "world_y_m",   #   y is DOWNWARDS (MediaPipe convention), empty for 2D models
     "world_z_m",
 ]
+
+# The other file holds the 18 points (POINT_NAMES) in "wide" format: one row per
+# frame. Its point columns are "<point>_<field>"; fields as in RAW_CSV_HEADER.
+POINT_FIELDS = ("x_norm", "y_norm", "x_px", "y_px", "z_rel", "score",
+                "world_x_m", "world_y_m", "world_z_m")
+# State of the future kinematic model, blank until it exists: metres, unit
+# quaternion (w, x, y, z) and degrees. Axes, signs and the neutral pose belong to
+# that model's design. 38 degrees of freedom: the quaternion has a spare value.
+STATE_COLUMNS = [
+    "q_root_x_m", "q_root_y_m", "q_root_z_m",
+    "q_root_qw", "q_root_qx", "q_root_qy", "q_root_qz",
+    *(f"q_{joint}_{dof}_deg" for joint in ("trunk", "neck")
+      for dof in ("swing_x", "swing_y", "twist")),
+    *(f"q_{side}_{dof}_deg" for side in ("left", "right")
+      for dof in ("shoulder_swing_x", "shoulder_swing_y", "shoulder_twist",
+                  "elbow_flexion", "forearm_twist", "wrist_flexion", "wrist_deviation",
+                  "hip_swing_x", "hip_swing_y", "hip_twist",
+                  "knee_flexion", "ankle_flexion", "ankle_inversion")),
+]
+POSE_CSV_HEADER = (["frame", "t_s", "model"]
+                   + [f"{point}_{field}" for point in POINT_NAMES for field in POINT_FIELDS]
+                   + STATE_COLUMNS)
 # endregion
 
 

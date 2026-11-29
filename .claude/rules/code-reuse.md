@@ -19,6 +19,7 @@ expressed by parameterising something already here.
   `PoseResult` passed through `to_common` (the 18 points of `C.POINT_NAMES`),
   plus its joint list (`joint_names`), an entry in `C.POSE_MODELS` and one in `load_model`.
   Drawing, CSV, table and plots then work unchanged.
+- **CSV**: `write_pose_row` (the 18 points, wide), `write_rows` (a model's own joints, long).
 - **Drawing**: `draw_skeleton`, `put_label`, `side_colour`.
 - **Smoothing**: `Ema`.
 - **Arm metrics**: `ArmTracker`, `elbow_angle_deg`.

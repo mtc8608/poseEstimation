@@ -5,16 +5,22 @@ paths:
 
 # Recordings and CSV
 
-- **Layout**: long format, one row per joint, per model, per frame. The columns
-  are `C.CSV_HEADER`, in both of a take's files: `<stem>.csv` has the 18 points of
-  `C.POINT_NAMES`, `<stem>_raw.csv` the model's own joints. `lib.utils.write_rows` writes them in that order. Change
-  both together, and check `FileClock`, which reads `frame` and `t_s`.
-- **One writer**: `interface/user_interface.py` uses `write_rows`. Do not write CSV rows anywhere else.
-- **No rows for a model on a frame** means not detected. Low-score joints are
-  still written, with their score.
+- **Layout**: a take has two CSVs. Change a header and its writer together, and
+  check `FileClock`, which reads `frame` and `t_s`.
+  - `<stem>.csv`, wide: one row per frame, columns `C.POSE_CSV_HEADER`, written by
+    `lib.utils.write_pose_row`. The 18 points of `C.POINT_NAMES`, then
+    `C.STATE_COLUMNS`, which stay blank until the kinematic model exists.
+  - `<stem>_raw.csv`, long: one row per joint of the model's own list per frame,
+    columns `C.RAW_CSV_HEADER`, written by `lib.utils.write_rows`.
+- **Where written**: only `interface/user_interface.py` calls the two writers. Do not write CSV rows anywhere else.
+- **Not detected**: a frame without a person has a row with blank point cells in
+  `<stem>.csv` and no rows in the raw file. Low-score joints are still written,
+  with their score.
 - **Empty cells**: `z_rel` and `world_*` are empty for MoveNet and YOLO. A take holds
-  one model. A point it cannot give (hands and feet with MoveNet or YOLO) has a row
-  with only its name. Older takes have no `_raw.csv`; their `.csv` has the 33 MediaPipe joints.
+  one model. A point it cannot give (hands and feet with MoveNet or YOLO) has only
+  empty cells.
+- **Older takes** are long in `<stem>.csv` too (33 MediaPipe joints or 18 points),
+  and the oldest have no `_raw.csv`. They must still play.
 - **Time**: `frame` and `t_s` count from the start of the take. `t_s` is the true frame time; `C.VIDEO_FPS` is only nominal.
 - **Individuals**: each has a folder `recordings/P###/` with their takes and
   `subject.json`. A take goes to the folder of the person chosen at Capture.
