@@ -7,7 +7,7 @@ metadata:
 
 # Calibration capture, fitted body lengths, live IK
 
-Status (2026-11-29): stages 1 and 2 coded and tested without a webcam; the webcam check of Capture is pending. At the gate: no model has been saved for P001, waiting for the user's tape measurements. Stage 3 not started.
+Status (2026-11-29): stages 1 and 2 coded and tested without a webcam; the webcam check of Capture is pending. At the gate: no model has been saved for P001, waiting for the user's tape measurements. Stage 3: display part coded 2026-11-29 (see below), webcam check pending; the CSV part is not started.
 
 Deviations of stage 2 from the text below:
 - Height constraint on shoulder height (user approved): ANSUR acromial height, 82.0% of stature, minus `C.ACROMION_OFFSET_CM`, an unsourced 4 cm. No ear-to-vertex.
@@ -16,6 +16,15 @@ Deviations of stage 2 from the text below:
 - mink gives each frame's starting pose; the length fit is own Levenberg-Marquardt. SciPy came in as a dependency but is not imported.
 
 Findings on P001: rms 1.8 px; 50 to 70 degrees field of view moves the limb lengths by at most 1.4 cm. The depth term matters more: without it the forearms go from 23 to 26 cm and the torso from 56 to 52. Left/right agreement is imposed by a 1 cm prior, so it is no evidence. Hand width is not determined.
+
+Stage 3 as built, by user decision (display only):
+- `PoseSolver` corrects each frame of the webcam or a played file on the Live tab, not only pose takes; "Show corrected" checkbox, off at start, magenta, all points drawn. Table, plots and files stay raw.
+- The gate became a rule: only converged models; otherwise the checkbox is red and disabled, with the reason in the status line. P001 (not converged) and P002 (no model) are red.
+- The owner of a take's folder decides the model, else the active individual. The take's own field of view is used.
+- mink with 5 steps per frame, 40 at a start; no pose prior or smoothing. The own Levenberg-Marquardt with the prior got stuck on P001 and P004 (6 and 11 px rms).
+- Not done, not asked: `q_*` and `model_version` in the CSV.
+
+Findings of stage 3: IK 5.5 ms per frame, about 33 to 37 fps in playback with MediaPipe; 1.7 (P003) and 2.2 px rms (P004) on the takes they were fitted from, so not independent. Height scale against MediaPipe's differs by 1 to 4% and rescaling the depth made no difference. Twists jump: forearm and shoulder twist reach 26 to 34 degrees between frames at the 95th percentile.
 
 ## Context
 Each person should have one set of fixed body lengths. Calibration takes set them; pose takes always use them. MediaPipe's raw medians are unsuitable: on P001's calibration take (`calib_20261129_115727`) the thighs differ by 3.3 cm left to right and segment scale ranges 2.2 to 3.1 px/cm. Verdicts: [[idea-ledger]]. Design background: [[kinematic-model-proposal]], [[rom-anthropometry-references]].

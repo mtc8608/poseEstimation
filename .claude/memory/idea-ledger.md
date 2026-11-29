@@ -41,6 +41,11 @@ metadata:
   Context: the form's ten length boxes and the fit table showed the same numbers; takes could not be deleted.
   Verdict: one table with an editable tape column, always in cm; ratios stay the start view. Takes can be played (button only) and deleted permanently (user choice over trash). Deleting a source of the model warns but is allowed. Deleting individuals was not chosen.
 
+- **Corrected skeleton on the Live tab, display only (2026-11-29)**
+  Context: the plan limited live IK to pose takes and wrote it to the CSV; the user asked for it on the Live tab.
+  Verdict: mink IK for webcam and played files, own checkbox, only for converged models (else red and disabled). Pose prior, temporal smoothing and CSV output were offered and not chosen.
+  Next: [[calibration-plan]].
+
 ## Parked
 
 None.

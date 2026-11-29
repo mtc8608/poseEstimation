@@ -11,6 +11,8 @@ individuals; there is no index file.
     create, save       write them
     save_model         writes a fitted kinematic model (lib.kinematics.fit)
     takes, take_files  an individual's recordings, and the files of one
+    usable_model       the fitted model, or why it cannot be used
+    person_folder      the individual's folder that a file is in
     model_sources      names of the takes the model was fitted from
     info, info_path    camera angle and source of a take, and the file they are in
     info_text          contents of that file
@@ -27,6 +29,7 @@ constants.py.
 """
 
 import json
+import math
 import os
 import re
 from dataclasses import dataclass
@@ -249,6 +252,35 @@ def take_kind(name: str) -> str | None:
     """Key of constants.TAKE_KINDS of a take's name, None if it is not such a name."""
     found = re.fullmatch(f"({'|'.join(C.TAKE_KINDS)})_[0-9]{{8}}_[0-9]{{6}}", name)
     return found[1] if found else None
+
+
+def usable_model(subject: Subject | None, lengths) -> tuple[dict | None, str]:
+    """
+    The individual's kinematic model if its fit converged and it has these lengths;
+    else None and the reason.
+    """
+    if subject is None:
+        return None, "no individual selected"
+    if subject.error:
+        return None, f"{subject.id} unreadable"
+    model = _model(subject.data)
+    if not model:
+        return None, f"{subject.id} has no fitted model"
+    if model.get("converged") is not True:
+        return None, f"{subject.id}: the fit did not converge"
+    cm = model.get("lengths_cm")
+    if not isinstance(cm, dict) or not all(
+            isinstance(cm.get(k), (int, float)) and 0 < cm[k] < math.inf for k in lengths):
+        return None, f"{subject.id}: the model's lengths are not usable"
+    return model, ""
+
+
+def person_folder(path: Path) -> Path | None:
+    """The individual's folder a file is directly in, None if it is not in one."""
+    folder = path.resolve().parent
+    if folder.parent == C.RECORDINGS_DIR.resolve() and _ID.fullmatch(folder.name):
+        return folder
+    return None
 
 
 def model_sources(subject: Subject) -> set[str]:

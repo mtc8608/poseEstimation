@@ -159,11 +159,15 @@ EMA_ALPHA = 0.1
 COLOUR_LEFT = (255, 128, 0)    # blue-ish: person's left side
 COLOUR_RIGHT = (0, 128, 255)   # orange: person's right side
 COLOUR_CENTRE = (0, 255, 0)    # green: nose, face midline, cross-body lines
+COLOUR_CORRECTED = (255, 0, 255)    # magenta: skeleton corrected by the body model
 COLOUR_TEXT = (255, 255, 255)  # white overlay text
 COLOUR_TEXT_BG = (0, 0, 0)     # black box behind the text
 
 JOINT_RADIUS_PX = 4   # radius of the dot drawn on each joint
-BONE_THICKNESS_PX = 2 # thickness of the line drawn for each bone
+BONE_THICKNESS_PX = 3 # thickness of the line drawn for each bone
+# Size of the corrected skeleton's lines and dots, and of the corrected curves' lines,
+# relative to the original's, which they are drawn on top of.
+CORRECTED_SCALE = 0.5
 FONT_SCALE = 0.6      # OpenCV Hershey font scale for the overlay text
 # endregion
 
@@ -242,6 +246,32 @@ ARM_JOINT_IDX = {
 # gap in the plots. Defaults to the drawing threshold; edited separately in
 # the Settings window.
 ARM_SCORE_THRESHOLD = DRAW_SCORE_THRESHOLD
+# Signals that can be plotted (lib/signals.py). Regions and categories in the order
+# of the picker: key -> name on screen.
+SIGNAL_REGIONS = {"centre": "Head and trunk", "left_arm": "Left arm",
+                  "right_arm": "Right arm", "left_leg": "Left leg",
+                  "right_leg": "Right leg"}
+SIGNAL_CATEGORIES = {"position": "Position", "speed": "Speed", "angle": "Angle",
+                     "state": "Model joint angle"}
+# One plot each, in this order.
+SIGNAL_QUANTITIES = ("x", "y", "z", "speed", "angle", "state")
+# The parts of a side that belong to its arm; the others belong to its leg.
+SIGNAL_ARM_PARTS = ("shoulder", "elbow", "forearm", "wrist", "hand")
+# A point between others, for the angles.
+SIGNAL_MID_POINTS = {"mid_hip": ("left_hip", "right_hip")}
+# Angle at the middle one of three points, unsigned, 180 degrees = straight.
+SIGNAL_ANGLES = {"neck": ("head", "neck", "mid_hip")}
+for _side in ("left", "right"):
+    for _joint, _ends in (("shoulder", ("hip", "elbow")), ("elbow", ("shoulder", "wrist")),
+                          ("wrist", ("elbow", "hand")), ("hip", ("shoulder", "knee")),
+                          ("knee", ("hip", "ankle")), ("ankle", ("knee", "foot"))):
+        SIGNAL_ANGLES[f"{_side}_{_joint}"] = (f"{_side}_{_ends[0]}", f"{_side}_{_joint}",
+                                              f"{_side}_{_ends[1]}")
+# A point below this score is missing: a gap in the original's curve.
+SIGNAL_SCORE_THRESHOLD = DRAW_SCORE_THRESHOLD
+# Frames are kept this many seconds beyond the plot window, so that the smoothing of
+# the speed does not restart at its left edge.
+PLOT_SMOOTHING_MARGIN_S = 1.0
 # EMA weight of the newest sample for the wrist speed (frame-to-frame speed
 # is noisy; positions and angles are not smoothed).
 SPEED_EMA_ALPHA = 0.3
@@ -252,6 +282,13 @@ PLOT_WINDOW_S = 10.0
 PLOT_REDRAW_EVERY = 15
 PLOT_FIGSIZE_IN = (12.0, 2.6)
 PLOT_DPI = 90
+# Line width of an original curve, points; a corrected one's is CORRECTED_SCALE of it.
+PLOT_LINE_WIDTH_PT = 2.4
+# Share of white mixed into the signal's colour for its original curve.
+PLOT_ORIGINAL_TINT = 0.5
+# Colours (RGB hex) that newly ticked signals get, in this order.
+PLOT_PALETTE = ("#1f77b4", "#ff7f0e", "#2ca02c", "#d62728", "#9467bd",
+                "#8c564b", "#e377c2", "#7f7f7f", "#bcbd22", "#17becf")
 # Matplotlib colours (RGB hex), matching the skeleton's BGR side colours.
 PLOT_COLOUR_LEFT = "#0080ff"
 PLOT_COLOUR_RIGHT = "#ff8000"
@@ -335,6 +372,11 @@ FIT_MIN_SCORE = 0.3        # points below this visibility are left out
 FIT_SD_POSE_DEG = {"trunk": 10.0, "knee_flexion": 20.0, "ankle_flexion": 15.0,
                    "ankle_inversion": 15.0, "neck": 20.0, "wrist": 25.0}
 FIT_SD_POSE_DEFAULT_DEG = 60.0
+
+# Inverse kinematics on the Live tab: steps per frame from the previous frame's pose,
+# and from the torso's place when there is none (first frame, person lost).
+IK_ITERATIONS = 5
+IK_START_ITERATIONS = 40
 # endregion
 
 

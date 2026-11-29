@@ -5,7 +5,7 @@ A small Tkinter window for the pose sandbox, with two tabs. Live:
 
     +-----------------------------------------------------------+
     |  [Capture]  [Load]  [Settings]  (o) MediaPipe ( ) MoveNet  |
-    |  ( ) YOLO   [x] Show skeleton   P001 ...                   |  controls
+    |  ( ) YOLO   [x] Show skeleton   [ ] Show corrected   P001  |  controls
     +------------------------------+----------------------------+
     |                              |  arm table: wrist / elbow  |
     |  live video                  |  x, y, z, elbow angle,     |
@@ -71,6 +71,14 @@ What each control does
                          during the prompt, countdown and take.
     Show skeleton        show or hide the skeleton. The model keeps running
                          and recording either way.
+    Show corrected       show or hide the skeleton corrected by the individual's
+                         fitted body model (lib.kinematics.PoseSolver), in
+                         constants.COLOUR_CORRECTED. Display only: table, plots
+                         and files keep the raw pose. A take in an individual's
+                         folder uses that individual's model, everything else the
+                         active one's; a take with an info file uses its field of
+                         view. Red and disabled without a converged model, grey
+                         with the 2D models; the status line says why.
 
 Arm table and plots
     With MediaPipe both use world coordinates (metres, hips at the origin, y
@@ -117,7 +125,7 @@ from matplotlib.figure import Figure
 from matplotlib.backends.backend_tkagg import FigureCanvasTkAgg
 
 import constants as C
-from lib import subjects, video
+from lib import kinematics, subjects, video
 from lib.arm_metrics import ArmTracker
 from lib.models import load_model
 from lib.utils import Ema, draw_skeleton, open_camera, put_label, write_pose_row, write_rows
@@ -352,7 +360,14 @@ class PoseApp:
         self.plot_frozen = False
 
         # Smoothed readouts.
-        self.loop_fps, self.infer_ms = Ema(), Ema()
+        self.loop_fps, self.infer_ms, self.ik_ms = Ema(), Ema(), Ema()
+
+        # Corrected skeleton, see _find_body_model.
+        self.body_model = None      # kinematic_model block to use, or None
+        self.body_hfov = None       # field of view to use with it
+        self.body_reason = ""       # why there is no model to use
+        self.solver = None          # kinematics.PoseSolver, made when first needed
+        self.solver_key = None      # what it was made for
 
         # Tk needs a reference to the current image kept alive somewhere,
         # otherwise Python garbage-collects it and the label goes blank.
@@ -401,6 +416,11 @@ class PoseApp:
         self.show_skeleton = tk.BooleanVar(value=True)
         tk.Checkbutton(controls, text="Show skeleton", variable=self.show_skeleton) \
             .pack(side=tk.LEFT, padx=pad)
+        self.show_corrected = tk.BooleanVar(value=False)
+        self.chk_corrected = tk.Checkbutton(controls, text="Show corrected",
+                                            variable=self.show_corrected)
+        self.chk_corrected.pack(side=tk.LEFT, padx=pad)
+        self.grey = self.chk_corrected.cget("disabledforeground")
         self.active_label = tk.Label(controls, text="")
         self.active_label.pack(side=tk.LEFT, padx=pad)
 
@@ -435,6 +455,7 @@ class PoseApp:
         self.notebook.add(self.subjects_tab.frame, text="Individuals")
         self.current_tab = self.notebook.select()
         self.notebook.bind("<<NotebookTabChanged>>", self._on_tab_changed)
+        self._sync_buttons()
 
     # ------------------------------------------------------------------
     # Button handlers
@@ -463,6 +484,57 @@ class PoseApp:
         # A take holds one model.
         for btn in self.model_buttons:
             btn.config(state=tk.DISABLED if locked else tk.NORMAL)
+        self._find_body_model()
+        # Red without a usable model, grey when only the pose model is in the way.
+        self.chk_corrected.config(
+            state=tk.NORMAL if self._can_correct else tk.DISABLED,
+            disabledforeground=self.grey if self.body_model is not None else "red")
+
+    @property
+    def _can_correct(self) -> bool:
+        return self.body_model is not None and self.model_key == C.CALIB_MODEL
+
+    def _find_body_model(self):
+        """
+        The body model for the current source: that of the individual whose folder the
+        playing file is in, else the active individual's. Read once here, not per frame.
+        """
+        person, hfov = self.subjects_tab.active, C.CAMERA_HFOV_DEG
+        self.body_model, self.body_hfov = None, None
+        if self.file_clock is not None:
+            folder = subjects.person_folder(self.file_path)
+            if folder is not None:
+                person = subjects.load(folder)
+            try:
+                info = subjects.info(self.file_path.parent, self.file_path.stem)
+            except (OSError, ValueError) as err:
+                self.body_reason = str(err)
+                return
+            hfov = info.get("camera_hfov_deg") or hfov
+        self.body_model, self.body_reason = subjects.usable_model(person, kinematics.LENGTHS)
+        self.body_hfov = hfov
+
+    def _correct(self, res, w, h):
+        """(corrected pose or None, text for the status line) of a frame."""
+        if not self._can_correct:
+            reason = self.body_reason or f"needs {C.POSE_MODELS[C.CALIB_MODEL]}"
+            return None, f"   corrected: {reason}"
+        if not self.show_corrected.get():
+            self.solver = None       # its pose would be out of date when shown again
+            return None, ""
+        key = (self.body_model, self.body_hfov, w, h)
+        try:
+            if self.solver is None or self.solver_key != key:
+                self.solver = kinematics.PoseSolver(self.body_model, w, h, self.body_hfov)
+                self.solver_key = key
+                self.ik_ms.value = None
+            corrected = self.solver.solve(res)
+        except Exception as err:     # must not stop the loop or a take: skip the overlay
+            self.solver = None
+            return None, f"   corrected: failed ({err})"
+        if corrected is None:
+            return None, ""
+        return corrected, f"   IK {self.ik_ms.update(corrected.infer_ms):4.1f} ms"
 
     @property
     def model(self):
@@ -484,6 +556,8 @@ class PoseApp:
         self.unit = self.model.unit
         self.infer_ms.value = None
         self.arm_tracker.reset()     # no speed across a model switch
+        self.solver = None           # nor a pose
+        self._sync_buttons()
         self.table.set_unit(self.unit)
         if self.cap is not None and not self.plot_frozen:    # a frozen plot keeps its take
             self.plot.clear(0.0 if self.file_clock is not None else time.perf_counter(),
@@ -492,6 +566,8 @@ class PoseApp:
     def _active_changed(self):
         active = self.subjects_tab.active if self.subjects_tab is not None else None
         self.active_label.config(text=active.label if active else "No individual selected")
+        if self.subjects_tab is not None:
+            self._sync_buttons()
 
     def _play_take(self, path: Path):
         """Show the Live tab and play a take on it, without opening the camera first."""
@@ -603,6 +679,7 @@ class PoseApp:
         self.frame_idx = 0
         self.t_prev = None
         self.arm_tracker.reset()     # no speed across a source switch
+        self.solver = None           # nor a pose
         self._sync_buttons()
         self._schedule_tick()
 
@@ -695,8 +772,8 @@ class PoseApp:
             cap.release()
             self.status_rec.config(text=f"Could not open {path.name}")
             return
-        self._start_source(cap, FileClock(path, cap.get(cv2.CAP_PROP_FPS)))
         self.file_path = path
+        self._start_source(cap, FileClock(path, cap.get(cv2.CAP_PROP_FPS)))
         self.file_t_start = None     # set when the first frame is read
         self.plot_frozen = False
         self.plot.clear(0.0, self.unit)   # plot time is the file's own time
@@ -850,6 +927,9 @@ class PoseApp:
                            res.raw, self.model.joint_names, w, h)
             self.rec_frames += 1
 
+        # --- corrected pose, for display only -------------------------------
+        corrected, ik_text = self._correct(res, w, h)
+
         # --- timing --------------------------------------------------------
         if self.t_prev is not None and t_now > self.t_prev:
             self.loop_fps.update(1.0 / (t_now - self.t_prev))
@@ -866,7 +946,7 @@ class PoseApp:
                 self.plot.redraw()
 
         # --- compose and show the video ------------------------------------
-        shown = self._compose(frame, res)
+        shown = self._compose(frame, res, corrected)
         if self.countdown_end is not None:
             remaining = self.countdown_end - t_now
             self._draw_countdown(shown, math.ceil(remaining), C.COLOUR_TEXT)
@@ -880,7 +960,7 @@ class PoseApp:
         # --- status lines --------------------------------------------------
         perf = (f"loop {self.loop_fps.value or 0:5.1f} fps   "
                 f"{C.POSE_MODELS[self.model_key]} {self.infer_ms.value:5.1f} ms"
-                f"{'' if res.found else ' (no pose)'}")
+                f"{'' if res.found else ' (no pose)'}{ik_text}")
         self.status_perf.config(text=perf)
         if self.file_clock is not None:
             self.status_rec.config(
@@ -893,11 +973,13 @@ class PoseApp:
 
         self._schedule_tick()
 
-    def _compose(self, frame, res):
+    def _compose(self, frame, res, corrected):
         """The image to display. Drawn on a copy: the original is recorded."""
         img = frame.copy()
         if self.show_skeleton.get():
             draw_skeleton(img, res, C.POINT_NAMES, C.POINT_EDGES)
+        if corrected is not None:
+            draw_skeleton(img, corrected, C.POINT_NAMES, C.POINT_EDGES, C.COLOUR_CORRECTED)
         # Mirror after drawing (skeleton stays on the body), before the text
         # (text stays readable).
         if C.UI_MIRROR:

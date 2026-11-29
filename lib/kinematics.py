@@ -9,6 +9,7 @@ The kinematic body model of a person and the fit of their body lengths:
     DepthTask        mink task: MediaPipe depth relative to the hips
     clamp            put a configuration inside the joint limits
     to_state         configuration -> the values of constants.STATE_COLUMNS
+    PoseSolver       corrects MediaPipe's poses with a person's fitted model
     read_take        the calibration frames of a raw CSV
     fit              lengths of a person from calibration takes, as ratios
     comparison       a fitted model next to the literature
@@ -26,6 +27,7 @@ No user interface here, and no file is written. Fixed values are in constants.py
 
 import csv
 import math
+import time
 from datetime import datetime
 from functools import lru_cache
 from pathlib import Path
@@ -35,6 +37,7 @@ import mujoco
 import numpy as np
 
 import constants as C
+from lib.models import PoseResult, to_common
 
 SIDES = ("left", "right")
 
@@ -514,6 +517,84 @@ def _init_root(body: Body, frame: Frame, camera: Camera):
 
 
 # ----------------------------------------------------------------------------
+# Pose of a frame, the lengths fixed
+# ----------------------------------------------------------------------------
+class _Ik:
+    """Inverse kinematics by mink, for one body and camera."""
+
+    def __init__(self, body: Body, camera: Camera):
+        self.body = body
+        self.reprojection, self.depth = ReprojectionTask(body, camera), DepthTask(body)
+        self.tasks = [self.reprojection, self.depth, mink.DampingTask(body.model, cost=0.1)]
+        self.limits = [mink.ConfigurationLimit(body.model), SwingTwistLimit(body)]
+
+    def solve(self, frame, q, iterations):
+        """Pose of a frame, starting from q."""
+        config = mink.Configuration(self.body.model, q)
+        self.reprojection.frame = self.depth.frame = frame
+        for _ in range(iterations):
+            try:
+                v = mink.solve_ik(config, self.tasks, 1.0, "daqp",
+                                  damping=1e-2, limits=self.limits)
+            except mink.NoSolutionFound:
+                break
+            v = np.clip(v, -0.3, 0.3)          # the problem is only locally linear
+            config.update(clamp(self.body, self.body.integrate(config.q, v)))
+        return config.q.copy()
+
+
+class PoseSolver:
+    """
+    Corrects MediaPipe's poses with a person's fitted model: each is replaced by the
+    pose of the model that fits it best, so bone lengths are constant and joints stay
+    within their limits. Frames must come in order; each starts from the one before.
+    """
+
+    def __init__(self, model: dict, w: int, h: int, hfov_deg: float):
+        """model: a kinematic_model block; w, h: frame size in pixels."""
+        self.size = np.array([w, h])
+        self.camera = Camera(w, h, hfov_deg)
+        self.body = Body({k: model["lengths_cm"][k] / 100 for k in LENGTHS})
+        self._ik = _Ik(self.body, self.camera)
+        self.q = None       # pose of the previous frame, None to start afresh
+
+    def reset(self):
+        self.q = None
+
+    def solve(self, res: PoseResult) -> PoseResult | None:
+        """
+        The corrected pose of a MediaPipe result, None if there is nothing to correct.
+        All its points have score 1: the model also places the joints that are hidden.
+        World coordinates are the model's metres relative to the mid-hip, with
+        MediaPipe's axes; state holds its joint angles.
+        """
+        start = time.perf_counter()
+        idx = [C.MP_JOINT_NAMES.index(name) for name in SITES]
+        if not res.found or res.raw.world is None:
+            self.reset()
+            return None
+        frame = Frame(res.raw.xy_norm[idx].astype(float) * self.size,
+                      res.raw.world[idx].astype(float), res.raw.score[idx])
+        if self.q is None:
+            q = self._ik.solve(frame, _init_root(self.body, frame, self.camera),
+                               C.IK_START_ITERATIONS)
+        else:
+            q = self._ik.solve(frame, self.q, C.IK_ITERATIONS)
+        if not np.isfinite(q).all():
+            self.reset()
+            return None
+        self.q = q
+        p = self.body.points(q)
+        uv, _ = self.camera.project(p)
+        angles = to_state(self.body, q)
+        ms = (time.perf_counter() - start) * 1000
+        out = to_common(PoseResult(uv / self.size, np.ones(len(SITES)), infer_ms=ms,
+                                   world=p - p[_HIPS].mean(axis=0)), SITES, *self.size)
+        out.state = np.array([angles[c] for c in C.STATE_COLUMNS[7:]])
+        return out
+
+
+# ----------------------------------------------------------------------------
 # State columns
 # ----------------------------------------------------------------------------
 def to_state(body: Body, q) -> dict:
@@ -764,22 +845,6 @@ class _Fit:
         return step, [-(solved[:, -1] + solved[:, :-1] @ step) for solved in blocks], s
 
 
-def _first_pose(body, frame, camera, q, iterations):
-    """Pose of a frame with the lengths fixed, by mink, starting from q."""
-    config = mink.Configuration(body.model, q)
-    reprojection, depth = ReprojectionTask(body, camera), DepthTask(body)
-    damping_task = mink.DampingTask(body.model, cost=0.1)
-    reprojection.frame = depth.frame = frame
-    limits = [mink.ConfigurationLimit(body.model), SwingTwistLimit(body)]
-    for _ in range(iterations):
-        try:
-            v = mink.solve_ik(config, [reprojection, depth, damping_task], 1.0, "daqp",
-                              damping=1e-2, limits=limits)
-        except mink.NoSolutionFound:
-            break
-        v = np.clip(v, -0.3, 0.3)          # the problem is only locally linear
-        config.update(clamp(body, body.integrate(config.q, v)))
-    return config.q.copy()
 
 
 def fit(takes, height_cm: float | None, sex, hfov_deg: float | None = None):
@@ -803,9 +868,11 @@ def fit(takes, height_cm: float | None, sex, hfov_deg: float | None = None):
         frame, camera, _ = item
         fresh = previous is None or camera is not previous
         q = _init_root(body, frame, camera) if fresh else qs[-1]
-        q = _first_pose(body, frame, camera, q, 40 if fresh else 15)
+        if fresh:
+            ik = _Ik(body, camera)
+        q = ik.solve(frame, q, 40 if fresh else 15)
         if not fresh:                       # a bad start must not be carried along
-            other = _first_pose(body, frame, camera, _init_root(body, frame, camera), 40)
+            other = ik.solve(frame, _init_root(body, frame, camera), 40)
             q = min((q, other), key=lambda v: problem.frame_cost(v, item))
         previous = camera
         qs.append(q)
