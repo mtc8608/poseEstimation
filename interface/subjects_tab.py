@@ -45,6 +45,15 @@ def _text(value) -> str:
     return str(value)
 
 
+def _fit_state(model) -> str:
+    """Whether a fitted model is accepted, how close it is, and whether it was cut off."""
+    text = "Not accepted" if subjects.fit_problem(model) else "Accepted"
+    rms, worst = model.get("rms_percent"), model.get("worst_percent")
+    if all(isinstance(v, (int, float)) for v in (rms, worst)):
+        text += f": {rms:.1f}% of the torso off, worst frame {worst:.1f}%"
+    return text + ("" if model.get("converged", True) else "   (stopped at the step limit)")
+
+
 class ModelTable:
     """
     The body lengths as a grid: fitted value, literature, how far apart they are, and
@@ -132,7 +141,7 @@ class ModelTable:
             scale = row["body_cm"] if self.absolute else 1.0
             number = "{:.1f}" if self.absolute else "{:.3f}"
             self._put(length, "fit", f"{number} ± {number}".format(
-                row["ratio"] * scale, row["ratio_sd"] * scale))
+                row["ratio"] * scale, row["sd_cm"] if self.absolute else row["ratio_sd"]))
             self._put(length, "lit", "none" if lit is None else
                       f"{number} ± {number}".format(lit * scale, row["lit_sd"] * scale))
             if lit is not None:
@@ -149,11 +158,13 @@ class ModelTable:
         sex = {"male": "men", "female": "women"}.get(model.get("sex"), "both sexes")
         source = {"height": "the height", "mediapipe": "MediaPipe's scale"}.get(
             model.get("body_source"), "the old fit")
-        state = "" if model.get("converged", True) else "   NOT CONVERGED"
+        state = _fit_state(model)
         self.note.config(text=(
             f"body = torso + thigh + shank, {body:.1f} cm from {source}   "
-            f"rms {model.get('rms_px', float('nan')):.2f} px{state}\n"
-            f"Literature: ANSUR II, {sex}, with the shoulder moved to the joint centre "
+            f"rms {model.get('rms_px', float('nan')):.2f} px\n{state}\n"
+            f"Literature: ANSUR II, {sex}"
+            + (f" of {model['height_cm']:g} cm" if model.get("body_source") == "height" else "")
+            + ", with the shoulder moved to the joint centre "
             f"(an assumption). Red: |z| > {C.Z_WARN:g}"))
 
 
@@ -715,7 +726,7 @@ class FitWindow(ProgressWindow):
         self.status.config(text=f"rms {model['rms_px']:.2f} px   tilt {model['tilt_deg']:.1f}°   "
                                 "field of view "
                                 + ", ".join(f"{a:g}°" for a in model["take_hfov_deg"])
-                                + ("" if model["converged"] else "   NOT CONVERGED"))
+                                + f"\n{_fit_state(model)}")
         self.table.show(model, subjects.typed_lengths(self.person.data))
         self.btn_save.config(state=tk.NORMAL)
 

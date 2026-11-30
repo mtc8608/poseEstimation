@@ -15,7 +15,7 @@ The kinematic body model of a person and the fit of their body lengths:
     correct_take     corrects a whole take, with what comes after each frame too
     body_relative    a corrected pose seen from the torso
     read_take        the calibration frames of a raw CSV
-    fit              lengths of a person from calibration takes, as ratios
+    fit              lengths of a person from calibration takes, at the typed height
     comparison       a fitted model next to the literature
 
 World axes are the camera's: metres, x right, y down, z away from the camera.
@@ -29,6 +29,7 @@ bone, the swing a rotation vector perpendicular to it.
 No user interface here, and no file is written. Fixed values are in constants.py.
 """
 
+import copy
 import csv
 import math
 import time
@@ -1219,6 +1220,38 @@ for _part_name in ("thigh", "shank"):
         _BODY[LENGTHS.index(f"{_part_name}_{_side}")] = 0.5
 
 
+# From the soles to the ears, standing: body, and the ankles and neck at its ends.
+_TO_EARS = _BODY.copy()
+for _part_name in ("ankle_height", "neck"):
+    _TO_EARS[LENGTHS.index(_part_name)] = 1
+
+
+def _typed(height_cm, sex):
+    """
+    (body, its SD, soles to ears) in metres of a person of this height. The literature
+    gives body and the part of the height that is above the ears.
+    """
+    height = height_cm / 100
+    mean, sd = _reference("body", "stature", sex)
+    crown = mean * (_reference("stature", "body", sex)[0]
+                    - _reference("acromialheight", "body", sex)[0]
+                    - _reference("neck", "body", sex)[0])
+    off = C.ACROMION_OFFSET_RATIO
+    return height * mean * (1 - off), height * sd * (1 - off), height * (1 - crown)
+
+
+def _torso_px(frame):
+    """Length of the torso in the image."""
+    at = {name: frame.px[SITES.index(name)] for name in SITES}
+    return np.linalg.norm(at["left_shoulder"] + at["right_shoulder"]
+                          - at["left_hip"] - at["right_hip"]) / 2
+
+
+def _rms(values) -> float:
+    """Root mean square, 0 of none."""
+    return float(np.sqrt(np.mean(np.square(values)))) if len(values) else 0.0
+
+
 def _seen_body(takes):
     """body in MediaPipe's own metres: the median over the frames."""
     def at(frame, name):
@@ -1239,6 +1272,8 @@ def comparison(model: dict) -> list[dict]:
     One dict per length of a kinematic_model block: key, ratio and cm with their
     SDs, the literature's ratio (lit, lit_sd; None if it has none) and z, the
     difference in SDs of the two together. Models without ratios are converted.
+    With a typed height, the literature is that of a person of this height: its
+    centimetres, divided by this person's body.
     """
     cm = model["lengths_cm"]
     keys = [k for k in LENGTHS if k in cm]
@@ -1249,12 +1284,16 @@ def comparison(model: dict) -> list[dict]:
         known = literature(model.get("sex"))
     except (OSError, KeyError, ValueError):
         known = {}
+    sd_cm, scale = {k: sds[k] * body for k in keys}, 1.0
+    if known and model.get("body_source") == "height":
+        sd_cm = model["sd_cm"]
+        scale = 100 * _typed(model["height_cm"], model.get("sex"))[0] / body
     rows = []
     for k in keys:
-        lit, lit_sd = known.get(k, (None, None))
-        z = None if lit is None else (ratios[k] - lit) / math.hypot(lit_sd, sds[k])
+        lit, lit_sd = (v if v is None else v * scale for v in known.get(k, (None, None)))
+        z = None if lit is None else (cm[k] / body - lit) / math.hypot(lit_sd, sd_cm[k] / body)
         rows.append({"key": k, "ratio": ratios[k], "ratio_sd": sds[k], "cm": cm[k],
-                     "sd_cm": sds[k] * body, "lit": lit, "lit_sd": lit_sd, "z": z,
+                     "sd_cm": sd_cm[k], "lit": lit, "lit_sd": lit_sd, "z": z,
                      "body_cm": body})
     return rows
 
@@ -1264,12 +1303,15 @@ class _Fit:
 
     def __init__(self, takes, sex, hfov_deg):
         self.items = []         # (frame, camera, weight of the data terms)
+        self.torso_px = []      # of each: the median in its take
         for take in takes:
             camera = Camera(take.w, take.h, take.hfov_deg or hfov_deg)
             weight = math.sqrt(min(1.0, C.FIT_EFFECTIVE_FRAMES / len(take.frames)))
             self.items += [(frame, camera, weight) for frame in take.frames]
-        # Images do not show the scale, and the result is only used as ratios: the
-        # scale is MediaPipe's, so that its depths fit, and is held there.
+            torso = float(np.median([_torso_px(frame) for frame in take.frames]))
+            self.torso_px += [max(torso, 1.0)] * len(take.frames)
+        # Images do not show the scale. It is MediaPipe's, so that its depths fit, and
+        # is held there; to_height changes it.
         self.scale = _seen_body(takes)
         priors = np.array([length_priors(sex)[k] for k in LENGTHS])
         self.prior, self.prior_sd = (priors * self.scale).T
@@ -1281,6 +1323,34 @@ class _Fit:
             row = np.zeros(len(LENGTHS))
             row[LENGTHS.index(f"{part}_left")], row[LENGTHS.index(f"{part}_right")] = 1, -1
             self.linear.append((row, 0.0, C.SD_LEFT_RIGHT_RATIO * self.scale))
+
+    def to_height(self, height_cm, sex, x, qs):
+        """
+        Change to the scale of a person of this height, and from now on hold the height.
+        body is then only drawn to the literature's. Returns x and qs at that scale: the
+        pose as seen in the images is the same.
+        """
+        body, body_sd, ears = _typed(height_cm, sex)
+        k = body / self.scale
+        items = []
+        for frame, camera, weight in self.items:
+            frame = copy.copy(frame)
+            frame.world = frame.world * k
+            items.append((frame, camera, weight))
+        self.items = items
+        self.prior, self.prior_sd = self.prior * k, self.prior_sd * k
+        self.linear = [(_BODY, body, body_sd), (_TO_EARS, ears, C.SD_HEIGHT_RATIO * ears)] + [
+            (row, target * k, sd * k) for row, target, sd in self.linear[1:]]
+        self.scale = body
+        return self.scaled(ears / (_TO_EARS @ x), x, qs)
+
+    @staticmethod
+    def scaled(k, x, qs):
+        """x and qs, k times as large and as far from the camera."""
+        out = [q.copy() for q in qs]
+        for q in out:
+            q[:3] *= k
+        return x * k, out
 
     def length_terms(self, x):
         """Residual and Jacobian of everything that only involves the lengths."""
@@ -1295,6 +1365,53 @@ class _Fit:
         frame, camera, weight = item
         prior, _ = _pose_prior(self.body, q)
         return weight ** 2 * (_data_cost(self.body.points(q), frame, camera) + prior @ prior)
+
+    def errors(self, q, i):
+        """How far off the points of frame i are in the image, pixels."""
+        frame, camera, _ = self.items[i]
+        uv, _ = camera.project(self.body.points(q))
+        return np.linalg.norm(uv - frame.px, axis=1)[frame.weight > 0]
+
+    def is_bad(self, q, i):
+        """Is q not the pose that frame i shows?"""
+        return _rms(self.errors(q, i)) > C.FIT_RETRY_PERCENT / 100 * self.torso_px[i]
+
+    def _best(self, ik, i, q, guesses):
+        """The cheapest pose of frame i: q, or one reached from the guesses."""
+        item = self.items[i]
+        cost = self.frame_cost(q, item)
+        for guess in guesses:
+            new = ik.solve(item[0], guess, C.IK_START_ITERATIONS)
+            new_cost = self.frame_cost(new, item)
+            if new_cost < cost:
+                q, cost = new, new_cost
+        return q
+
+    def from_raised(self, ik, i, q):
+        """The same, the guesses being q with raised arms."""
+        for side in SIDES:
+            q = self._best(ik, i, q, _raised(self.body, q, side))
+        return q
+
+    def retry(self, x, qs):
+        """
+        The poses, the bad ones replaced by the best reached from the good frames beside
+        them in the take, or else from raised arms; and whether any was replaced.
+        """
+        self.body.set_lengths(x)
+        bad = [self.is_bad(q, i) for i, q in enumerate(qs)]
+        out = list(qs)
+        for i in np.flatnonzero(bad):
+            camera = self.items[i][1]        # each take has its own
+            good = [k for k, item in enumerate(self.items) if item[1] is camera and not bad[k]]
+            n = C.FIT_START_FRAMES
+            before = [k for k in good if k < i]
+            beside = before[max(len(before) - n, 0):] + [k for k in good if k > i][:n]
+            ik = _Ik(self.body, camera)
+            out[i] = self._best(ik, i, qs[i], [qs[k] for k in beside])
+            if self.is_bad(out[i], i):
+                out[i] = self.from_raised(ik, i, out[i])
+        return out, any(a is not b for a, b in zip(out, qs))
 
     def cost(self, x, qs):
         self.body.set_lengths(x)
@@ -1339,6 +1456,83 @@ class _Fit:
         return step, [-(solved[:, -1] + solved[:, :-1] @ step) for solved in blocks], s
 
 
+def _descend(problem: _Fit, x, qs, steps: int, damping: float):
+    """
+    Generator of the lengths, the poses, whether the cost stopped falling, and the
+    damping, after each step.
+    """
+    body = problem.body
+    cost = problem.cost(x, qs)
+    for _ in range(steps):
+        improved = False
+        for _ in range(8):
+            step, dqs, _ = problem.normal(x, qs, damping)
+            new_x = np.maximum(x + np.clip(step, -0.05, 0.05), 0.01)
+            new_qs = [clamp(body, body.integrate(q, np.clip(dq, -0.5, 0.5)))
+                      for q, dq in zip(qs, dqs)]
+            new_cost = problem.cost(new_x, new_qs)
+            if new_cost < cost:
+                improved, gain = True, (cost - new_cost) / cost
+                x, qs, cost = new_x, new_qs, new_cost
+                damping = max(damping / 5, 1e-7)
+                break
+            damping = min(damping * 5, 1e6)
+        converged = bool(not improved or gain < 1e-6)
+        yield x, qs, converged, damping
+        if converged:
+            break
+
+
+def _halton(i: int, base: int) -> float:
+    """Number i (from 1) of a sequence that fills 0 to 1 evenly, however many are taken."""
+    out, share = 0.0, 1.0
+    while i:
+        share /= base
+        i, digit = divmod(i, base)
+        out += share * digit
+    return out
+
+
+def _raised(body: Body, q, side):
+    """q with the arm of a side raised, in C.FIT_START_RAISED ways."""
+    ball = next(b for b in body.balls if b.name == f"{side}_shoulder")
+    arm = tuple(f"{side}_{joint}" for joint in ("elbow", "forearm", "wrist"))
+    ranges = (C.FIT_RAISED_DEG, C.FIT_RAISED_DIRECTIONS_DEG, C.FIT_RAISED_TWISTS_DEG)
+    for i in range(1, C.FIT_START_RAISED + 1):
+        elevation, direction, twist = (math.radians(lo + (hi - lo) * _halton(i, base))
+                                       for (lo, hi), base in zip(ranges, (2, 3, 5)))
+        out = q.copy()
+        out[ball.qadr:ball.qadr + 4] = ball.quat(np.array(
+            [elevation * math.cos(direction), elevation * math.sin(direction), twist]))
+        for h, adr in zip(body.hinges, body.hinge_q):
+            if body.model.joint(h).name.startswith(arm):
+                out[adr] = 0.0
+        yield clamp(body, out)
+
+
+def _stage(problem: _Fit, x, qs, start: float, end: float, retries: int = 0):
+    """
+    Generator: yields (fraction done, text), from start to end, and finally returns the
+    lengths, the poses and whether the cost stopped falling, after C.FIT_ITERATIONS steps
+    at most. The bad frames get other poses to start from up to retries times, with half
+    of the steps that are left before each.
+    """
+    done, damping, converged = 0, 1e-2, False
+    while done < C.FIT_ITERATIONS:
+        left = C.FIT_ITERATIONS - done
+        steps = math.ceil(left / 2) if retries else left
+        for x, qs, converged, damping in _descend(problem, x, qs, steps, damping):
+            done += 1
+            yield start + (end - start) * done / C.FIT_ITERATIONS, f"Lengths, step {done}"
+        changed = False
+        if retries:
+            retries -= 1
+            qs, changed = problem.retry(x, qs)
+        if changed:
+            converged, damping = False, 1e-2
+        elif converged:
+            break
+    return x, qs, converged
 
 
 def fit(takes, height_cm: float | None, sex, hfov_deg: float | None = None):
@@ -1347,8 +1541,9 @@ def fit(takes, height_cm: float | None, sex, hfov_deg: float | None = None):
     model as a dict of plain JSON values (the kinematic_model block of subject.json,
     without its version). ValueError when it cannot be fitted.
 
-    The ratios to body do not depend on the height, which only turns them into
-    the estimated centimetres; without it MediaPipe's own scale does.
+    With a height, the model is as tall as that, exactly, the literature adding what is
+    above the ears: the lengths are fitted at MediaPipe's scale, scaled to the height,
+    and fitted further with the height held. Without one the scale stays MediaPipe's.
     """
     if not takes:
         raise ValueError("no calibration take")
@@ -1368,45 +1563,33 @@ def fit(takes, height_cm: float | None, sex, hfov_deg: float | None = None):
         if not fresh:                       # a bad start must not be carried along
             other = ik.solve(frame, _init_root(body, frame, camera), 40)
             q = min((q, other), key=lambda v: problem.frame_cost(v, item))
+        if problem.is_bad(q, i):
+            q = problem.from_raised(ik, i, q)
         previous = camera
         qs.append(q)
         yield 0.3 * (i + 1) / n, f"Poses {i + 1} / {n}"
 
-    x, damping = problem.prior.copy(), 1e-2
-    cost = problem.cost(x, qs)
-    for k in range(C.FIT_ITERATIONS):
-        improved = False
-        for _ in range(8):
-            step, dqs, _ = problem.normal(x, qs, damping)
-            new_x = np.maximum(x + np.clip(step, -0.05, 0.05), 0.01)
-            new_qs = [clamp(body, body.integrate(q, np.clip(dq, -0.5, 0.5)))
-                      for q, dq in zip(qs, dqs)]
-            new_cost = problem.cost(new_x, new_qs)
-            if new_cost < cost:
-                improved, gain = True, (cost - new_cost) / cost
-                x, qs, cost = new_x, new_qs, new_cost
-                damping = max(damping / 5, 1e-7)
-                break
-            damping = min(damping * 5, 1e6)
-        yield 0.3 + 0.7 * (k + 1) / C.FIT_ITERATIONS, f"Lengths, step {k + 1}"
-        if not improved or gain < 1e-6:
-            break
+    split = 0.65 if height_cm else 1.0       # of the progress bar
+    x, qs, converged = yield from _stage(problem, problem.prior.copy(), qs, 0.3, split,
+                                         C.FIT_RETRY_ROUNDS)
+    if height_cm:
+        x, qs = problem.to_height(height_cm, sex, x, qs)
+        x, qs, converged = yield from _stage(problem, x, qs, split, 1.0)
+        ears = _typed(height_cm, sex)[2]
+        x, qs = problem.scaled(ears / (_TO_EARS @ x), x, qs)      # what is left, exactly
 
     body.set_lengths(x)
     _, _, info = problem.normal(x, qs, 0.0)
     size = float(_BODY @ x)
     ratios = x / size
     j = (np.eye(len(x)) - np.outer(ratios, _BODY)) / size     # d ratios / d lengths
-    sd = np.sqrt(np.diag(j @ np.linalg.inv(info) @ j.T))
-    if height_cm:
-        body_cm = (height_cm * _reference("body", "stature", sex)[0]
-                   * (1 - C.ACROMION_OFFSET_RATIO))
-    else:
-        body_cm = size * 100
-    errors = []
-    for q, (frame, camera, _) in zip(qs, problem.items):
-        uv, _ = camera.project(body.points(q))
-        errors.append(np.linalg.norm(uv - frame.px, axis=1)[frame.weight > 0])
+    cov = np.linalg.inv(info)
+    sd = np.sqrt(np.diag(j @ cov @ j.T))
+    body_cm = size * 100
+    # MediaPipe's scale is held, not known: it has no spread.
+    sd_cm = np.sqrt(np.diag(cov)) * 100 if height_cm else sd * body_cm
+    errors = [problem.errors(q, i) for i, q in enumerate(qs)]
+    percent = [100 / torso * e for e, torso in zip(errors, problem.torso_px)]
     # How far the pelvis is from upright, on average: camera tilt and lean together.
     down = np.mean([_rotate_y(q[3:7]) for q in qs], axis=0)
     tilt = math.degrees(math.atan2(down[2], down[1]))
@@ -1422,11 +1605,14 @@ def fit(takes, height_cm: float | None, sex, hfov_deg: float | None = None):
         "body_cm": round(float(body_cm), 2),
         "body_source": "height" if height_cm else "mediapipe",
         "lengths_cm": {k: round(float(v * body_cm), 2) for k, v in zip(LENGTHS, ratios)},
-        "sd_cm": {k: round(float(v * body_cm), 2) for k, v in zip(LENGTHS, sd)},
+        "sd_cm": {k: round(float(v), 2) for k, v in zip(LENGTHS, sd_cm)},
         "limits_deg": {k: list(v) for k, v in C.KIN_LIMITS_DEG.items()},
-        "rms_px": round(float(np.sqrt(np.mean(np.concatenate(errors) ** 2))), 2),
+        "rms_px": round(_rms(np.concatenate(errors)), 2),
+        # Of the torso's length in the image: all points, and those of the worst frame.
+        "rms_percent": round(_rms(np.concatenate(percent)), 2),
+        "worst_percent": round(max(map(_rms, percent)), 2),
         "tilt_deg": round(tilt, 1),
-        "converged": bool(not improved or gain < 1e-6),
+        "converged": converged,
     }
 
 

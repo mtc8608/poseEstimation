@@ -9,6 +9,15 @@ metadata:
 
 Status (2026-11-29): stages 1 and 2 coded and tested without a webcam; the webcam check of Capture is pending. At the gate: no model has been saved for P001, waiting for the user's tape measurements. Stage 3: display part coded 2026-11-29 (see below), webcam check pending; the CSV part is not started.
 
+## Rework of the fit (2026-11-30, coded, uncommitted when written)
+Replaces what the text below says about height, start poses and the gate.
+- **Height** (user: the model must have the typed height). Two stages: at MediaPipe's scale as before, then everything scaled to the height and fitted on with ankle + body + neck + ear-to-crown held at it. Ear-to-crown is ANSUR's average share. `body` varies around the literature's (SD of body/stature); fixing it pushed the gap into neck and ankle, and starting at the height got stuck (P004 9.5 px). The z column compares with the literature at the typed height. `sd_cm` then has the scale in it.
+- **Local minima**: P001's raised-arm frames were trapped. Bad frames (over `C.FIT_RETRY_PERCENT` of the torso) are started again from the nearest good frames and from raised arms (Halton-spread); either one alone was enough on P001 once the raised poses were spread evenly. Joint limits unchanged.
+- **Acceptance**: `rms_percent` <= 3 and `worst_percent` <= 6 of the torso's image length (`subjects.fit_problem`), from three people. `converged` is only a note; models without the numbers use it. P001 went from 17 px to 2.2 (1.4%).
+- **Settings, tab Fit**: steps per stage (150, no documented reason), starting frames and raised poses, both limits.
+- **Facing and tilt check**: holding turn or tilt up to 15 degrees off moves shoulder width <= 0.7 cm and torso <= 0.4 cm, so neither explains P001's shoulders (32.5 against 37.4 cm).
+- Refitting and saving is the user's; the saved models of P001, P003 and P004 are from the old fit.
+
 Deviations of stage 2 from the text below:
 - Height constraint on shoulder height (user approved): ANSUR acromial height, 82.0% of stature, minus `C.ACROMION_OFFSET_CM`, an unsourced 4 cm. No ear-to-vertex.
 - No camera tilt parameter (a free root already absorbs it) and no smoothness between frames (they are spread out): a weak pose prior (`C.FIT_SD_POSE_DEG`) settles twists and depth. The mean pelvis tilt is only reported.

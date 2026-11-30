@@ -74,7 +74,7 @@ What each control does
                          constants.COLOUR_CORRECTED, with thinner lines on top.
                          The pose is corrected whenever it can be, for the plots;
                          files keep the raw pose. The active individual's model
-                         is used. Red and disabled without a converged model,
+                         is used. Red and disabled without an accepted model,
                          grey with the 2D models; the status line says why.
 
 Signal picker and plots

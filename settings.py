@@ -86,6 +86,18 @@ FIELDS = [
     Field("Correction", "Smoothing (Replay)", "SMOOTH_ON", "bool"),
     Field("Correction", "Smoothing width (s)", "SMOOTH_SD_S", "float", 0.01, 2),
 
+    Field("Fit", "Steps at most, per stage", "FIT_ITERATIONS", "int", 10, 5000),
+    Field("Fit", "Starting poses: frames tried on each side", "FIT_START_FRAMES", "int", 0, 15),
+    Field("Fit", "Starting poses: raised-arm poses per arm", "FIT_START_RAISED", "int", 0, 500),
+    Field("Fit", "Frames used per take", "FIT_FRAMES", "int", 2, 300),
+    Field("Fit", "Image points may be off by (px)", "FIT_SD_PX", "float", 0.1, 100),
+    Field("Fit", "Depth may be off by (m)", "FIT_SD_DEPTH_M", "float", 0.005, 10),
+    Field("Fit", "Literature may be off by (share of body, extra)", "SD_ENDPOINT_RATIO", "float", 0, 0.5),
+    Field("Fit", "Shoulder below the acromion by (share of body)", "ACROMION_OFFSET_RATIO", "float", 0, 0.1),
+    Field("Fit", "Left and right may differ by (share of body)", "SD_LEFT_RIGHT_RATIO", "float", 0.0001, 0.5),
+    Field("Fit", "Accept up to: average error (% of torso)", "FIT_MAX_RMS_PERCENT", "float", 0.1, 50),
+    Field("Fit", "Accept up to: worst frame (% of torso)", "FIT_MAX_WORST_PERCENT", "float", 0.1, 100),
+
     Field("Capture", "Countdown (s)", "COUNTDOWN_S", "int", 0, 60),
     Field("Capture", "Take length (s)", "CAPTURE_DURATION_S", "float", 0.5, 3600),
     Field("Capture", "Red countdown at end (s)", "CAPTURE_HIGHLIGHT_S", "int", 0, 60),

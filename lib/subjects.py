@@ -11,6 +11,7 @@ individuals; there is no index file.
     create, save       write them
     save_model         writes a fitted kinematic model (lib.kinematics.fit)
     takes, take_files  an individual's recordings, and the files of one
+    fit_problem        why a fitted model is not accepted
     usable_model       the fitted model, or why it cannot be used
     person_folder      the individual's folder that a file is in
     model_sources      names of the takes the model was fitted from
@@ -252,9 +253,22 @@ def take_kind(name: str) -> str | None:
     return found[1] if found else None
 
 
+def fit_problem(model: dict) -> str:
+    """
+    Why a kinematic_model block is not accepted, "" if it is: it must be close enough to
+    the video, or, if it does not say how close it is, its fit must have converged.
+    """
+    rms, worst = model.get("rms_percent"), model.get("worst_percent")
+    if not all(isinstance(v, (int, float)) for v in (rms, worst)):
+        return "" if model.get("converged") is True else "the fit did not converge"
+    if rms <= C.FIT_MAX_RMS_PERCENT and worst <= C.FIT_MAX_WORST_PERCENT:
+        return ""
+    return f"the fit misses the video by {rms:.1f}% (worst frame {worst:.1f}%)"
+
+
 def usable_model(subject: Subject | None, lengths) -> tuple[dict | None, str]:
     """
-    The individual's kinematic model if its fit converged and it has these lengths;
+    The individual's kinematic model if its fit is accepted and it has these lengths;
     else None and the reason.
     """
     if subject is None:
@@ -264,8 +278,9 @@ def usable_model(subject: Subject | None, lengths) -> tuple[dict | None, str]:
     model = _model(subject.data)
     if not model:
         return None, f"{subject.id} has no fitted model"
-    if model.get("converged") is not True:
-        return None, f"{subject.id}: the fit did not converge"
+    problem = fit_problem(model)
+    if problem:
+        return None, f"{subject.id}: {problem}"
     cm = model.get("lengths_cm")
     if not isinstance(cm, dict) or not all(
             isinstance(cm.get(k), (int, float)) and 0 < cm[k] < math.inf for k in lengths):

@@ -411,8 +411,8 @@ KIN_LIMITS_DEG = {
 }
 
 # Literature lengths as ratios to body, the shoulder-to-ankle length (torso + thigh +
-# shank), made by artifacts/build_ratio_references.py. The fit and its comparison
-# with the literature only use ratios; centimetres are an estimate.
+# shank), made by artifacts/build_ratio_references.py. A typed height makes them
+# centimetres.
 RATIO_REFERENCES = PROJECT_DIR / "lib" / "posesandbox_ratio_references.csv"
 # The literature measures from the acromion, the model from the shoulder joint
 # centre. This much of body (about 4 cm) is taken off the torso, upper arm and
@@ -425,11 +425,26 @@ SD_ENDPOINT_RATIO = 0.02
 GUESSED_RATIOS = {"hip_width": (0.13, 0.03), "head_width": (0.11, 0.015),
                   "hand": (0.06, 0.015), "heel": (0.04, 0.02), "foot": (0.11, 0.03)}
 SD_LEFT_RIGHT_RATIO = 0.0075
+SD_HEIGHT_RATIO = 1e-4     # of the height, where one is typed: as good as fixed
 Z_WARN = 2.0     # a length further than this from the literature, in SDs, is marked
 
 FIT_FRAMES = 30            # spread frames used per take
 FIT_EFFECTIVE_FRAMES = 5   # independent frames that they are worth, per take
-FIT_ITERATIONS = 150       # at most
+FIT_ITERATIONS = 150       # at most, per stage
+# A model is used when its points are at most this far off in the image, % of the torso's
+# length there: all together, and those of the worst frame. From three people.
+FIT_MAX_RMS_PERCENT = 3.0
+FIT_MAX_WORST_PERCENT = 6.0
+# A frame whose points are further off than this gets other poses to start from: those of
+# the good frames nearest to it, and raised arms, spread over these ranges of elevation,
+# direction (0 forwards, 90 sideways) and twist, degrees.
+FIT_RETRY_PERCENT = 6.0
+FIT_RETRY_ROUNDS = 2       # at most
+FIT_START_FRAMES = 1       # nearest good frames tried, on each side
+FIT_START_RAISED = 27      # raised poses tried, per arm
+FIT_RAISED_DEG = (60, 165)
+FIT_RAISED_DIRECTIONS_DEG = (0, 90)
+FIT_RAISED_TWISTS_DEG = (-60, 60)
 FIT_SD_PX = 4.0            # of an image point
 FIT_SD_DEPTH_M = 0.10      # of a world z relative to the hips: weak on purpose
 FIT_HUBER = 2.0            # residual, in SDs, beyond which a point counts less
