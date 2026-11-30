@@ -409,7 +409,7 @@ KIN_LIMITS_DEG = {
 # Literature lengths as ratios to body, the shoulder-to-ankle length (torso + thigh +
 # shank), made by artifacts/build_ratio_references.py. The fit and its comparison
 # with the literature only use ratios; centimetres are an estimate.
-RATIO_REFERENCES = PROJECT_DIR / "artifacts" / "posesandbox_ratio_references.csv"
+RATIO_REFERENCES = PROJECT_DIR / "lib" / "posesandbox_ratio_references.csv"
 # The literature measures from the acromion, the model from the shoulder joint
 # centre. This much of body (about 4 cm) is taken off the torso, upper arm and
 # shoulder width, and added to the neck. No source: an assumption.
