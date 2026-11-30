@@ -16,6 +16,7 @@ from tkinter import colorchooser, ttk
 
 import constants as C
 from lib.signals import SIGNALS
+from interface.widgets import ScrollArea
 
 
 class SignalRow:
@@ -76,19 +77,8 @@ class SignalPicker:
     def _add_region(self, region, name):
         tab = tk.Frame(self.notebook)
         self.notebook.add(tab, text=name)
-        # Frames do not scroll, so the rows are in a frame inside a canvas.
-        canvas = tk.Canvas(tab, highlightthickness=0, height=C.PICKER_HEIGHT_PX)
-        bar = tk.Scrollbar(tab, command=canvas.yview)
-        bar.pack(side=tk.RIGHT, fill=tk.Y)
-        canvas.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
-        canvas.config(yscrollcommand=bar.set)
-        inside = tk.Frame(canvas, padx=C.UI_PADDING)
-        inside.columnconfigure(0, weight=1)
-        window = canvas.create_window(0, 0, window=inside, anchor="nw")
-        canvas.bind("<Configure>", lambda e: canvas.itemconfig(window, width=e.width))
-        inside.bind("<Configure>",
-                    lambda _e: canvas.config(scrollregion=canvas.bbox("all")))
-
+        area = ScrollArea(tab, C.PICKER_HEIGHT_PX, padx=C.UI_PADDING)
+        inside = area.inside
         bold = ("TkDefaultFont", 10, "bold")
         row = 0
         for category, title in C.SIGNAL_CATEGORIES.items():
@@ -103,20 +93,7 @@ class SignalPicker:
             for signal in signals:
                 self.rows[signal.id] = SignalRow(self, inside, row, signal)
                 row += 1
-        self._bind_wheel(canvas, inside)
-
-    @staticmethod
-    def _bind_wheel(canvas, inside):
-        """The wheel goes to the widget under it, so every one of a tab has this tag."""
-        def scroll(step):
-            if canvas.yview() != (0.0, 1.0):    # a canvas scrolls even if all is visible
-                canvas.yview_scroll(step, tk.UNITS)
-        tag = f"wheel{canvas}"
-        for event, step in (("<Button-4>", -1), ("<Button-5>", 1)):
-            canvas.bind_class(tag, event, lambda _e, n=step: scroll(n))
-        canvas.bind_class(tag, "<MouseWheel>", lambda e: scroll(-1 if e.delta > 0 else 1))
-        for widget in (canvas, inside, *inside.winfo_children()):
-            widget.bindtags((*widget.bindtags(), tag))
+        area.add_wheel(*inside.winfo_children())
 
     def set_selection(self, selection: dict):
         """Show a selection made elsewhere; on_change is not called."""

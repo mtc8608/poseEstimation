@@ -21,7 +21,6 @@ meanwhile. No user interface: the window asks for results() and events(). Fixed 
 in constants.py.
 """
 
-import csv
 import threading
 import time
 from collections import deque
@@ -35,7 +34,8 @@ import numpy as np
 import constants as C
 from lib.kinematics import Correction, PoseSolver
 from lib.models import PoseResult
-from lib.utils import Ema, write_pose_row, write_rows
+from lib.subjects import take_name
+from lib.utils import Ema, TakeWriter
 
 
 # ----------------------------------------------------------------------------
@@ -401,19 +401,11 @@ class _Files:
     def __init__(self, take: Take, image):
         self.take = take
         h, w = image.shape[:2]
-        stem = f"{take.kind}_{datetime.now():%Y%m%d_%H%M%S}"
+        stem = take_name(take.kind, datetime.now())
         path = take.folder / f"{stem}.csv"
-        self._csv = open(path, "x", newline="")      # never over an existing take
-        try:
-            self._raw = open(take.folder / f"{stem}{C.RAW_CSV_SUFFIX}", "x", newline="")
-        except OSError:
-            self._csv.close()
-            path.unlink(missing_ok=True)
-            raise
+        self._csvs = TakeWriter(path, take.folder / f"{stem}{C.RAW_CSV_SUFFIX}",
+                                "x")      # never over an existing take
         take.csv_path = path
-        self._pose_writer, self._raw_writer = csv.writer(self._csv), csv.writer(self._raw)
-        self._pose_writer.writerow(C.POSE_CSV_HEADER)
-        self._raw_writer.writerow(C.RAW_CSV_HEADER)
         video = take.folder / f"{stem}{C.VIDEO_EXT}"
         self._video = cv2.VideoWriter(str(video), cv2.VideoWriter_fourcc(*C.VIDEO_FOURCC),
                                       C.VIDEO_FPS, (w, h))
@@ -428,10 +420,7 @@ class _Files:
         t = packet.t - take.t_start      # seconds since this take started
         if self._video is not None:
             self._video.write(packet.image)     # raw BGR, unmirrored, no overlays
-        write_pose_row(self._pose_writer, take.frames, t, config.model_key, res, w, h)
-        if res.found:
-            write_rows(self._raw_writer, take.frames, t, config.model_key, res.raw,
-                       config.model.joint_names, w, h)
+        self._csvs.write(take.frames, t, config.model_key, res, config.model.joint_names, w, h)
         take.frames += 1
 
     def close(self):
@@ -439,7 +428,4 @@ class _Files:
             if self._video is not None:
                 self._video.release()    # finalises the .mp4 index
         finally:
-            try:
-                self._csv.close()
-            finally:
-                self._raw.close()
+            self._csvs.close()

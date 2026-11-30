@@ -3,11 +3,13 @@ lib/video.py
 
 Video files:
 
-    codec      name of a file's video codec
-    size       width and height of its frames, as read
-    frames     its frames with their times
-    convert    writes a copy in another format, optionally with something drawn on it
-    skeleton   draws the points of a take's CSV, for convert
+    open_capture  OpenCV's reader of a file
+    frame_step    seconds from a frame to the next, as far as the file tells
+    codec         name of a file's video codec
+    size          width and height of its frames, as read
+    frames        its frames with their times
+    convert       writes a copy in another format, optionally with something drawn on it
+    skeleton      draws the points of a take's CSV, for convert
 
 Frames are read with OpenCV, as everywhere else, so they are the frames the models
 see (turned upright if the file says so). Files are written with PyAV, because
@@ -25,7 +27,7 @@ import numpy as np
 
 import constants as C
 from lib.models import PoseResult
-from lib.utils import draw_skeleton
+from lib.utils import cell, draw_skeleton
 
 
 # ----------------------------------------------------------------------------
@@ -40,7 +42,8 @@ def codec(path: Path) -> str:
         raise ValueError(f"{path.name}: not a readable video ({err})") from None
 
 
-def _open(path: Path):
+def open_capture(path: Path):
+    """ValueError if it is not a readable video."""
     cap = cv2.VideoCapture(str(path), cv2.CAP_FFMPEG)
     if not cap.isOpened():
         cap.release()
@@ -48,9 +51,14 @@ def _open(path: Path):
     return cap
 
 
+def frame_step(fps: float) -> float:
+    """1 / fps, or that of constants.VIDEO_FPS if the file gives no usable fps."""
+    return 1 / (fps if np.isfinite(fps) and fps > 0 else C.VIDEO_FPS)
+
+
 def size(path: Path) -> tuple[int, int]:
     """(width, height); ValueError if the file has no frame that can be read."""
-    cap = _open(path)
+    cap = open_capture(path)
     try:
         ok, frame = cap.read()
     finally:
@@ -65,11 +73,10 @@ def frames(path: Path):
     Generator of (t_s, frame, fraction done); t_s is the file's own time, from 0 and
     always increasing. ValueError if no frame can be read.
     """
-    cap = _open(path)
+    cap = open_capture(path)
     try:
         total = cap.get(cv2.CAP_PROP_FRAME_COUNT)
-        fps = cap.get(cv2.CAP_PROP_FPS)
-        step = 1 / (fps if np.isfinite(fps) and fps > 0 else C.VIDEO_FPS)
+        step = frame_step(cap.get(cv2.CAP_PROP_FPS))
         first = last = None
         n = 0
         while True:
@@ -152,9 +159,6 @@ def skeleton(csv_path: Path):
     A draw function for convert: the skeleton of each frame, from the pose CSV of a
     take. OSError or ValueError if the file is missing or not in that layout.
     """
-    def cell(text):
-        return float(text) if text else np.nan
-
     results = []
     with open(csv_path, newline="") as f:
         reader = csv.DictReader(f)

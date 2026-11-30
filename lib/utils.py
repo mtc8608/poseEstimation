@@ -9,14 +9,20 @@ The general technical parts:
     draw_skeleton  draws bones and joints onto a frame
     put_label      writes readable text lines onto a frame
     Ema            exponential moving average for smoothed readouts
+    draw_poses     draws the original and the corrected skeleton
+    scaled         the steps of a generator as a part of a longer job
+    TakeWriter     writes the two CSVs of a take
     write_rows     appends one model's joints for one frame to the raw CSV
     write_pose_row appends the 18 points of one frame to the pose CSV
+    raw_rows       the rows of a raw CSV
+    cell           a number in one of its cells
 
 All fixed values come from constants.py.
 """
 
 from __future__ import annotations
 
+import csv
 import struct
 from typing import TYPE_CHECKING
 
@@ -131,6 +137,16 @@ def draw_skeleton(img: np.ndarray, res: PoseResult, names, edges, colour=None, s
                 cv2.circle(img, centre, radius, (0, 0, 0), 1, cv2.LINE_AA)   # outline
 
 
+def draw_poses(img: np.ndarray, original: PoseResult, corrected: PoseResult | None,
+               show_original: bool, show_corrected: bool):
+    """Draw the skeletons that are wanted onto img in place, the corrected one on top."""
+    if show_original:
+        draw_skeleton(img, original, C.POINT_NAMES, C.POINT_EDGES)
+    if corrected is not None and show_corrected:
+        draw_skeleton(img, corrected, C.POINT_NAMES, C.POINT_EDGES, C.COLOUR_CORRECTED,
+                      C.CORRECTED_SCALE)
+
+
 def put_label(img: np.ndarray, lines, origin=(10, 25)):
     """Write text lines with a dark backing box so they stay readable."""
     x, y = origin
@@ -161,8 +177,54 @@ class Ema:
 
 
 # ----------------------------------------------------------------------------
-# CSV dump
+# Long jobs
 # ----------------------------------------------------------------------------
+def scaled(steps, start, end):
+    """The steps of a generator between two fractions; returns what it returns."""
+    while True:
+        try:
+            done, text = next(steps)
+        except StopIteration as stop:
+            return stop.value
+        try:
+            yield start + (end - start) * done, text
+        except GeneratorExit:
+            steps.close()
+            raise
+
+
+# ----------------------------------------------------------------------------
+# CSV files
+# ----------------------------------------------------------------------------
+class TakeWriter:
+    """The two CSVs of a take. mode is that of open(); OSError if one cannot be opened."""
+
+    def __init__(self, pose_path, raw_path, mode: str):
+        self._files = [open(pose_path, mode, newline="")]
+        try:
+            self._files.append(open(raw_path, mode, newline=""))
+        except OSError:
+            self.close()
+            pose_path.unlink(missing_ok=True)
+            raise
+        self._pose, self._raw = map(csv.writer, self._files)
+        self._pose.writerow(C.POSE_CSV_HEADER)
+        self._raw.writerow(C.RAW_CSV_HEADER)
+
+    def write(self, frame_idx, t_s, model_name, res: PoseResult, joint_names, w, h):
+        """The rows of a frame, in both files."""
+        write_pose_row(self._pose, frame_idx, t_s, model_name, res, w, h)
+        if res.found:
+            write_rows(self._raw, frame_idx, t_s, model_name, res.raw, joint_names, w, h)
+
+    def close(self):
+        """Close both files, whatever the first one does."""
+        try:
+            self._files[0].close()
+        finally:
+            self._files[-1].close()
+
+
 def _field_cells(res: PoseResult, i, w, h) -> list[str]:
     """The cells of constants.POINT_FIELDS for joint i; empty where the model has none."""
     x_n, y_n = float(res.xy_norm[i, 0]), float(res.xy_norm[i, 1])
@@ -203,3 +265,27 @@ def write_pose_row(writer, frame_idx, t_s, model_name, res: PoseResult, w, h):
         else:
             row += [""] * len(C.POINT_FIELDS)
     writer.writerow(row + [""] * len(C.STATE_COLUMNS))
+
+
+def cell(text: str) -> float:
+    return float(text) if text else np.nan
+
+
+def raw_rows(path):
+    """
+    The rows of a raw CSV, read as they are asked for. At once ValueError if it is not
+    one, OSError if it cannot be read.
+    """
+    file = open(path, newline="")
+    reader = csv.DictReader(file)
+    try:
+        if reader.fieldnames != C.RAW_CSV_HEADER:
+            raise ValueError(f"{path.name}: not a raw CSV of a take")
+    except BaseException:
+        file.close()
+        raise
+
+    def rows():
+        with file:
+            yield from reader
+    return rows()

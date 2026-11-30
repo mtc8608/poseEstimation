@@ -257,6 +257,15 @@ BODY_VIEW_TRAIL_S = (2.0, 0.2, 10.0)         # length of the trails: at the star
 BODY_VIEW_TRAIL_PX = 2.0
 BODY_VIEW_MAX_SHAPES = 6000                  # drawn at most; longer trails are cut
 PLOT_CURSOR_FPS = 15      # the plots' cursor is moved at most this often while playing
+# The timeline (interface/video_tab.py), pixels: height, that of the strip with the chunks
+# below it, thickness of the bar, width of the handles and of the margins.
+TIMELINE_HEIGHT_PX = 24
+TIMELINE_CHUNKS_PX = 14
+TIMELINE_BAR_PX = 6
+TIMELINE_HANDLE_PX = 8
+TIMELINE_BAR_COLOUR = "#b0b0b0"
+TIMELINE_RANGE_COLOUR = "#1f77b4"
+TIMELINE_WHEEL_FRAMES = 5     # per step of the wheel
 # A frame up to this many ahead is reached by reading on, others by seeking.
 REPLAY_READ_ON_FRAMES = 12
 # A seek aims this many frames before the wanted one; the next if that failed.

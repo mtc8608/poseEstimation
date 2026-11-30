@@ -24,6 +24,8 @@ import numpy as np
 import constants as C
 from lib import kinematics
 from lib.models import PoseResult, load_model, to_common
+from lib.utils import cell, raw_rows, scaled
+from lib.video import frame_step, open_capture
 
 
 # ----------------------------------------------------------------------------
@@ -40,7 +42,7 @@ class FileClock:
     """
 
     def __init__(self, video_path: Path, fps: float):
-        self.fps = fps if np.isfinite(fps) and fps > 0 else C.VIDEO_FPS
+        self.step = frame_step(fps)
         known = {0: 0.0}   # frame -> t_s; a take starts at t_s = 0
         self.has_csv = False
         try:
@@ -58,7 +60,7 @@ class FileClock:
         last = len(self.times) - 1
         if frame_idx <= last:
             return float(self.times[frame_idx])
-        return float(self.times[last]) + (frame_idx - last) / self.fps
+        return float(self.times[last]) + (frame_idx - last) * self.step
 
 
 class FrameReader:
@@ -85,12 +87,9 @@ class FrameReader:
 
     def _open(self):
         self.close()
-        self._cap = cv2.VideoCapture(str(self.path), cv2.CAP_FFMPEG)
         self._next = 0         # number of the frame that is read next
         self._shown = None     # (number, frame) last given
-        if not self._cap.isOpened():
-            self.close()
-            raise ValueError(f"{self.path.name}: not a readable video")
+        self._cap = open_capture(self.path)
 
     def __len__(self):
         return len(self.ms)
@@ -115,10 +114,10 @@ class FrameReader:
     def times(self) -> np.ndarray:
         """Seconds from the first frame, always increasing."""
         t = (np.array(self.ms) - self.ms[0]) / 1000
-        fps = self.fps if np.isfinite(self.fps) and self.fps > 0 else C.VIDEO_FPS
+        step = frame_step(self.fps)
         for k in range(1, len(t)):
             if t[k] <= t[k - 1]:        # a file without usable times
-                t[k] = t[k - 1] + 1 / fps
+                t[k] = t[k - 1] + step
         return t
 
     def frame(self, i: int) -> np.ndarray:
@@ -170,27 +169,23 @@ def read_raw(path: Path, w: int, h: int) -> tuple[str, dict[int, PoseResult]]:
     (model key, frame number -> pose) of a raw CSV; frames without a person have none.
     ValueError if it is not a raw CSV of a take, OSError if it cannot be read.
     """
-    def cell(text):
-        return float(text) if text else np.nan
-
     key, found = None, {}
-    with open(path, newline="") as f:
-        reader = csv.DictReader(f)
-        if reader.fieldnames != C.RAW_CSV_HEADER:
-            raise ValueError(f"{path.name}: not a raw CSV of a take")
-        try:
-            for row in reader:
-                if key is None:
-                    key = row["model"]
-                    names = _JOINTS[key]
-                elif row["model"] != key:
-                    raise ValueError("more than one model")
-                joints = found.setdefault(int(row["frame"]), {})
-                joints[names.index(row["joint"])] = [cell(row[c]) for c in (
-                    "x_norm", "y_norm", "z_rel", "score",
-                    "world_x_m", "world_y_m", "world_z_m")]
-        except (KeyError, TypeError, ValueError) as err:
-            raise ValueError(f"{path.name}: {err}") from None
+    rows = raw_rows(path)
+    try:
+        for row in rows:
+            if key is None:
+                key = row["model"]
+                names = _JOINTS[key]
+            elif row["model"] != key:
+                raise ValueError("more than one model")
+            joints = found.setdefault(int(row["frame"]), {})
+            joints[names.index(row["joint"])] = [cell(row[c]) for c in (
+                "x_norm", "y_norm", "z_rel", "score",
+                "world_x_m", "world_y_m", "world_z_m")]
+    except (KeyError, TypeError, ValueError) as err:
+        raise ValueError(f"{path.name}: {err}") from None
+    finally:
+        rows.close()
     if key is None:
         raise ValueError(f"{path.name}: no poses")
     out = {}
@@ -276,13 +271,13 @@ def open_take(path: Path, model_key: str, body_model: dict | None, hfov: float, 
         except (OSError, ValueError):     # there is none that can be used
             source = C.POSE_MODELS[model_key]
             for_model = _run_model(reader, model_key, times)
-            results = yield from _scaled(for_model, 0.1, 0.5)
+            results = yield from scaled(for_model, 0.1, 0.5)
         unit = "m" if model_key == C.CALIB_MODEL else "px"
         corrected = [None] * len(results)
         if model_key != C.CALIB_MODEL:
             body_model, reason = None, f"needs {C.POSE_MODELS[C.CALIB_MODEL]}"
         if body_model is not None:
-            corrected = yield from _scaled(
+            corrected = yield from scaled(
                 correct(results, times, w, h, body_model, hfov, correction), 0.5, 1.0)
             reason = ""
         return ReplayTake(path, reader, source, model_key, unit, times, results, corrected,
@@ -290,17 +285,3 @@ def open_take(path: Path, model_key: str, body_model: dict | None, hfov: float, 
     except BaseException:        # also when the generator is closed
         reader.close()
         raise
-
-
-def _scaled(steps, start, end):
-    """The steps of a generator between two fractions; returns what it returns."""
-    while True:
-        try:
-            done, text = next(steps)
-        except StopIteration as stop:
-            return stop.value
-        try:
-            yield start + (end - start) * done, text
-        except GeneratorExit:
-            steps.close()
-            raise

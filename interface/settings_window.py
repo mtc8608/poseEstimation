@@ -11,12 +11,12 @@ from pathlib import Path
 from tkinter import colorchooser, filedialog, messagebox, ttk
 
 import settings
+from interface.widgets import Modal, check_form, clear_marks
 
-ERROR_BG = "#ffc9c9"   # background of a field that failed its check
 PAD = 6
 
 
-class SettingsWindow:
+class SettingsWindow(Modal):
     """
     on_saved(n) is called after a save, n being the number of changes that wait
     for the next launch. on_closed() is called whenever the window closes.
@@ -24,10 +24,7 @@ class SettingsWindow:
 
     def __init__(self, parent, on_saved, on_closed):
         self.on_saved, self.on_closed = on_saved, on_closed
-        self.win = tk.Toplevel(parent)
-        self.win.title("Settings")
-        self.win.transient(parent)
-        self.win.protocol("WM_DELETE_WINDOW", self.close)
+        super().__init__(parent, "Settings")      # not show(): the other windows go on
 
         self.vars = {}      # key -> StringVar or BooleanVar
         self.entries = {}   # key -> Entry (checkboxes have none)
@@ -99,8 +96,7 @@ class SettingsWindow:
 
     def _clear_errors(self):
         self.error.config(text="")
-        for entry in self.entries.values():
-            entry.config(bg="white", fg="black")
+        clear_marks(self.entries)
 
     def _browse(self, field):
         start = settings.PROJECT_DIR / Path(self.vars[field.key].get()).expanduser()
@@ -125,18 +121,13 @@ class SettingsWindow:
     def save(self):
         """Check every field; store them all, or mark the bad ones and stay open."""
         self._clear_errors()
-        values, errors = {}, []
-        for field in settings.FIELDS:
-            try:
-                values[field.key] = settings.parse(field, self.vars[field.key].get())
-            except ValueError as err:
-                errors.append((field, err))
-                self.entries[field.key].config(bg=ERROR_BG)
+        values, errors, text = check_form(
+            settings.FIELDS, settings.parse,
+            {key: var.get() for key, var in self.vars.items()}, self.entries)
         if errors:
-            field, err = errors[0]
-            more = f"   (+{len(errors) - 1} more)" if len(errors) > 1 else ""
-            self.error.config(text=f"{field.label}: {err}{more}")
-            self.notebook.select(self.tabs[field.tab])
+            self.error.config(text=text)
+            self.notebook.select(next(self.tabs[f.tab] for f in settings.FIELDS
+                                      if f.key in errors))
             return
         try:
             waiting = settings.save(values)
@@ -147,5 +138,5 @@ class SettingsWindow:
         self.on_saved(waiting)
 
     def close(self):
-        self.win.destroy()
+        super().close()
         self.on_closed()

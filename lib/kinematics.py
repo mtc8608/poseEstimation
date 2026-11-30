@@ -43,6 +43,7 @@ import numpy as np
 
 import constants as C
 from lib.models import PoseResult, to_common
+from lib.utils import raw_rows
 
 SIDES = ("left", "right")
 
@@ -1134,28 +1135,27 @@ def read_take(path) -> Take:
     index = {name: i for i, name in enumerate(SITES)}
     found = {}       # frame -> [px, world, score]
     sizes = []       # image size, from pixels / normalised
-    with open(path, newline="") as f:
-        reader = csv.DictReader(f)
-        if reader.fieldnames != C.RAW_CSV_HEADER:
-            raise ValueError(f"{path.name}: not a raw CSV of a take")
-        try:
-            for row in reader:
-                if row["model"] != C.CALIB_MODEL:
-                    raise ValueError(f"recorded with {row['model']}, not MediaPipe")
-                i = index.get(row["joint"])
-                if i is None:
-                    continue
-                px, world, score = found.setdefault(int(row["frame"]), (
-                    np.full((len(SITES), 2), np.nan), np.full((len(SITES), 3), np.nan),
-                    np.zeros(len(SITES))))
-                px[i] = float(row["x_px"]), float(row["y_px"])
-                world[i] = [float(row[f"world_{a}_m"]) for a in "xyz"]
-                score[i] = float(row["score"])
-                if abs(float(row["x_norm"])) > 0.1 and abs(float(row["y_norm"])) > 0.1:
-                    sizes.append((px[i, 0] / float(row["x_norm"]),
-                                  px[i, 1] / float(row["y_norm"])))
-        except (KeyError, TypeError, ValueError) as err:
-            raise ValueError(f"{path.name}: {err}") from None
+    rows = raw_rows(path)
+    try:
+        for row in rows:
+            if row["model"] != C.CALIB_MODEL:
+                raise ValueError(f"recorded with {row['model']}, not MediaPipe")
+            i = index.get(row["joint"])
+            if i is None:
+                continue
+            px, world, score = found.setdefault(int(row["frame"]), (
+                np.full((len(SITES), 2), np.nan), np.full((len(SITES), 3), np.nan),
+                np.zeros(len(SITES))))
+            px[i] = float(row["x_px"]), float(row["y_px"])
+            world[i] = [float(row[f"world_{a}_m"]) for a in "xyz"]
+            score[i] = float(row["score"])
+            if abs(float(row["x_norm"])) > 0.1 and abs(float(row["y_norm"])) > 0.1:
+                sizes.append((px[i, 0] / float(row["x_norm"]),
+                              px[i, 1] / float(row["y_norm"])))
+    except (KeyError, TypeError, ValueError) as err:
+        raise ValueError(f"{path.name}: {err}") from None
+    finally:
+        rows.close()
     good = [k for k, (px, world, _) in sorted(found.items())
             if np.isfinite(px).all() and np.isfinite(world).all()]
     if len(good) < 2 or not sizes:

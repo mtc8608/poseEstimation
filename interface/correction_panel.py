@@ -11,7 +11,7 @@ import tkinter as tk
 
 import constants as C
 import settings
-from interface.settings_window import ERROR_BG
+from interface.widgets import check_form, clear_marks
 from lib.kinematics import Correction
 
 FIELDS = [f for f in settings.FIELDS if f.tab == "Correction"]
@@ -38,7 +38,6 @@ class CorrectionPanel:
                 entry = tk.Entry(form, textvariable=var, width=9)
                 entry.grid(row=row, column=1, sticky="w")
                 self.entries[field.key] = entry
-                self.plain = entry.cget("bg")
             self.vars[field.key] = var
         self.error = tk.Label(self.frame, fg="red", anchor="w", justify=tk.LEFT, wraplength=330)
         self.error.pack(side=tk.TOP, fill=tk.X)
@@ -73,21 +72,16 @@ class CorrectionPanel:
 
     def _clear(self):
         self.error.config(text="")
-        for entry in self.entries.values():
-            entry.config(bg=self.plain)
+        clear_marks(self.entries)
 
     def values(self) -> dict | None:
-        """The checked values by field key, None if one is wrong, which is then marked."""
+        """The checked values by field key, None if any is wrong; those are marked."""
         self._clear()
-        out = {}
-        for field in FIELDS:
-            try:
-                out[field.key] = settings.parse(field, self.vars[field.key].get())
-            except ValueError as err:
-                self.entries[field.key].config(bg=ERROR_BG)
-                self.error.config(text=f"{field.label}: {err}")
-                return None
-        return out
+        values, errors, text = check_form(
+            FIELDS, settings.parse, {key: var.get() for key, var in self.vars.items()},
+            self.entries)
+        self.error.config(text=text)
+        return None if errors else values
 
     def correction(self) -> Correction | None:
         values = self.values()

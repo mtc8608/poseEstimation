@@ -18,20 +18,19 @@ forms.
                     calibration takes, shows them and saves them on request.
     ImportPrompt    modal window: kind, time and camera angle of a video to import.
     ExportPrompt    modal window: format of the exported videos.
-    ProgressWindow  modal window: runs an import or export.
     CapturePrompt   modal window: choose an individual, or add one by name, and
                     the kind of take (constants.TAKE_KINDS).
 """
 
 import shutil
 import tkinter as tk
-from datetime import datetime
 from pathlib import Path
 from tkinter import filedialog, messagebox, ttk
 
 import constants as C
 from lib import kinematics, subjects, video
-from interface.settings_window import ERROR_BG
+from interface.widgets import (Modal, ProgressWindow, RowList, TakeForm, check_form,
+                               clear_marks, radio_row, video_types)
 
 
 def _text(value) -> str:
@@ -207,7 +206,6 @@ class SubjectsTab:
                 box = ttk.Combobox(form, textvariable=var, values=("", *field.choices))
             else:
                 box = tk.Entry(form, textvariable=var)
-                self.entry_bg = box.cget("bg")
             box.grid(row=row, column=1, sticky="we")
             self.vars[field.key], self.inputs[field.key] = var, box
         tk.Label(form, text="Notes", anchor="w") \
@@ -235,32 +233,9 @@ class SubjectsTab:
 
         self.takes_label = tk.Label(right, anchor="w")
         self.takes_label.pack(side=tk.TOP, fill=tk.X)
-        self.take_buttons = {}      # name of a take -> its Play, Delete, Export
         table = tk.Frame(right, relief=tk.SUNKEN, borderwidth=1)
         table.pack(side=tk.TOP, fill=tk.BOTH, expand=True)
-        self.btn_edit.update_idletasks()
-        # Frames do not scroll, so the rows are in a frame inside a canvas.
-        self.canvas = tk.Canvas(table, highlightthickness=0,
-                                height=6 * self.btn_edit.winfo_reqheight())
-        bar = tk.Scrollbar(table, command=self.canvas.yview)
-        bar.pack(side=tk.RIGHT, fill=tk.Y)
-        self.canvas.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
-        self.canvas.config(yscrollcommand=bar.set)
-        self.takes = tk.Frame(self.canvas)
-        self.takes.columnconfigure(0, weight=1)
-        inside = self.canvas.create_window(0, 0, window=self.takes, anchor="nw")
-        self.canvas.bind("<Configure>",
-                         lambda e: self.canvas.itemconfig(inside, width=e.width))
-        self.takes.bind("<Configure>", lambda _e: self.canvas.config(
-            scrollregion=self.canvas.bbox("all")))
-        # The wheel goes to the widget under it, so every one of a row has this tag.
-        self.wheel = f"wheel{self.canvas}"
-        for event, step in (("<Button-4>", -1), ("<Button-5>", 1)):
-            self.canvas.bind_class(self.wheel, event, lambda _e, n=step: self._scroll(n))
-        self.canvas.bind_class(self.wheel, "<MouseWheel>",
-                               lambda e: self._scroll(-1 if e.delta > 0 else 1))
-        for widget in (self.canvas, self.takes):
-            self._add_wheel(widget)
+        self.takes = RowList(table, 6)
 
         self.reload()
 
@@ -333,9 +308,7 @@ class SubjectsTab:
 
     def _clear_errors(self):
         self.error.config(text="")
-        for box in self.inputs.values():
-            if isinstance(box, tk.Entry) and not isinstance(box, ttk.Combobox):
-                box.config(bg=self.entry_bg)
+        clear_marks(self.inputs)
 
     def _show(self):
         """Put the active individual in the form and the model table."""
@@ -357,33 +330,9 @@ class SubjectsTab:
         self.error.config(text=problem)
         self._sync()
 
-    def _add_wheel(self, widget):
-        widget.bindtags((*widget.bindtags(), self.wheel))
-
-    def _scroll(self, step):
-        if self.canvas.yview() != (0.0, 1.0):     # a canvas scrolls even if all is visible
-            self.canvas.yview_scroll(step, tk.UNITS)
-
     def _list_takes(self, names):
-        for widget in self.takes.winfo_children():
-            widget.destroy()
-        self.takes.config(height=1)     # an emptied frame keeps its height otherwise
-        self.take_buttons = {}
-        for row, name in enumerate(names):
-            label = tk.Label(self.takes, text=name, anchor="w")
-            label.grid(row=row, column=0, sticky="we")
-            self._add_wheel(label)
-            buttons = []
-            for col, (text, command) in enumerate((("Play", self.play),
-                                                   ("Delete", self.delete_take),
-                                                   ("Export", self.export_take)), start=1):
-                button = tk.Button(self.takes, text=text, width=6,
-                                   command=lambda c=command, n=name: c(n))
-                button.grid(row=row, column=col, padx=(C.UI_PADDING, 0))
-                self._add_wheel(button)
-                buttons.append(button)
-            self.take_buttons[name] = buttons
-        self.canvas.yview_moveto(0)
+        self.takes.show({name: name for name in names}, (
+            ("Play", self.play), ("Delete", self.delete_take), ("Export", self.export_take)))
         self.takes_label.config(text=f"Takes: {len(names)}")
 
     def _sync(self):
@@ -403,7 +352,7 @@ class SubjectsTab:
             button.config(state=tk.NORMAL if editing else tk.DISABLED)
         self.btn_import.config(state=tk.NORMAL if can_edit else tk.DISABLED)
         can_use = not editing and self.active is not None
-        for name, (play, delete, export) in self.take_buttons.items():
+        for name, (play, delete, export) in self.takes.buttons.items():
             has_video = can_use and self._video(name).is_file()
             play.config(state=tk.NORMAL if has_video else tk.DISABLED)
             delete.config(state=tk.NORMAL if can_use else tk.DISABLED)
@@ -453,16 +402,9 @@ class SubjectsTab:
         """Check every field; store them all, or mark the bad ones and stay open."""
         self._clear_errors()
         form = self._form()
-        values, errors = subjects.parse_all(form)
+        values, errors, text = check_form(subjects.FIELDS, subjects.parse, form, self.inputs)
         if errors:
-            for key in errors:
-                box = self.inputs.get(key)
-                if isinstance(box, tk.Entry) and not isinstance(box, ttk.Combobox):
-                    box.config(bg=ERROR_BG)
-            key, problem = next(iter(errors.items()))
-            label = next(f.label for f in subjects.FIELDS if f.key == key)
-            more = f"   (+{len(errors) - 1} more)" if len(errors) > 1 else ""
-            self.error.config(text=f"{label}: {problem}{more}")
+            self.error.config(text=text)
             return
         try:
             if self.mode == "add":
@@ -542,9 +484,8 @@ class SubjectsTab:
     def import_video(self):
         """Make a take of the active individual from a video file."""
         person = self.active
-        types = " ".join(f"*{t} *{t.upper()}" for t in C.IMPORT_TYPES)
         chosen = filedialog.askopenfilename(parent=self.frame, title="Import video",
-                                            filetypes=[("Video", types)])
+                                            filetypes=video_types())
         if not chosen:
             return
         path = Path(chosen)
@@ -604,7 +545,7 @@ class SubjectsTab:
         """Run an import or export in its window, then show what there is now."""
         window = ProgressWindow(self.frame, title, steps)
         self._show()
-        text = window.message or self.worker.note
+        text = window.result or self.worker.note
         if text and not self.error.cget("text"):
             self.takes_label.config(text=f"{self.takes_label.cget('text')}   {text}")
 
@@ -628,69 +569,13 @@ class SubjectsTab:
         return takes
 
 
-class ProgressWindow:
-    """
-    Modal window that runs steps, a generator of (fraction done, text) that may return
-    a text (message); blocks until it closes. It closes by itself when all went well;
-    closing it earlier cancels. on_open(window) is called before it blocks.
-    """
-
-    def __init__(self, parent, title, steps, on_open=None):
-        self.steps = steps
-        self.message = ""
-        pad = C.UI_PADDING
-
-        self.win = tk.Toplevel(parent)
-        self.win.title(title)
-        self.win.transient(parent.winfo_toplevel())
-        self.win.protocol("WM_DELETE_WINDOW", self.close)
-        self.bar = ttk.Progressbar(self.win, maximum=1.0, length=420)
-        self.bar.pack(side=tk.TOP, fill=tk.X, padx=pad, pady=pad)
-        self.status = tk.Label(self.win, anchor="w", justify=tk.LEFT, wraplength=420)
-        self.status.pack(side=tk.TOP, fill=tk.X, padx=pad)
-        self.btn = tk.Button(self.win, text="Cancel", width=10, command=self.close)
-        self.btn.pack(side=tk.TOP, anchor="e", padx=pad, pady=pad)
-
-        self.win.wait_visibility()     # a grab needs a visible window
-        self.win.grab_set()
-        self.job = self.win.after(1, self._step)
-        if on_open is not None:
-            on_open(self)
-        self.win.wait_window()
-
-    def _step(self):
-        """One step, then give the window time to react."""
-        self.job = None
-        try:
-            done, text = next(self.steps)
-        except StopIteration as end:
-            self.message = end.value or ""
-            self.close()
-            return
-        except Exception as err:     # files, codecs and models fail in many ways
-            self.status.config(text=f"Failed: {err}", fg="red")
-            self.btn.config(text="Close")
-            return
-        self.bar.config(value=done)
-        self.status.config(text=text)
-        self.job = self.win.after(1, self._step)
-
-    def close(self):
-        if self.job is not None:
-            self.win.after_cancel(self.job)
-        self.steps.close()
-        self.win.destroy()
-
-
-class ImportPrompt:
+class ImportPrompt(Modal):
     """
     Modal window asking for the kind, time and camera angle of a video to import;
     blocks until it closes. result is (name of the take, angle), None if cancelled. A
     video that lies in the person's folder under a take's name keeps that name.
     ValueError or OSError if the video cannot be used.
     """
-
-    TIME = "%Y-%m-%d %H:%M:%S"
 
     def __init__(self, parent, person, path):
         self.result = None
@@ -703,170 +588,78 @@ class ImportPrompt:
             raise ValueError(f"{path.name} is a take with CSVs already")
         pad = C.UI_PADDING
 
-        self.win = tk.Toplevel(parent)
-        self.win.title(f"Import into {person.label}")
-        self.win.transient(parent.winfo_toplevel())
-        self.win.protocol("WM_DELETE_WINDOW", self.cancel)
+        super().__init__(parent, f"Import into {person.label}")
         tk.Label(self.win, text=f"{path.name}   {w} x {h}", anchor="w") \
             .pack(side=tk.TOP, fill=tk.X, padx=pad, pady=pad)
-
-        state = tk.DISABLED if self.kept else tk.NORMAL
-        kinds = tk.Frame(self.win)
-        kinds.pack(side=tk.TOP, fill=tk.X, padx=pad)
-        tk.Label(kinds, text="Take").pack(side=tk.LEFT)
-        self.kind_var = tk.StringVar(self.win, value=subjects.take_kind(self.kept or "")
-                                     or next(iter(C.TAKE_KINDS)))
-        for key, name in C.TAKE_KINDS.items():
-            tk.Radiobutton(kinds, text=name, value=key, variable=self.kind_var,
-                           state=state).pack(side=tk.LEFT)
-
-        times = tk.Frame(self.win)
-        times.pack(side=tk.TOP, fill=tk.X, padx=pad, pady=pad)
-        tk.Label(times, text="Recorded at").pack(side=tk.LEFT)
-        self.time_var = tk.StringVar(self.win, value=f"{when:{self.TIME}}")
-        tk.Entry(times, textvariable=self.time_var, width=20, state=state) \
-            .pack(side=tk.LEFT, padx=pad)
-
-        angles = tk.Frame(self.win)
-        angles.pack(side=tk.TOP, fill=tk.X, padx=pad)
-        tk.Label(angles, text="Horizontal field of view (°)").pack(side=tk.LEFT)
-        preset = C.FOV_PRESETS[C.FOV_PORTRAIT if h > w else C.FOV_LANDSCAPE]
-        self.hfov_var = tk.StringVar(self.win, value=f"{preset:g}")
-        tk.Entry(angles, textvariable=self.hfov_var, width=6).pack(side=tk.LEFT, padx=pad)
-        for name, angle in C.FOV_PRESETS.items():
-            tk.Button(angles, text=f"{name} {angle:g}",
-                      command=lambda a=angle: self.hfov_var.set(f"{a:g}")).pack(side=tk.LEFT)
-
-        self.error = tk.Label(self.win, fg="red", anchor="w")
-        self.error.pack(side=tk.TOP, fill=tk.X, padx=pad)
-        buttons = tk.Frame(self.win)
-        buttons.pack(side=tk.TOP, fill=tk.X, padx=pad, pady=pad)
-        tk.Button(buttons, text="Import", width=10, command=self.start).pack(side=tk.RIGHT)
-        tk.Button(buttons, text="Cancel", width=10, command=self.cancel) \
-            .pack(side=tk.RIGHT, padx=pad)
-
-        self.win.wait_visibility()     # a grab needs a visible window
-        self.win.grab_set()
-        self.win.wait_window()
+        self.form = TakeForm(self.win, ("kind", "time", "fov"), locked=bool(self.kept))
+        if self.kept:
+            self.form.kind_var.set(subjects.take_kind(self.kept))
+        self.form.set_time(when)
+        self.form.set_size(w, h)
+        self.form.frame.pack(side=tk.TOP, fill=tk.X)
+        self.error = self.error_label()
+        self.buttons("Import", self.start)
+        self.show()
 
     def start(self):
         try:
-            hfov = subjects.parse(subjects.HFOV, self.hfov_var.get())
+            hfov = self.form.hfov()
+            name = self.kept or subjects.take_name(self.form.kind(), self.form.time())
         except ValueError as err:
-            self.error.config(text=f"{subjects.HFOV.label}: {err}")
+            self.error.config(text=str(err))
             return
-        name = self.kept
-        if name is None:
-            try:
-                when = datetime.strptime(self.time_var.get().strip(), self.TIME)
-            except ValueError:
-                self.error.config(text="Recorded at: must be like 2026-12-31 23:59:59")
-                return
-            name = subjects.take_name(self.kind_var.get(), when)
         self.result = name, hfov
-        self.win.destroy()
-
-    def cancel(self):
-        self.win.destroy()
+        self.close()
 
 
-class ExportPrompt:
+class ExportPrompt(Modal):
     """
     Modal window asking for the format of exported videos; blocks until it closes.
     result is (key of constants.VIDEO_FORMATS, also with skeleton), None if cancelled.
     """
 
     def __init__(self, parent, name):
+        super().__init__(parent, "Export")
         self.result = None
         pad = C.UI_PADDING
-
-        self.win = tk.Toplevel(parent)
-        self.win.title("Export")
-        self.win.transient(parent.winfo_toplevel())
-        self.win.protocol("WM_DELETE_WINDOW", self.cancel)
         tk.Label(self.win, text=name, anchor="w") \
             .pack(side=tk.TOP, fill=tk.X, padx=pad, pady=pad)
         self.fmt_var = tk.StringVar(self.win, value=next(iter(C.VIDEO_FORMATS)))
-        for key, (name, *_) in C.VIDEO_FORMATS.items():
-            tk.Radiobutton(self.win, text=name, value=key, variable=self.fmt_var) \
-                .pack(side=tk.TOP, anchor="w", padx=pad)
+        radio_row(self.win, {key: text for key, (text, *_) in C.VIDEO_FORMATS.items()},
+                  self.fmt_var, side=tk.TOP, anchor="w", padx=pad)
         self.skeleton_var = tk.BooleanVar(self.win, value=False)
         tk.Checkbutton(self.win, text="Skeleton (as a second video)",
                        variable=self.skeleton_var).pack(side=tk.TOP, anchor="w", padx=pad)
-        buttons = tk.Frame(self.win)
-        buttons.pack(side=tk.TOP, fill=tk.X, padx=pad, pady=pad)
-        tk.Button(buttons, text="Export", width=10, command=self.start).pack(side=tk.RIGHT)
-        tk.Button(buttons, text="Cancel", width=10, command=self.cancel) \
-            .pack(side=tk.RIGHT, padx=pad)
-
-        self.win.wait_visibility()     # a grab needs a visible window
-        self.win.grab_set()
-        self.win.wait_window()
+        self.buttons("Export", self.start)
+        self.show()
 
     def start(self):
         self.result = self.fmt_var.get(), self.skeleton_var.get()
-        self.win.destroy()
-
-    def cancel(self):
-        self.win.destroy()
+        self.close()
 
 
-class FitWindow:
+class FitWindow(ProgressWindow):
     """
     Modal window that runs lib.kinematics.fit in the worker, shows the lengths and stores them
     when Save is pressed; blocks until it closes. Closing it cancels the fit.
     """
 
     def __init__(self, parent, person, takes, height, worker):
-        self.person = person
-        self.model = None
-        pad = C.UI_PADDING
+        self.person, self.takes = person, takes
+        super().__init__(parent, f"Fit model: {person.label}", worker.run(
+            "lib.kinematics:fit", takes, height, person.data.get("sex")))
 
-        self.win = tk.Toplevel(parent)
-        self.win.title(f"Fit model: {person.label}")
-        self.win.transient(parent.winfo_toplevel())
-        self.win.protocol("WM_DELETE_WINDOW", self.close)
-        tk.Label(self.win, text="  ".join(take.name for take in takes), anchor="w") \
-            .pack(side=tk.TOP, fill=tk.X, padx=pad, pady=pad)
-        self.bar = ttk.Progressbar(self.win, maximum=1.0, length=420)
-        self.bar.pack(side=tk.TOP, fill=tk.X, padx=pad)
-        self.status = tk.Label(self.win, anchor="w")
-        self.status.pack(side=tk.TOP, fill=tk.X, padx=pad)
+    def _above(self):
+        tk.Label(self.win, text="  ".join(take.name for take in self.takes), anchor="w") \
+            .pack(side=tk.TOP, fill=tk.X, padx=C.UI_PADDING, pady=C.UI_PADDING)
+
+    def _below(self):
         self.table = ModelTable(self.win)
-        self.table.frame.pack(side=tk.TOP, padx=pad)
-        buttons = tk.Frame(self.win)
-        buttons.pack(side=tk.TOP, fill=tk.X, padx=pad, pady=pad)
-        self.btn_save = tk.Button(buttons, text="Save", width=10, command=self.save,
-                                  state=tk.DISABLED)
-        self.btn_save.pack(side=tk.RIGHT)
-        tk.Button(buttons, text="Discard", width=10, command=self.close) \
-            .pack(side=tk.RIGHT, padx=pad)
+        self.table.frame.pack(side=tk.TOP, padx=C.UI_PADDING)
+        self.btn_save = self.buttons("Save", self.save, "Discard", tk.DISABLED)
 
-        sex = person.data.get("sex")
-        self.steps = worker.run("lib.kinematics:fit", takes, height, sex)
-        self.win.wait_visibility()     # a grab needs a visible window
-        self.win.grab_set()
-        self.job = self.win.after(1, self._step)
-        self.win.wait_window()
-
-    def _step(self):
-        """One step of the fit, then give the window time to react."""
-        try:
-            done, text = next(self.steps)
-        except StopIteration as end:
-            self.job = None
-            self._show(end.value)
-            return
-        except Exception as err:     # a fit can fail in many ways, its process too
-            self.job = None
-            self.status.config(text=f"Could not fit: {err}", fg="red")
-            return
-        self.bar.config(value=done)
-        self.status.config(text=text)
-        self.job = self.win.after(1, self._step)
-
-    def _show(self, model):
-        self.model = model
+    def _done(self):
+        model = self.result
         self.bar.config(value=1.0)
         self.status.config(text=f"rms {model['rms_px']:.2f} px   tilt {model['tilt_deg']:.1f}°   "
                                 "field of view "
@@ -875,22 +668,19 @@ class FitWindow:
         self.table.show(model, subjects.typed_lengths(self.person.data))
         self.btn_save.config(state=tk.NORMAL)
 
+    def _failed(self, err):
+        self.status.config(text=f"Could not fit: {err}", fg="red")
+
     def save(self):
         try:
-            subjects.save_model(self.person, self.model)
+            subjects.save_model(self.person, self.result)
         except (OSError, ValueError) as err:
             self.status.config(text=f"Could not save: {err}", fg="red")
             return
         self.close()
 
-    def close(self):
-        if self.job is not None:
-            self.win.after_cancel(self.job)
-        self.steps.close()
-        self.win.destroy()
 
-
-class CapturePrompt:
+class CapturePrompt(Modal):
     """
     Modal window asking whom to record and for what; blocks until it closes.
     result is the chosen or added individual, None if cancelled; kind is a key
@@ -898,107 +688,41 @@ class CapturePrompt:
     """
 
     def __init__(self, parent, people, active_id):
-        self.people = people
+        super().__init__(parent, "Capture: who is recorded?")
         self.result = None
-        self.kind = next(iter(C.TAKE_KINDS))
-        pad = C.UI_PADDING
-
-        self.win = tk.Toplevel(parent)
-        self.win.title("Capture: who is recorded?")
-        self.win.transient(parent)
-        self.win.protocol("WM_DELETE_WINDOW", self.cancel)
-
-        self.listbox = tk.Listbox(self.win, exportselection=False, width=40, height=10)
-        self.listbox.pack(side=tk.TOP, fill=tk.BOTH, expand=True, padx=pad, pady=pad)
-        self.listbox.bind("<Double-Button-1>", self._on_double_click)
-        self.listbox.bind("<<ListboxSelect>>", lambda _e: self._show_notice())
-        for i, person in enumerate(people):
-            self.listbox.insert(tk.END, person.label)
-            if person.id == active_id:
-                self.listbox.selection_set(i)
-                self.listbox.see(i)
-
-        new = tk.Frame(self.win)
-        new.pack(side=tk.TOP, fill=tk.X, padx=pad)
-        tk.Label(new, text="Name").pack(side=tk.LEFT)
-        self.name_var = tk.StringVar(self.win)
-        entry = tk.Entry(new, textvariable=self.name_var)
-        entry.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=pad)
-        entry.bind("<Return>", lambda _e: self.add())
-        tk.Button(new, text="Add new and start", command=self.add).pack(side=tk.LEFT)
-
-        kinds = tk.Frame(self.win)
-        kinds.pack(side=tk.TOP, fill=tk.X, padx=pad)
-        tk.Label(kinds, text="Take").pack(side=tk.LEFT)
-        self.kind_var = tk.StringVar(self.win, value=self.kind)
-        for key, name in C.TAKE_KINDS.items():
-            tk.Radiobutton(kinds, text=name, value=key, variable=self.kind_var,
-                           command=self._show_notice).pack(side=tk.LEFT)
+        self.form = TakeForm(self.win, ("people", "kind"), "Add new and start",
+                             lambda: self._choose(self.form.add), self.start,
+                             self._show_notice)
+        self.form.reload(people, active_id)
+        self.form.frame.pack(side=tk.TOP, fill=tk.BOTH, expand=True)
         self.notice = tk.Label(self.win, anchor="w")
-        self.notice.pack(side=tk.TOP, fill=tk.X, padx=pad)
-        self.name_var.trace_add("write", lambda *_: self._show_notice())
+        self.notice.pack(side=tk.TOP, fill=tk.X, padx=C.UI_PADDING)
         self._show_notice()
-
-        self.error = tk.Label(self.win, fg="red", anchor="w")
-        self.error.pack(side=tk.TOP, fill=tk.X, padx=pad)
-        buttons = tk.Frame(self.win)
-        buttons.pack(side=tk.TOP, fill=tk.X, padx=pad, pady=pad)
-        tk.Button(buttons, text="Start", width=10, command=self.start,
-                  state=tk.NORMAL if people else tk.DISABLED).pack(side=tk.RIGHT)
-        tk.Button(buttons, text="Cancel", width=10, command=self.cancel) \
-            .pack(side=tk.RIGHT, padx=pad)
-
-        self.win.wait_visibility()     # a grab needs a visible window
-        self.win.grab_set()
-        self.win.wait_window()
+        self.error = self.error_label()
+        self.buttons("Start", self.start, state=tk.NORMAL if people else tk.DISABLED)
+        self.show()
 
     def _show_notice(self):
         """Say so when a pose take would be of someone without a kinematic model."""
-        rows = self.listbox.curselection()
-        if self.name_var.get().strip():      # someone new
+        person = self.form.selected
+        if self.form.name_var.get().strip():      # someone new
             calibrated = False
         else:
-            calibrated = not rows or bool(self.people[rows[0]].data.get("kinematic_model"))
-        blank = self.kind_var.get() == "pose" and not calibrated
+            calibrated = person is None or bool(person.data.get("kinematic_model"))
+        blank = self.form.kind() == "pose" and not calibrated
         self.notice.config(text="Not calibrated: angles stay blank" if blank else "")
 
-    def _on_double_click(self, event):
-        # Below the last row Tk picks the nearest one; only a row itself counts.
-        box = self.listbox.bbox(self.listbox.nearest(event.y))
-        if box and box[1] <= event.y < box[1] + box[3]:
-            self.start()
-
     def start(self):
-        if self.name_var.get().strip():
-            self.error.config(text="Use Add new and start, or clear the name")
-            return
-        rows = self.listbox.curselection()
-        if not rows:
-            self.error.config(text="Select an individual")
-            return
-        person = self.people[rows[0]]
-        if not person.ready:
-            self.error.config(text=person.error or f"{person.id} has no name yet; "
-                                                   "edit it on the Individuals tab")
-            return
-        self._close(person)
+        self._choose(self.form.person)
 
-    def add(self):
-        # A new individual starts with only a name.
-        name = next(f for f in subjects.FIELDS if f.key == "name")
+    def _choose(self, get):
         try:
-            person = subjects.create(C.RECORDINGS_DIR,
-                                     {"name": subjects.parse(name, self.name_var.get())})
-        except (OSError, ValueError) as err:
-            self.error.config(text=f"{name.label}: {err}" if isinstance(err, ValueError)
-                              else f"Could not add: {err}")
+            self.result = get()
+        except ValueError as err:
+            self.error.config(text=str(err))
             return
-        self._close(person)
+        self.close()
 
-    def cancel(self):
-        self._close(None)
-
-    def _close(self, result):
-        self.result = result
-        self.kind = self.kind_var.get()
-        self.win.destroy()
+    @property
+    def kind(self) -> str:
+        return self.form.kind()

@@ -6,14 +6,14 @@ lib/importing.py
 No user interface here. Fixed values are in constants.py.
 """
 
-import csv
 import shutil
+from contextlib import closing
 from pathlib import Path
 
 import constants as C
 from lib import subjects, video
 from lib.models import load_model
-from lib.utils import write_pose_row, write_rows
+from lib.utils import TakeWriter
 
 
 def import_take(folder: Path, path: Path, name: str, hfov_deg: float, model_key: str):
@@ -50,18 +50,12 @@ def import_take(folder: Path, path: Path, name: str, hfov_deg: float, model_key:
         yield start, f"Loading {C.POSE_MODELS[key]}"
         model = load_model(key)      # its own, so that no tracking is carried over
         n = found = 0
-        with open(parts[folder / f"{name}.csv"], "w", newline="") as pose_file, \
-                open(parts[targets[0]], "w", newline="") as raw_file:
-            pose, raw = csv.writer(pose_file), csv.writer(raw_file)
-            pose.writerow(C.POSE_CSV_HEADER)
-            raw.writerow(C.RAW_CSV_HEADER)
+        with closing(TakeWriter(parts[targets[-1]], parts[targets[0]], "w")) as writer:
             for t, frame, done in video.frames(source):
                 h, w = frame.shape[:2]
                 res = model.process(frame, int(t * 1000))
-                write_pose_row(pose, n, t, key, res, w, h)
-                if res.found:
-                    write_rows(raw, n, t, key, res.raw, model.joint_names, w, h)
-                    found += 1
+                writer.write(n, t, key, res, model.joint_names, w, h)
+                found += res.found
                 n += 1
                 yield start + (1 - start) * done, f"{C.POSE_MODELS[key]}   {n} frames"
         parts[targets[1]].write_text(subjects.info_text(hfov_deg, path), encoding="utf-8")

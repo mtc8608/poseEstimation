@@ -116,21 +116,21 @@ import tkinter as tk            # the standard-library GUI toolkit
 from pathlib import Path
 from tkinter import messagebox, ttk     # error boxes; the tabs and the drop-down
 
-import cv2                      # colour conversion, flipping, joining panels
-from PIL import Image, ImageTk  # turns a numpy frame into something Tk can show
+import cv2                      # flipping, the countdown digit
 
 import constants as C
 import settings
 from lib import kinematics, subjects
 from lib.models import load_model
 from lib.pipeline import Config, Pipeline, Take
-from lib.utils import Ema, draw_skeleton, open_camera, put_label
+from lib.utils import Ema, draw_poses, open_camera, put_label
 from lib.worker import Worker
 from interface.playback import LivePlot
 from interface.replay_tab import ReplayTab
 from interface.settings_window import SettingsWindow
 from interface.signal_picker import SignalPicker
 from interface.subjects_tab import CapturePrompt, SubjectsTab
+from interface.widgets import show_image
 
 
 class PoseApp:
@@ -677,7 +677,7 @@ class PoseApp:
             remaining = take.t_start + C.CAPTURE_DURATION_S - now
             if 0 < remaining <= C.CAPTURE_HIGHLIGHT_S:
                 self._draw_countdown(shown, math.ceil(remaining), C.COLOUR_HIGHLIGHT)
-        self._show(shown)
+        self._photo = show_image(self.video, shown)
 
         # --- timing --------------------------------------------------------
         now = time.perf_counter()
@@ -713,13 +713,9 @@ class PoseApp:
 
     def _compose(self, frame, result):
         """The image to display. Drawn on a copy: the original is recorded."""
-        res, corrected = result.res, result.corrected
         img = frame.copy()
-        if self.show_skeleton.get():
-            draw_skeleton(img, res, C.POINT_NAMES, C.POINT_EDGES)
-        if corrected is not None and self.show_corrected.get():
-            draw_skeleton(img, corrected, C.POINT_NAMES, C.POINT_EDGES, C.COLOUR_CORRECTED,
-                          C.CORRECTED_SCALE)
+        draw_poses(img, result.res, result.corrected, self.show_skeleton.get(),
+                   self.show_corrected.get())
         # Mirror after drawing (skeleton stays on the body), before the text
         # (text stays readable).
         if C.UI_MIRROR:
@@ -741,14 +737,6 @@ class PoseApp:
                     C.COUNTDOWN_THICKNESS * 2, cv2.LINE_AA)
         cv2.putText(img, text, org, font, C.COUNTDOWN_FONT_SCALE, colour,
                     C.COUNTDOWN_THICKNESS, cv2.LINE_AA)
-
-    def _show(self, img_bgr):
-        """Put a BGR numpy image into the video Label."""
-        img_rgb = cv2.cvtColor(img_bgr, cv2.COLOR_BGR2RGB)   # Tk/PIL expect RGB
-        self._photo = ImageTk.PhotoImage(Image.fromarray(img_rgb))
-        # Clearing the text and setting width/height to 0 lets the Label size
-        # itself to the image (the placeholder used character units).
-        self.video.config(image=self._photo, text="", width=0, height=0)
 
     # ------------------------------------------------------------------
     # Shut-down

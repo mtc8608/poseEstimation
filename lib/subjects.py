@@ -6,7 +6,7 @@ folder, named by an ID that never changes (P001, P002, ...), holding their takes
 and a subject.json with their demographics. The folders are the list of
 individuals; there is no index file.
 
-    parse, parse_all   check form or JSON values
+    parse              checks form or JSON values
     scan, load         read the individuals from disk
     create, save       write them
     save_model         writes a fitted kinematic model (lib.kinematics.fit)
@@ -30,13 +30,13 @@ constants.py.
 
 import json
 import math
-import os
 import re
 from dataclasses import dataclass
 from datetime import date, datetime
 from pathlib import Path
 
 import constants as C
+from lib.values import parse_number, read_json, write_json
 
 
 @dataclass(frozen=True)
@@ -104,16 +104,7 @@ def parse(field: Field, raw):
         return None
 
     if field.kind == "float":
-        # bool is an int in Python.
-        if isinstance(raw, bool):
-            raise ValueError("must be a number")
-        try:
-            value = float(raw)
-        except (TypeError, ValueError, OverflowError):
-            raise ValueError("must be a number") from None
-        if not field.lo <= value <= field.hi:    # also rejects nan and inf
-            raise ValueError(f"must be between {field.lo:g} and {field.hi:g}")
-        return value
+        return parse_number(raw, field.lo, field.hi)
 
     if not isinstance(raw, str):
         raise ValueError("must be text")
@@ -134,33 +125,15 @@ def parse(field: Field, raw):
     return text
 
 
-def parse_all(raw: dict) -> tuple[dict, dict]:
-    """Check every field of raw: (values, {key: what is wrong})."""
-    values, errors = {}, {}
-    for field in FIELDS:
-        try:
-            values[field.key] = parse(field, raw.get(field.key))
-        except ValueError as err:
-            errors[field.key] = str(err)
-    return values, errors
-
-
 # ----------------------------------------------------------------------------
 # Reading
 # ----------------------------------------------------------------------------
 def _read(folder: Path) -> dict:
     """Contents of subject.json, {} if there is none; OSError or ValueError."""
     try:
-        data = json.loads((folder / C.SUBJECT_FILE).read_text(encoding="utf-8"))
-        # Broken \u escapes parse, but cannot be shown or written again.
-        json.dumps(data, ensure_ascii=False).encode("utf-8")
+        return read_json(folder / C.SUBJECT_FILE)
     except FileNotFoundError:
         return {}
-    except RecursionError:
-        raise ValueError("nested too deeply") from None
-    if not isinstance(data, dict):
-        raise ValueError("not a JSON object")
-    return data
 
 
 def load(folder: Path) -> Subject:
@@ -214,14 +187,12 @@ def info(folder: Path, name: str) -> dict:
     """
     path = info_path(folder, name)
     try:
-        data = json.loads(path.read_text(encoding="utf-8"))
-        if not isinstance(data, dict):
-            raise ValueError("not a JSON object")
+        data = read_json(path)
         if data.get("camera_hfov_deg") is not None:
             data["camera_hfov_deg"] = parse(HFOV, data["camera_hfov_deg"])
     except FileNotFoundError:
         return {}
-    except (ValueError, RecursionError) as err:
+    except ValueError as err:
         raise ValueError(f"{path.name}: {err}") from None
     return data
 
@@ -293,17 +264,6 @@ def model_sources(subject: Subject) -> set[str]:
 # ----------------------------------------------------------------------------
 # Writing
 # ----------------------------------------------------------------------------
-def _write(folder: Path, data: dict):
-    # Write aside, then swap in, so a failed write cannot damage the old file.
-    tmp = folder / f"{C.SUBJECT_FILE}.tmp"
-    try:
-        tmp.write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
-        os.replace(tmp, folder / C.SUBJECT_FILE)
-    except OSError:
-        tmp.unlink(missing_ok=True)
-        raise
-
-
 def next_id(root: Path) -> str:
     numbered = _numbered(root)
     number = numbered[-1][0] + 1 if numbered else 1
@@ -316,7 +276,7 @@ def create(root: Path, values: dict) -> Subject:
     root.mkdir(parents=True, exist_ok=True)
     folder.mkdir()     # never an existing folder
     try:
-        _write(folder, {f.key: values.get(f.key) for f in FIELDS})
+        write_json(folder / C.SUBJECT_FILE, {f.key: values.get(f.key) for f in FIELDS})
     except OSError:
         folder.rmdir()
         raise
@@ -383,7 +343,7 @@ def save(subject: Subject, values: dict) -> Subject:
     if _filled(model):      # a length stored here is typed, even if it equals the fit
         filled = [key for key in _filled(model) if key not in values]
         data["kinematic_model"] = {**model, "filled_fields": filled}
-    _write(subject.folder, {**blank, **data, **values})
+    write_json(subject.folder / C.SUBJECT_FILE, {**blank, **data, **values})
     return load(subject.folder)
 
 

@@ -20,11 +20,11 @@ and text for paths (relative to the project folder when inside it). _apply()
 converts them to what the constants hold (BGR tuples, Path objects).
 """
 
-import json
-import os
 import re
 from dataclasses import dataclass
 from pathlib import Path
+
+from lib.values import parse_number, read_json, write_json
 
 PROJECT_DIR = Path(__file__).resolve().parent
 SETTINGS_FILE = PROJECT_DIR / "settings.json"
@@ -154,18 +154,7 @@ def parse(field: Field, raw):
         return raw
 
     if field.kind in ("int", "float"):
-        number = int if field.kind == "int" else float
-        what = "a whole number" if field.kind == "int" else "a number"
-        # bool is an int in Python, and int(2.5) would silently truncate.
-        if isinstance(raw, bool) or (number is int and isinstance(raw, float)):
-            raise ValueError(f"must be {what}")
-        try:
-            value = number(raw)
-        except (TypeError, ValueError, OverflowError):
-            raise ValueError(f"must be {what}") from None
-        if not field.lo <= value <= field.hi:    # also rejects nan and inf
-            raise ValueError(f"must be between {field.lo:g} and {field.hi:g}")
-        return value
+        return parse_number(raw, field.lo, field.hi, whole=field.kind == "int")
 
     if not isinstance(raw, str) or not raw.strip():
         raise ValueError("must not be empty")
@@ -221,9 +210,7 @@ def load(namespace: dict):
     _plot_signals.clear()
 
     try:
-        stored = json.loads(SETTINGS_FILE.read_text(encoding="utf-8"))
-        if not isinstance(stored, dict):
-            raise ValueError("not a JSON object")
+        stored = read_json(SETTINGS_FILE)
     except FileNotFoundError:
         return
     except (OSError, ValueError) as err:
@@ -275,13 +262,11 @@ def save_plot_signals(value: dict):
     there is not valid.
     """
     try:
-        stored = json.loads(SETTINGS_FILE.read_text(encoding="utf-8"))
+        stored = read_json(SETTINGS_FILE)
     except FileNotFoundError:
         stored = {}
     except ValueError as err:
         raise ValueError(f"{SETTINGS_FILE.name} is not valid: {err}") from None
-    if not isinstance(stored, dict):
-        raise ValueError(f"{SETTINGS_FILE.name} is not valid: not a JSON object")
     entries = {key: dict(entry) for key, entry in value.items()}
     _write(stored, entries)
     _plot_signals.clear()
@@ -293,10 +278,7 @@ def _write(stored: dict, signals: dict):
     stored = {k: v for k, v in stored.items() if k != PLOT_SIGNALS_KEY}
     if signals:
         stored[PLOT_SIGNALS_KEY] = signals
-    # Write aside, then swap in, so a failed write cannot damage the old file.
-    tmp = SETTINGS_FILE.with_suffix(".json.tmp")
-    tmp.write_text(json.dumps(stored, indent=2) + "\n", encoding="utf-8")
-    os.replace(tmp, SETTINGS_FILE)
+    write_json(SETTINGS_FILE, stored, ensure_ascii=True)
 
 
 def save(values: dict) -> int:
