@@ -2,7 +2,7 @@
 interface/user_interface.py
 
 A small Tkinter window for the pose sandbox: a bar with the Settings button and the pose
-model, and below it three tabs. Live:
+model, and below it four tabs. Live:
 
     +-----------------------------------------------------------+
     |  [Settings]  [MediaPipe v]                                |  bar
@@ -19,13 +19,14 @@ model, and below it three tabs. Live:
     +-----------------------------------------------------------+
 
 Replay: plays a video file back and forth, see interface/replay_tab.py.
+Cut: breaks a long video down into takes, see interface/cut_tab.py.
 Individuals: the people who are recorded, their data and their takes, see
 interface/subjects_tab.py. Play there opens a take on the Replay tab, as Load does.
 Import there makes a take of a video file (lib/importing.py), with constants.CALIB_MODEL
 for a calibration and the selected model for a pose take. Export there writes copies
 of takes' videos to constants.EXPORTS_DIR.
 Leaving the Live tab releases the camera, returning opens it again; leaving the Replay
-tab pauses it. The other tabs are locked during the Capture prompt, the countdown and the
+or the Cut tab pauses it. The other tabs are locked during the Capture prompt, the countdown and the
 take, and while the Settings window is open.
 
 Run it from the project folder with the project venv:
@@ -94,8 +95,8 @@ Signal picker and plots
     on the take until Capture is used again.
 
 All the pose work lives in the lib/ folder, all fixed values in constants.py, the
-Settings window in interface/settings_window.py, the Replay and Individuals tabs in
-interface/replay_tab.py and interface/subjects_tab.py; this file only builds the main
+Settings window in interface/settings_window.py, the Replay, Cut and Individuals tabs in
+interface/replay_tab.py, interface/cut_tab.py and interface/subjects_tab.py; this file only builds the main
 window and calls them.
 
 How the work is shared out
@@ -125,6 +126,7 @@ from lib.models import load_model
 from lib.pipeline import Config, Pipeline, Take
 from lib.utils import Ema, draw_poses, open_camera, put_label
 from lib.worker import Worker
+from interface.cut_tab import CutTab
 from interface.playback import LivePlot
 from interface.replay_tab import ReplayTab
 from interface.settings_window import SettingsWindow
@@ -275,6 +277,8 @@ class PoseApp:
         self.subjects_tab = SubjectsTab(self.notebook, self._active_changed, self._play_take,
                                         self.import_take, self.worker)
         self.notebook.add(self.subjects_tab.frame, text="Individuals")
+        self.cut = CutTab(self.notebook, self.import_take, self._people_changed, self.worker)
+        self.notebook.insert(self.subjects_tab.frame, self.cut.frame, text="Cut")
         self.current_tab = self.notebook.select()
         self.notebook.bind("<<NotebookTabChanged>>", self._on_tab_changed)
         self._sync_buttons()
@@ -419,10 +423,17 @@ class PoseApp:
         self.root.update_idletasks()
         self.replay.open(path)
 
-    def import_take(self, person, path: Path, name: str, hfov_deg: float):
+    def import_take(self, person, path: Path, name: str, hfov_deg: float, clip=None):
         """Steps that make a take of a video file, see lib/importing.py."""
         return self.worker.run("lib.importing:import_take", person.folder, path, name,
-                               hfov_deg, self.model_key)
+                               hfov_deg, self.model_key, clip)
+
+    def _people_changed(self):
+        """Show the individuals there are now, on the Individuals and the Cut tab."""
+        if self.subjects_tab.mode == "view":     # reloading would end the editing
+            self.subjects_tab.reload()
+        active = self.subjects_tab.active
+        self.cut.reload(self.subjects_tab.people, active.id if active else None)
 
     def _on_tab_changed(self, _event=None):
         """Hand the camera over between the tabs, and stop what the old one was doing."""
@@ -440,10 +451,14 @@ class PoseApp:
             self.status_rec.config(text="Not recording")
         elif old == str(self.replay.frame):
             self.replay.pause()
+        elif old == str(self.cut.frame):
+            self.cut.pause()
         if new == str(self.live):
             self.start_camera()
         elif new == str(self.subjects_tab.frame):
             self.subjects_tab.reload()
+        elif new == str(self.cut.frame):
+            self._people_changed()
 
     def start_camera(self) -> bool:
         """Open the webcam and start the threads. False if it cannot open."""
@@ -532,8 +547,7 @@ class PoseApp:
         SettingsWindow(self.root, self._settings_saved, self._settings_closed)
 
     def _settings_saved(self, waiting: int):
-        if self.subjects_tab.mode == "view":     # reloading would end the editing
-            self.subjects_tab.reload()           # the recordings folder may have changed
+        self._people_changed()                   # the recordings folder may have changed
         self._settings_applied()
         self.replay.correction.reset()
         text = "Settings saved"
@@ -743,11 +757,12 @@ class PoseApp:
     # ------------------------------------------------------------------
     def _on_close(self):
         """Window closed: finish any take, free the source and the models."""
-        if not self.subjects_tab.confirm_discard():
+        if not (self.subjects_tab.confirm_discard() and self.cut.confirm_discard()):
             return
         self.closing = True
         self.close_source()         # also stops and saves a running capture
         self.replay.close()
+        self.cut.close()
         self.plot.close()
         self.worker.stop()
         for model in self.models.values():

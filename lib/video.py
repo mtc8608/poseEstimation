@@ -68,33 +68,42 @@ def size(path: Path) -> tuple[int, int]:
     return frame.shape[1], frame.shape[0]
 
 
-def frames(path: Path):
+def frames(path: Path, first: int = 0, last: int | None = None):
     """
     Generator of (t_s, frame, fraction done); t_s is the file's own time, from 0 and
-    always increasing. ValueError if no frame can be read.
+    always increasing. first, last: the frames wanted, as FrameReader numbers them, t_s
+    then counts from the first one; while those before it are passed over, frame is None
+    now and then. ValueError if no frame, or not the last one, can be read.
     """
     cap = open_capture(path)
     try:
-        total = cap.get(cv2.CAP_PROP_FRAME_COUNT)
+        total = cap.get(cv2.CAP_PROP_FRAME_COUNT) if last is None else last - first + 1
         step = frame_step(cap.get(cv2.CAP_PROP_FPS))
-        first = last = None
+        for k in range(first):
+            if not cap.grab():
+                break
+            if k % 30 == 0:
+                yield 0.0, None, 0.0
+        start = before = None
         n = 0
-        while True:
+        while last is None or n < total:
             ok, frame = cap.read()
             if not ok:
                 break
             t = cap.get(cv2.CAP_PROP_POS_MSEC) / 1000
-            first = t if first is None else first
-            t -= first
-            if last is not None and t <= last:    # a file without usable times
-                t = last + step
-            last = t
+            start = t if start is None else start
+            t -= start
+            if before is not None and t <= before:    # a file without usable times
+                t = before + step
+            before = t
             n += 1
             yield t, frame, min(1.0, n / total) if total > 0 else 0.0
     finally:
         cap.release()
     if not n:
         raise ValueError(f"{path.name}: no frames could be read")
+    if last is not None and n < total:
+        raise ValueError(f"{path.name}: it ends before frame {last}")
 
 
 # ----------------------------------------------------------------------------
@@ -107,11 +116,11 @@ def _even(frame):
         if h % 2 or w % 2 else frame
 
 
-def convert(src: Path, dst: Path, fmt: str, draw=None):
+def convert(src: Path, dst: Path, fmt: str, draw=None, first=0, last=None):
     """
     Generator yielding the fraction done while it writes src to dst in a format of
     constants.VIDEO_FORMATS, frame by frame at their own times, without sound.
-    draw(n, frame) may change frame n in place. dst appears only when complete;
+    draw(n, frame) may change frame n in place; first, last as for frames. dst appears only when complete;
     FileExistsError if it is there already, ValueError if it cannot be made.
     """
     if dst.exists():
@@ -125,7 +134,10 @@ def convert(src: Path, dst: Path, fmt: str, draw=None):
         try:
             with av.open(str(tmp), "w", format="mp4") as out:
                 stream = None
-                for t, frame, done in frames(src):
+                for t, frame, done in frames(src, first, last):
+                    if frame is None:
+                        yield done
+                        continue
                     if draw is not None:
                         draw(written, frame)
                     frame = _even(frame)

@@ -259,18 +259,17 @@ class RowList(ScrollArea):
 class TakeForm:
     """
     The parts asked for, in their order: "people", "kind", "time", "fov", "note". Each
-    has a method that gives its checked value; ValueError says what is wrong. on_add() and
-    on_start() are called by the button, which says add_text, and a double click on an
-    individual, on_change() when the individual or the kind changes. locked: kind and
-    time cannot be changed.
+    has a method that gives its checked value; ValueError says what is wrong. on_add() is
+    called by the button, which says add_text, on_change() when the individual or the kind
+    changes. locked: kind and time cannot be changed.
     """
 
     TIME = "%Y-%m-%d %H:%M:%S"
 
-    def __init__(self, parent, parts, add_text="Add new", on_add=None, on_start=None,
-                 on_change=None, locked=False):
+    def __init__(self, parent, parts, add_text="Add new", on_add=None, on_change=None,
+                 locked=False):
         self.frame = tk.Frame(parent)
-        self.add_text, self.on_add, self.on_start = add_text, on_add, on_start
+        self.add_text, self.on_add = add_text, on_add
         self.on_change = on_change or (lambda: None)
         self.state = tk.DISABLED if locked else tk.NORMAL
         for part in parts:
@@ -285,41 +284,37 @@ class TakeForm:
 
     # --- individual ---------------------------------------------------
     def _make_people(self):
-        pad = C.UI_PADDING
         self.people = []
-        self.listbox = tk.Listbox(self.frame, exportselection=False, width=40, height=10)
-        self.listbox.pack(side=tk.TOP, fill=tk.BOTH, expand=True, padx=pad, pady=pad)
-        self.listbox.bind("<Double-Button-1>", self._on_double_click)
-        self.listbox.bind("<<ListboxSelect>>", lambda _e: self.on_change())
-        row = self._row("Name")
+        row = self._row("Individual", C.UI_PADDING)
+        self.person_box = ttk.Combobox(row, width=28, state="readonly")
+        self.person_box.bind("<<ComboboxSelected>>", self._person_chosen)
+        self.person_box.pack(side=tk.LEFT, padx=C.UI_PADDING)
+        row = self._row("New")
         self.name_var = tk.StringVar(self.frame)
-        entry = tk.Entry(row, textvariable=self.name_var)
-        entry.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=pad)
+        entry = tk.Entry(row, textvariable=self.name_var, width=20)
+        entry.pack(side=tk.LEFT, padx=C.UI_PADDING)
         entry.bind("<Return>", lambda _e: self.on_add())
         tk.Button(row, text=self.add_text, command=self.on_add).pack(side=tk.LEFT)
         self.name_var.trace_add("write", lambda *_: self.on_change())
 
     def reload(self, people, selected_id):
-        """List these individuals, with one selected, None for no one."""
+        """Offer these individuals, with one selected, None for no one."""
         self.people = people
-        self.listbox.delete(0, tk.END)
+        self.person_box.config(values=[person.label for person in people])
+        self.person_box.set("")
         for i, person in enumerate(people):
-            self.listbox.insert(tk.END, person.label)
             if person.id == selected_id:
-                self.listbox.selection_set(i)
-                self.listbox.see(i)
+                self.person_box.current(i)
 
     @property
     def selected(self):
-        """The individual selected in the list, or None."""
-        rows = self.listbox.curselection()
-        return self.people[rows[0]] if rows else None
+        """The individual selected, or None."""
+        row = self.person_box.current()
+        return self.people[row] if row >= 0 else None
 
-    def _on_double_click(self, event):
-        # Below the last row Tk picks the nearest one; only a row itself counts.
-        box = self.listbox.bbox(self.listbox.nearest(event.y))
-        if self.on_start and box and box[1] <= event.y < box[1] + box[3]:
-            self.on_start()
+    def _person_chosen(self, _event):
+        self.person_box.selection_clear()      # it marks the text otherwise
+        self.on_change()
 
     def person(self):
         """The selected individual, if they can have takes."""

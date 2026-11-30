@@ -1,6 +1,7 @@
 """
 lib/importing.py
 
+    Clip         the part of a video file that a take is made of
     import_take  makes a take of a video file
 
 No user interface here. Fixed values are in constants.py.
@@ -8,6 +9,7 @@ No user interface here. Fixed values are in constants.py.
 
 import shutil
 from contextlib import closing
+from dataclasses import dataclass
 from pathlib import Path
 
 import constants as C
@@ -16,16 +18,32 @@ from lib.models import load_model
 from lib.utils import TakeWriter
 
 
-def import_take(folder: Path, path: Path, name: str, hfov_deg: float, model_key: str):
+@dataclass(frozen=True)
+class Clip:
+    first: int        # frames, as FrameReader numbers them
+    last: int
+    start_s: float    # their times in the file
+    end_s: float
+    note: str = ""
+
+    def info(self) -> dict:
+        """What the info file says about it."""
+        note = {"note": self.note} if self.note else {}
+        return {**note, "source_start_s": round(self.start_s, 4),
+                "source_end_s": round(self.end_s, 4)}
+
+
+def import_take(folder: Path, path: Path, name: str, hfov_deg: float, model_key: str,
+                clip: Clip | None = None):
     """
-    Generator of (fraction done, text) that makes a take of a video file, whole: a
-    copy of the video (converted if it is not an .mp4), both CSVs and the info
-    file. Returns a text. If it fails or is closed, nothing is left behind. A video
+    Generator of (fraction done, text) that makes a take of a video file, whole or a
+    clip of it: a copy of the video (converted if it is not an .mp4; a clip always, to
+    hold just its frames), both CSVs and the info file. Returns a text. If it fails or is closed, nothing is left behind. A video
     that is already the take's own stays where it is. model_key: the model for a pose
     take; a calibration has its own.
     """
     final = folder / f"{name}{C.VIDEO_EXT}"
-    in_place = final.resolve() == path.resolve()
+    in_place = clip is None and final.resolve() == path.resolve()
     # In the order they appear: the pose CSV last, as it makes the take complete.
     targets = [folder / f"{name}{C.RAW_CSV_SUFFIX}", subjects.info_path(folder, name),
                *([] if in_place else [final]), folder / f"{name}.csv"]
@@ -40,13 +58,14 @@ def import_take(folder: Path, path: Path, name: str, hfov_deg: float, model_key:
         source, start = path, 0.0     # start: share of the work already done
         if not in_place:
             source = parts[final]
-            if path.suffix.lower() == C.VIDEO_EXT:
+            if clip is None and path.suffix.lower() == C.VIDEO_EXT:
                 yield 0.0, f"Copying {path.name}"
                 shutil.copyfile(path, source)
             else:
                 start = 0.5
-                for done in video.convert(path, source, C.IMPORT_FORMAT):
-                    yield start * done, f"Converting {path.name}"
+                span = {} if clip is None else {"first": clip.first, "last": clip.last}
+                for done in video.convert(path, source, C.IMPORT_FORMAT, **span):
+                    yield start * done, f"{'Converting' if clip is None else 'Cutting'} {path.name}"
         yield start, f"Loading {C.POSE_MODELS[key]}"
         model = load_model(key)      # its own, so that no tracking is carried over
         n = found = 0
@@ -58,7 +77,8 @@ def import_take(folder: Path, path: Path, name: str, hfov_deg: float, model_key:
                 found += res.found
                 n += 1
                 yield start + (1 - start) * done, f"{C.POSE_MODELS[key]}   {n} frames"
-        parts[targets[1]].write_text(subjects.info_text(hfov_deg, path), encoding="utf-8")
+        parts[targets[1]].write_text(subjects.info_text(
+            hfov_deg, path, clip.info() if clip else {}), encoding="utf-8")
         for target in targets:
             if target.exists():
                 raise FileExistsError(f"{target.name} already exists")

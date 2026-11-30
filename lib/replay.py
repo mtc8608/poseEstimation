@@ -248,19 +248,22 @@ def correct(results, times, w: int, h: int, body_model: dict, hfov: float, corre
     return (yield from kinematics.correct_take(solver, results, times))
 
 
-def open_take(path: Path, model_key: str, body_model: dict | None, hfov: float, reason: str,
-              correction=None):
+def open_take(path: Path, model_key: str | None = None, body_model: dict | None = None,
+              hfov: float = 0.0, reason: str = "", correction=None):
     """
     Generator of (fraction done, text) that returns the ReplayTake of a video. model_key:
-    the model to run if it has no raw CSV; body_model: the kinematic_model block to
+    the model to run if it has no raw CSV; None: the video only, at the file's own times,
+    without poses. body_model: the kinematic_model block to
     correct with, None with the reason why not; correction: as for correct. ValueError or OSError if it cannot be
     opened. Nothing stays open if it fails or is closed.
     """
     reader = FrameReader(path)
     try:
-        for done, text in reader.scan():
-            yield 0.1 * done, text
+        yield from scaled(reader.scan(), 0.0, 0.1 if model_key else 1.0)
         h, w = reader.frame(0).shape[:2]
+        if model_key is None:
+            return ReplayTake(path, reader, "", "", "", reader.times(), [], [], "", w, h, None,
+                              hfov)
         clock = FileClock(path, reader.fps)
         times = (np.array([clock.t(i) for i in range(len(reader))]) if clock.has_csv
                  else reader.times())

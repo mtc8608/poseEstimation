@@ -7,7 +7,8 @@ forms.
 
     SubjectsTab     list of individuals on the left; on the right the form with
                     their data, the table of their lengths and the list of
-                    their takes, each with buttons to play, delete or export it;
+                    their takes with their notes, each with buttons to play,
+                    delete or export it or to write the note;
                     outside videos can be imported as takes. The individual
                     selected in the list is the active one. The form and the
                     tape measurements are read-only until Edit or Add new is
@@ -17,12 +18,14 @@ forms.
     FitWindow       modal window: fits the active individual's body lengths from
                     calibration takes, shows them and saves them on request.
     ImportPrompt    modal window: kind, time and camera angle of a video to import.
+    NotePrompt      modal window: the note of a take.
     ExportPrompt    modal window: format of the exported videos.
     CapturePrompt   modal window: choose an individual, or add one by name, and
                     the kind of take (constants.TAKE_KINDS).
 """
 
 import shutil
+import textwrap
 import tkinter as tk
 from pathlib import Path
 from tkinter import filedialog, messagebox, ttk
@@ -331,8 +334,18 @@ class SubjectsTab:
         self._sync()
 
     def _list_takes(self, names):
-        self.takes.show({name: name for name in names}, (
-            ("Play", self.play), ("Delete", self.delete_take), ("Export", self.export_take)))
+        self.notes_of = {}      # take -> its note, None if its info file cannot be read
+        rows = {}
+        for name in names:
+            try:
+                self.notes_of[name] = str(subjects.info(self.active.folder, name).get("note", ""))
+                text = self.notes_of[name]
+            except (OSError, ValueError) as err:
+                self.notes_of[name], text = None, str(err)
+            text = textwrap.shorten(text, C.NOTE_SHOWN_CHARS, placeholder="...")
+            rows[name] = f"{name}   {text}".rstrip()
+        self.takes.show(rows, (("Play", self.play), ("Delete", self.delete_take),
+                               ("Export", self.export_take), ("Note", self.edit_note)))
         self.takes_label.config(text=f"Takes: {len(names)}")
 
     def _sync(self):
@@ -352,11 +365,15 @@ class SubjectsTab:
             button.config(state=tk.NORMAL if editing else tk.DISABLED)
         self.btn_import.config(state=tk.NORMAL if can_edit else tk.DISABLED)
         can_use = not editing and self.active is not None
-        for name, (play, delete, export) in self.takes.buttons.items():
+        for name, (play, delete, export, note) in self.takes.buttons.items():
             has_video = can_use and self._video(name).is_file()
             play.config(state=tk.NORMAL if has_video else tk.DISABLED)
             delete.config(state=tk.NORMAL if can_use else tk.DISABLED)
             export.config(state=tk.NORMAL if has_video else tk.DISABLED)
+            # An info file alone would keep a video from being imported in place.
+            can_note = (can_use and self.notes_of[name] is not None
+                        and (self.active.folder / f"{name}.csv").is_file())
+            note.config(state=tk.NORMAL if can_note else tk.DISABLED)
         self.heading.config(text="New individual" if self.mode == "add"
                             else self.active.label if self.active else "No individual selected")
 
@@ -524,6 +541,20 @@ class SubjectsTab:
             return
         self._run(f"Export of {person.label}", self._export(jobs, fmt))
 
+    def edit_note(self, name):
+        """Write the note of a take."""
+        prompt = NotePrompt(self.frame, name, self.notes_of[name])
+        if prompt.result is None:
+            return
+        problem = ""
+        try:
+            subjects.save_note(self.active, name, prompt.result)
+        except (OSError, ValueError) as err:
+            problem = f"Could not save: {err}"
+        self._show()
+        if problem:
+            self.error.config(text=problem)
+
     @staticmethod
     def _export(jobs, fmt):
         """Generator of (fraction done, text) that writes the files."""
@@ -612,6 +643,26 @@ class ImportPrompt(Modal):
         self.close()
 
 
+class NotePrompt(Modal):
+    """
+    Modal window with the note of a take; blocks until it closes. result is the new one,
+    None if cancelled.
+    """
+
+    def __init__(self, parent, name, note):
+        super().__init__(parent, f"Note of {name}")
+        self.result = None
+        self.form = TakeForm(self.win, ("note",))
+        self.form.note_var.set(note)
+        self.form.frame.pack(side=tk.TOP, fill=tk.X)
+        self.buttons("Save", self.start)
+        self.show()
+
+    def start(self):
+        self.result = self.form.note()
+        self.close()
+
+
 class ExportPrompt(Modal):
     """
     Modal window asking for the format of exported videos; blocks until it closes.
@@ -691,8 +742,7 @@ class CapturePrompt(Modal):
         super().__init__(parent, "Capture: who is recorded?")
         self.result = None
         self.form = TakeForm(self.win, ("people", "kind"), "Add new and start",
-                             lambda: self._choose(self.form.add), self.start,
-                             self._show_notice)
+                             lambda: self._choose(self.form.add), self._show_notice)
         self.form.reload(people, active_id)
         self.form.frame.pack(side=tk.TOP, fill=tk.BOTH, expand=True)
         self.notice = tk.Label(self.win, anchor="w")

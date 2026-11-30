@@ -17,7 +17,9 @@ individuals; there is no index file.
     info, info_path    camera angle and source of a take, and the file they are in
     info_text          contents of that file
     import_time        when an outside video was made, as far as the file tells
+    save_note          the note of a take, in that file
     take_name, take_kind  name of a take, and the kind it says
+    free_take_name     a name that no take has yet
     delete_files       deletes takes for good, only on the user's request
 
 Lengths are in cm, joint centre to joint centre; mass in kg; left and right are
@@ -32,7 +34,7 @@ import json
 import math
 import re
 from dataclasses import dataclass
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from pathlib import Path
 
 import constants as C
@@ -197,9 +199,27 @@ def info(folder: Path, name: str) -> dict:
     return data
 
 
-def info_text(hfov_deg: float, source: Path) -> str:
-    return json.dumps({"camera_hfov_deg": hfov_deg, "source_file": source.name},
+def info_text(hfov_deg: float, source: Path, extra: dict) -> str:
+    return json.dumps({"camera_hfov_deg": hfov_deg, "source_file": source.name, **extra},
                       indent=2, ensure_ascii=False) + "\n"
+
+
+def save_note(subject: Subject, name: str, note: str):
+    """
+    Store the note of a take, blank for none; whatever else its info file holds is kept.
+    ValueError or OSError, with the file untouched, if it cannot be read or written.
+    """
+    path = info_path(subject.folder, name)
+    try:
+        data = read_json(path)
+    except FileNotFoundError:
+        data = {}
+        if not note:
+            return
+    except ValueError as err:
+        raise ValueError(f"{path.name}: {err}") from None
+    data.pop("note", None)
+    write_json(path, {**data, "note": note} if note else data)
 
 
 def import_time(path: Path) -> datetime:
@@ -217,6 +237,13 @@ def import_time(path: Path) -> datetime:
 
 def take_name(kind: str, when: datetime) -> str:
     return f"{kind}_{when:%Y%m%d_%H%M%S}"
+
+
+def free_take_name(subject: Subject, kind: str, when: datetime) -> str:
+    """The name of a take of that time, or of the next second that is free."""
+    while take_files(subject, take_name(kind, when)):
+        when += timedelta(seconds=1)
+    return take_name(kind, when)
 
 
 def take_kind(name: str) -> str | None:

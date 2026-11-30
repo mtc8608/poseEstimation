@@ -11,3 +11,4 @@
 - [Replay and inertia plan](replay-inertia-plan.md): solver inertia, Replay tab and 3D body; coded, webcam check pending
 - [Threaded pipeline plan](threaded-pipeline-plan.md): Live threads, plot process and background worker, with measurements; coded, webcam check pending
 - [Correction panel plan](correction-panel-plan.md): tuning the pose correction on Replay, Smoother preset, 3D view options; coded, user check pending
+- [Cut tab plan](cut-tab-plan.md): code-reuse sweep of the app, then a tab that cuts long videos into takes; coded, user check pending

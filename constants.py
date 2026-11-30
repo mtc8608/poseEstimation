@@ -266,6 +266,9 @@ TIMELINE_HANDLE_PX = 8
 TIMELINE_BAR_COLOUR = "#b0b0b0"
 TIMELINE_RANGE_COLOUR = "#1f77b4"
 TIMELINE_WHEEL_FRAMES = 5     # per step of the wheel
+CUT_LIST_WIDTH_PX = 620       # of the list of chunks (interface/cut_tab.py)
+# Colours of the chunks on the timeline.
+CUT_COLOURS = {"new": "#ff7f0e", "edited": "#1f77b4", "saved": "#2ca02c"}
 # A frame up to this many ahead is reached by reading on, others by seeking.
 REPLAY_READ_ON_FRAMES = 12
 # A seek aims this many frames before the wanted one; the next if that failed.
@@ -370,6 +373,7 @@ SUBJECT_HAND_CHOICES = ("left", "right", "both")
 SUBJECT_HEIGHT_RANGE_CM = (30, 250)
 SUBJECT_MASS_RANGE_KG = (1, 400)
 SUBJECT_LENGTH_RANGE_CM = (2, 100)   # body segments and widths
+NOTE_SHOWN_CHARS = 40    # of a take's note, in the lists of takes and chunks
 # endregion
 
 

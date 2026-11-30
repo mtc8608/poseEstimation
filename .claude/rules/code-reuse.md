@@ -15,6 +15,9 @@ expressed by parameterising something already here.
 - **Wiring**: `interface/user_interface.py` (Tkinter) calls `lib/`.
 - **Individuals**: `lib/subjects.py` (fields, checks, files); their UI is
   `interface/subjects_tab.py`.
+- **Windows, lists and forms**: `interface/widgets.py` (`Modal`, `ProgressWindow`,
+  `ScrollArea`, `RowList`, `TakeForm`, `radio_row`, `show_image`, `video_types`, `check_form`).
+- **Number checks and JSON files**: `lib/values.py`; it must not import `constants`.
 - **Signal picker** of the Live and Replay tabs: `interface/signal_picker.py`; the plots
   are `LivePlot` and `SignalPlot` in `interface/playback.py`, both with the `SignalFigure` of
   `interface/plot_process.py`.
@@ -23,13 +26,14 @@ expressed by parameterising something already here.
   plus its joint list (`joint_names`), an entry in `C.POSE_MODELS` and one in `load_model`.
   Drawing, CSV and plots then work unchanged.
 - **CSV**: see `.claude/rules/recording-csv.md`.
-- **Drawing**: `draw_skeleton`, `put_label`, `side_colour`.
+- **Drawing**: `draw_poses`, `draw_skeleton`, `put_label`, `side_colour`.
 - **Smoothing**: `Ema`.
 - **Correcting poses**: a parameter is a field of `kinematics.Correction`, its constant and a
   Settings field of the tab "Correction"; the panel and the Live tab follow.
 - **Signals**: an entry in `SIGNALS` (a new angle: `C.SIGNAL_ANGLES`), values from `curve`.
-- **Playback**: `lib/replay.py` (poses of a video, `FileClock`, `FrameReader`); the tab is
-  `interface/replay_tab.py`, its 3D bodies `interface/body_view.py`, the parameters `interface/correction_panel.py`. Get frames by number from `FrameReader`: OpenCV's seeking is
+- **Playback**: `lib/replay.py` (poses of a video, `FileClock`, `FrameReader`); a tab
+  that plays a video extends `VideoTab` (`interface/video_tab.py`, with its `Timeline`):
+  `interface/replay_tab.py` and `interface/cut_tab.py`. Replay's 3D bodies are in `interface/body_view.py`, the parameters `interface/correction_panel.py`. Get frames by number from `FrameReader`: OpenCV's seeking is
   not exact on phone videos.
 - **Threads and processes**: only Tk's thread touches widgets; `_tick`, rescheduled with
   `root.after`, shows what the others did. The Live work is in the threads of
@@ -38,8 +42,8 @@ expressed by parameterising something already here.
   These two and `serve` in `interface/plot_process.py` are the only loops outside the UI.
   Processes are spawned, through `lib.worker.spawn`; what they run must not import Tk.
   Frames in the pipeline are never written to.
-- **Import of videos**: `lib/importing.py`.
-- **UI button state**: set only in `_sync_buttons` (Replay and Individuals tab: `_sync`); the
+- **Import of videos, and of clips**: `lib/importing.py`.
+- **UI button state**: set only in `_sync_buttons` (Replay, Cut and Individuals tab: `_sync`); the
   picker's boxes through its `set_available`, called there.
 - **UI plots**: matplotlib `Figure`, not pyplot; on Live drawn in a process, on Replay with
   `FigureCanvasTkAgg`. Keep

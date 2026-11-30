@@ -6,13 +6,14 @@ paths:
 # Recordings and CSV
 
 - **Layout**: a take has two CSVs. Change a header and its writer together, and
-  check `FileClock` and `read_raw` (`lib/replay.py`), which read them.
+  check `FileClock` and `read_raw` (`lib/replay.py`) and `read_take` (`lib/kinematics.py`),
+  which read them.
   - `<stem>.csv`, wide: one row per frame, columns `C.POSE_CSV_HEADER`, written by
     `lib.utils.write_pose_row`. The 18 points of `C.POINT_NAMES`, then
     `C.STATE_COLUMNS`, which stay blank until the kinematic model exists.
   - `<stem>_raw.csv`, long: one row per joint of the model's own list per frame,
     columns `C.RAW_CSV_HEADER`, written by `lib.utils.write_rows`.
-- **Where written**: only `lib/pipeline.py` (recorder thread) and `lib/importing.py` call the two writers. Do not write CSV rows anywhere else.
+- **Where written**: only `lib/pipeline.py` (recorder thread) and `lib/importing.py` write takes, through `lib.utils.TakeWriter`, which calls the two writers. Do not write CSV rows anywhere else.
 - **Not detected**: a frame without a person has a row with blank point cells in
   `<stem>.csv` and no rows in the raw file. Low-score joints are still written,
   with their score.
@@ -28,12 +29,16 @@ paths:
 - **Kind of take**: the stem's prefix is the `C.TAKE_KINDS` key chosen at Capture,
   `pose_` or `calib_` (calibration, recorded with `C.CALIB_MODEL`).
 - **Take length**: webcam takes hold frames with 0 <= t_s < `C.CAPTURE_DURATION_S`;
-  imported takes hold the whole video.
+  imported takes hold the whole video, those of the Cut tab exactly the chosen frames.
 - **Imports** (Individuals tab, `lib.importing.import_take`): the video is copied unchanged
   if it is an `.mp4`, else converted to H.264 (`lib/video.py`). `t_s` is the file's own
   time. `<stem>_info.json` holds the camera's horizontal field of view, which the fit
   uses instead of `C.CAMERA_HFOV_DEG`, and the original file name. Takes without one
   are normal.
+- **Clips** (Cut tab, `import_take` with a `Clip`): always re-encoded to H.264; `t_s` counts
+  from the first frame of the clip. The name is the source's time plus the clip's start, or
+  the next free second. The info file also has `source_start_s`, `source_end_s` and the note.
+- **Note** of a take: `note` in `<stem>_info.json`, left out when blank.
 - **Exports** go to `C.EXPORTS_DIR` as `P###_<stem>[_skeleton]_<format>.mp4`; an
   existing one is never overwritten. The takes themselves are not changed.
 - **Closing**: release the video writer and close both CSVs on every exit path. The recorder
@@ -41,6 +46,7 @@ paths:
 - **No gaps between files**: a frame refused because too much is waiting
   (`C.TAKE_QUEUE_MB`) is in neither file; frames are numbered as they are written.
 - **`recordings/` is data**: never overwrite, edit or delete existing files. The
-  one editable file is `subject.json`, written only by `lib/subjects.py`. The one
+  editable files are `subject.json`, written only by `lib/subjects.py`, and the note in
+  `<stem>_info.json`, only by `lib.subjects.save_note`, which keeps its other keys. The one
   exception to deleting: the user's Delete button on the Individuals tab, through
   `lib.subjects.delete_files`. It is permanent.
