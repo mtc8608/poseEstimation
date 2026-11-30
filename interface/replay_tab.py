@@ -17,7 +17,7 @@ The Replay tab of interface/user_interface.py:
     +-----------------------------------------------------------+
 
 A video is opened whole before it can be played (lib.replay.open_take): its poses come
-from its raw CSV, or else the model selected on the Live tab is run on it, and they are
+from its raw CSV, or else the model selected in the top bar is run on it, and they are
 corrected together, which the Live tab cannot do. That is done in another process
 (worker, a lib.worker.Worker). So the corrected curves of a take can
 differ from those seen live. Then any frame can be shown at once. Playing follows the

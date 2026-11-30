@@ -75,7 +75,7 @@ torso 1.6 -> 5.9 and 1.6 -> 7.8; head 6.0 -> 11.1 and 6.8 -> 17.8; elbow/wrist
 - Controls: to start, frame back, play/pause, frame forward, to end, slider. Real-time
   pace from `FileClock`; display frames may be dropped, as poses are computed beforehand.
 - Opening: `ProgressWindow`. Raw CSV if present; a take without one, or an outside video,
-  is run once through the model selected on Live. Correction as today: folder owner's
+  is run once through the model selected in the top bar. Correction as today: folder owner's
   converged model, the take's field of view, MediaPipe only; otherwise the reason is shown.
 - Video unmirrored; frame N of the video must be row N. cv2 seeking on phone H.264 is to
   be checked first; if inexact, decode in order and cache.

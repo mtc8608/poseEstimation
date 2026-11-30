@@ -38,7 +38,7 @@ are still changing.
 - Webcam recording stays `mp4v`.
 - Export name: `P003_calib_20261129_154615_mp4v.mp4` or `..._h264.mp4`. An existing
   export is refused, never overwritten. Audio is dropped.
-- Pose imports use the model selected on the Live tab, as Capture does; calibration
+- Pose imports use the model selected in the top bar, as Capture does; calibration
   uses `C.CALIB_MODEL`. A new model instance per import keeps tracking state out.
 - A video already in the person's folder with a valid name and no CSVs is processed
   in place: no copy, kind taken from its prefix.

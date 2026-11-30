@@ -1,14 +1,13 @@
 """
 interface/user_interface.py
 
-A small Tkinter window for the pose sandbox: a bar with the Settings button, and below it
-three tabs. Live:
+A small Tkinter window for the pose sandbox: a bar with the Settings button and the pose
+model, and below it three tabs. Live:
 
     +-----------------------------------------------------------+
-    |  [Settings]                                               |  bar
+    |  [Settings]  [MediaPipe v]                                |  bar
     +-----------------------------------------------------------+
-    |  [Capture]  (o) MediaPipe ( ) MoveNet ( ) YOLO            |
-    |  [x] Show skeleton   [ ] Show corrected   P001            |  controls
+    |  [Capture]  [x] Show skeleton   [ ] Show corrected   P001 |  controls
     +------------------------------+----------------------------+
     |                              |  signal picker: a tab per  |
     |  live video                  |  body region; original,    |
@@ -61,10 +60,11 @@ What each control does
                          Greyed out during the countdown and the take; Capture
                          is greyed out while the window is open.
     MediaPipe / MoveNet / YOLO
-                         selects the one model that gives the joint locations
-                         for the skeleton, plots and CSV. A model is
-                         loaded the first time it is selected. Greyed out
-                         during the prompt, countdown and take.
+                         the drop-down selects the one model that gives the
+                         joint locations for the skeleton, plots and CSV, on
+                         all tabs. A model is loaded the first time it is
+                         selected. Greyed out during the prompt, countdown
+                         and take, and while the Settings window is open.
     Show skeleton        show or hide the skeleton. The model keeps running
                          and recording either way.
     Show corrected       show or hide the skeleton corrected by the individual's
@@ -114,7 +114,7 @@ import math                     # ceil for the countdown digit
 import time                     # timestamps and fps measurement
 import tkinter as tk            # the standard-library GUI toolkit
 from pathlib import Path
-from tkinter import ttk         # the tabs
+from tkinter import messagebox, ttk     # error boxes; the tabs and the drop-down
 
 import cv2                      # colour conversion, flipping, joining panels
 from PIL import Image, ImageTk  # turns a numpy frame into something Tk can show
@@ -204,12 +204,17 @@ class PoseApp:
     def _build_widgets(self):
         pad = C.UI_PADDING
 
-        # The settings are of the whole program, so above the tabs.
+        # The settings and the model are of the whole program, so above the tabs.
         bar = tk.Frame(self.root)
         bar.pack(side=tk.TOP, fill=tk.X, padx=pad, pady=(pad, 0))
         self.btn_settings = tk.Button(bar, text="Settings", width=14,
                                       command=self.open_settings)
         self.btn_settings.pack(side=tk.LEFT, padx=pad)
+        self.model_var = tk.StringVar(value=C.POSE_MODELS[self.model_key])  # its name
+        self.model_box = ttk.Combobox(bar, textvariable=self.model_var, width=14,
+                                      values=list(C.POSE_MODELS.values()), state="readonly")
+        self.model_box.bind("<<ComboboxSelected>>", self._model_chosen)
+        self.model_box.pack(side=tk.LEFT, padx=pad)
 
         self.notebook = ttk.Notebook(self.root)
         self.notebook.pack(side=tk.TOP, fill=tk.BOTH, expand=True)
@@ -223,15 +228,6 @@ class PoseApp:
         self.btn_capture = tk.Button(controls, text="Capture", width=14,
                                      command=self.toggle_capture)
         self.btn_capture.pack(side=tk.LEFT, padx=pad)
-
-        # One variable shared by the radio buttons, so one is always selected.
-        self.model_var = tk.StringVar(value=self.model_key)
-        self.model_buttons = []
-        for key, name in C.POSE_MODELS.items():
-            btn = tk.Radiobutton(controls, text=name, value=key, variable=self.model_var,
-                                 command=self.select_model)
-            btn.pack(side=tk.LEFT)
-            self.model_buttons.append(btn)
 
         # BooleanVar holds a checkbox's state; we read it on every frame.
         self.show_skeleton = tk.BooleanVar(value=True)
@@ -307,8 +303,7 @@ class PoseApp:
             self.notebook.tab(tab, state=tk.DISABLED if off else tk.NORMAL)
         self.replay.lock(self.settings_open)
         # A take holds one model.
-        for btn in self.model_buttons:
-            btn.config(state=tk.DISABLED if locked else tk.NORMAL)
+        self.model_box.config(state=tk.DISABLED if locked else "readonly")
         self._find_body_model()
         # Red without a usable model, grey when only the pose model is in the way.
         self.chk_corrected.config(
@@ -387,19 +382,26 @@ class PoseApp:
     def model(self):
         return self.models[self.model_key]
 
-    def select_model(self):
-        """Make the model of the pressed radio button the one that runs."""
-        key = self.model_var.get()
+    def _model_chosen(self, _event=None):
+        """A model was picked in the drop-down, which shows names."""
+        self.select_model(list(C.POSE_MODELS)[self.model_box.current()])
+
+    def select_model(self, key: str):
+        """Make a model, a key of constants.POSE_MODELS, the one that runs."""
         if key == self.model_key:
             return
         try:
             if key not in self.models:
                 self.models[key] = load_model(key)
         except Exception as err:     # missing or broken model file: keep the old model
-            self.model_var.set(self.model_key)
-            self.status_rec.config(text=f"Could not load {C.POSE_MODELS[key]}: {err}")
+            self.model_var.set(C.POSE_MODELS[self.model_key])
+            text = f"Could not load {C.POSE_MODELS[key]}: {err}"
+            self.status_rec.config(text=text)
+            # The status line is on the Live tab only.
+            messagebox.showerror("Pose model", text, parent=self.root)
             return
         self.model_key = key
+        self.model_var.set(C.POSE_MODELS[key])
         self.unit = self.model.unit
         self._sync_buttons()
         if self.pipeline is not None and not self.plot_frozen:    # a frozen plot keeps its take
@@ -517,8 +519,7 @@ class PoseApp:
         self.rec_subject = person
         self.rec_kind = prompt.kind
         if self.rec_kind == "calib":
-            self.model_var.set(C.CALIB_MODEL)
-            self.select_model()
+            self.select_model(C.CALIB_MODEL)
             if self.model_key != C.CALIB_MODEL:    # could not be loaded; the status says why
                 return
         if self.pipeline is not None or self.start_camera():
