@@ -5,15 +5,19 @@ Work in other processes, so that it does not hold up the window:
 
     spawn        starts a process that runs a function, with this process's settings
     Worker       a process that runs generators of (fraction done, text), one at a time
+    Helpers      processes that answer calls, for the parallel parts of a job
     WorkerError  a job failed, or its process ended
 
 Processes are spawned, never forked: threads and native libraries do not survive a fork.
 No user interface here. Fixed values are in constants.py.
 """
 
+import atexit
 import importlib
 import multiprocessing
 import signal
+from collections import deque
+from multiprocessing.connection import wait
 
 import constants as C
 import settings
@@ -28,22 +32,26 @@ def _function(target: str):
     return getattr(importlib.import_module(module), name)
 
 
-def _entry(conn, values, target):
+def _entry(conn, values, target, args):
     """What a spawned process runs. The settings go first: imports read them."""
     signal.signal(signal.SIGINT, signal.SIG_IGN)     # the window's process ends this one
     settings.apply(values)
     try:
-        _function(target)(conn)
+        _function(target)(conn, *args)
     except (EOFError, BrokenPipeError, ConnectionResetError):
         pass                                         # the window's process is gone
 
 
-def spawn(target: str):
-    """(process, connection) of a process running target, "module:function", with its end."""
+def spawn(target: str, *args, daemon=True):
+    """
+    (process, connection) of a process running target, "module:function", with its end
+    and args. Only one that is not a daemon can start processes itself; it must be stopped
+    before this process exits.
+    """
     context = multiprocessing.get_context("spawn")
     ours, theirs = context.Pipe()
-    process = context.Process(target=_entry, args=(theirs, settings.snapshot(), target),
-                              daemon=True)
+    process = context.Process(target=_entry, args=(theirs, settings.snapshot(), target, args),
+                              daemon=daemon)
     process.start()
     theirs.close()       # so that this process notices when the other one ends
     return process, ours
@@ -101,7 +109,10 @@ class Worker:
         if self._process is not None and not self._process.is_alive():
             self._drop()
         if self._process is None:
-            self._process, self._conn = spawn("lib.worker:_serve")
+            self._process, self._conn = spawn("lib.worker:_serve", daemon=False)
+            # After the spawn, so before multiprocessing's own, which waits for it to end.
+            atexit.unregister(self.stop)
+            atexit.register(self.stop)
 
     def _drop(self):
         if self._conn is not None:
@@ -181,3 +192,132 @@ class Worker:
             if process.is_alive():
                 process.terminate()
                 process.join()
+
+
+# ----------------------------------------------------------------------------
+# Helpers of a job
+# ----------------------------------------------------------------------------
+def _answer(conn, factory, args):
+    """Make an object and answer calls of its methods: (name, arguments)."""
+    thing = error = None
+    try:
+        thing = _function(factory)(*args)
+    except Exception as err:
+        error = str(err) or type(err).__name__
+    while True:
+        method, values = conn.recv()
+        try:
+            reply = (False, error) if error else (True, getattr(thing, method)(*values))
+        except Exception as err:     # whatever a call does, the job hears of it
+            reply = False, str(err) or type(err).__name__
+        conn.send(reply)
+
+
+class Helpers:
+    """
+    n processes, each with an object of its own that factory ("module:function") made of
+    args. With n = 1, or if none can be started, the object is in this process. WorkerError
+    when a call fails. To be stopped by whoever made them.
+    """
+
+    def __init__(self, n: int, factory: str, args):
+        self._processes, self._conns, self._thing = [], [], None
+        try:
+            for _ in range(n if n > 1 else 0):
+                process, conn = spawn("lib.worker:_answer", factory, args)
+                self._processes.append(process)
+                self._conns.append(conn)
+        except OSError:
+            pass                     # those that started do the work
+        if not self._conns:
+            self._thing = _function(factory)(*args)
+
+    def __len__(self):
+        return len(self._conns) or 1
+
+    @staticmethod
+    def _send(conn, method, args):
+        try:
+            conn.send((method, args))
+        except OSError:
+            raise WorkerError("a helper process ended") from None
+
+    @staticmethod
+    def _receive(conn):
+        try:
+            good, value = conn.recv()
+        except (EOFError, OSError):
+            raise WorkerError("a helper process ended") from None
+        if not good:
+            raise WorkerError(value)
+        return value
+
+    def all(self, method: str, args):
+        """Call a method of every object; args: arguments for each. The list of answers."""
+        if self._thing is not None:
+            return [getattr(self._thing, method)(*args[0])]
+        for conn, values in zip(self._conns, args):
+            self._send(conn, method, values)
+        return [self._receive(conn) for conn in self._conns]
+
+    def run(self, method: str, chains):
+        """
+        Run generators side by side: each yields lists of arguments for a method, and gets
+        the list of answers, from whichever objects were free. Generator of the number of
+        answers so far, that returns what the generators returned.
+        """
+        chains = list(chains)
+        out = [None] * len(chains)
+        queue, missing, answers = deque(), {}, {}
+
+        def advance(k, value):
+            """Go on with a chain until it needs an answer."""
+            try:
+                jobs = chains[k].send(value)
+                while not jobs:
+                    jobs = chains[k].send([])
+            except StopIteration as end:
+                out[k] = end.value
+                return
+            answers[k], missing[k] = [None] * len(jobs), len(jobs)
+            queue.extend((k, i, values) for i, values in enumerate(jobs))
+
+        def found(k, i, value):
+            answers[k][i] = value
+            missing[k] -= 1
+            if not missing[k]:
+                advance(k, answers[k])
+
+        for k in range(len(chains)):
+            advance(k, None)
+        free, busy, count = list(self._conns), {}, 0
+        while queue or busy:
+            if self._thing is not None:
+                k, i, values = queue.popleft()
+                found(k, i, getattr(self._thing, method)(*values))
+                count += 1
+                yield count
+                continue
+            while queue and free:
+                k, i, values = queue.popleft()
+                conn = free.pop()
+                self._send(conn, method, values)
+                busy[conn] = k, i
+            for conn in wait(list(busy)):
+                k, i = busy.pop(conn)
+                value = self._receive(conn)
+                free.append(conn)
+                found(k, i, value)
+                count += 1
+            yield count
+        return out
+
+    def stop(self):
+        """End the processes, in the middle of a call too."""
+        for conn in self._conns:
+            conn.close()
+        for process in self._processes:
+            process.terminate()
+        for process in self._processes:
+            process.join()
+        self._processes, self._conns = [], []

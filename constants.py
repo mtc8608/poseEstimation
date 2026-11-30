@@ -430,6 +430,7 @@ Z_WARN = 2.0     # a length further than this from the literature, in SDs, is ma
 FIT_FRAMES = 30            # spread frames used per take
 FIT_EFFECTIVE_FRAMES = 5   # independent frames that they are worth, per take
 FIT_ITERATIONS = 150       # at most, per stage
+FIT_PROCESSES = 12         # that share the work, at most as many as there are CPUs
 # A model is used when its points are at most this far off in the image, % of the torso's
 # length there: all together, and those of the worst frame. From three people.
 FIT_MAX_RMS_PERCENT = 3.0

@@ -38,8 +38,9 @@ expressed by parameterising something already here.
 - **Threads and processes**: only Tk's thread touches widgets; `_tick`, rescheduled with
   `root.after`, shows what the others did. The Live work is in the threads of
   `lib/pipeline.py` (no other threads, locks only there); long jobs of the other tabs run
-  in the process of `lib/worker.py` (`Worker.run`, a generator for `ProgressWindow`).
-  These two and `serve` in `interface/plot_process.py` are the only loops outside the UI.
+  in the process of `lib/worker.py` (`Worker.run`, a generator for `ProgressWindow`); it may
+  start `Helpers`, which it must stop, for the parallel parts (the fit does).
+  These two, the helpers and `serve` in `interface/plot_process.py` are the only loops outside the UI.
   Processes are spawned, through `lib.worker.spawn`; what they run must not import Tk.
   Frames in the pipeline are never written to.
 - **Import of videos, and of clips**: `lib/importing.py`.

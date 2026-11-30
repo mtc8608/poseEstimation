@@ -89,6 +89,7 @@ FIELDS = [
     Field("Fit", "Steps at most, per stage", "FIT_ITERATIONS", "int", 10, 5000),
     Field("Fit", "Starting poses: frames tried on each side", "FIT_START_FRAMES", "int", 0, 15),
     Field("Fit", "Starting poses: raised-arm poses per arm", "FIT_START_RAISED", "int", 0, 500),
+    Field("Fit", "Processes", "FIT_PROCESSES", "int", 1, 64),
     Field("Fit", "Frames used per take", "FIT_FRAMES", "int", 2, 300),
     Field("Fit", "Image points may be off by (px)", "FIT_SD_PX", "float", 0.1, 100),
     Field("Fit", "Depth may be off by (m)", "FIT_SD_DEPTH_M", "float", 0.005, 10),
