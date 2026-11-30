@@ -11,7 +11,7 @@ Design: `artifacts/posesandbox-kinematic-model.md`. It is the user's stated dire
 - Suggested order: Route A (NumPy/SciPy, one arm), then full body on MuJoCo + mink. The arm chain was only offered, not approved.
 
 Gaps in the doc:
-- Its twist section needs pronation and tibial rotation, which Layer 2 has no DOF for. The columns reserve `forearm_twist`, but nothing for tibial rotation.
+- Its twist section needs pronation and tibial rotation, which Layer 2 has no DOF for. The columns reserve `forearm_twist`, held at zero since 2026-11-30 ([[calibration-plan]]), but nothing for tibial rotation.
 - The mu term is missing from the delta-q formula.
 - Pelvis and spine are not MediaPipe landmarks.
 - It weights by presence, which `lib/models.py` discards.

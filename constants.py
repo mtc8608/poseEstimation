@@ -393,13 +393,12 @@ KIN_LIMITS_DEG = {
     "trunk_twist": (-37, 37),           # lumbar 7 [548] + thoracic 30 [555]
     "neck_swing_x": (None, None),
     "neck_swing_y": (None, None),
-    "neck_twist": (None, None),
+    "neck_twist": (0, 0),               # held: the centre of the head does not show it
     "shoulder_swing_x": (-60, 180),     # extension [114], flexion [113]
     "shoulder_swing_y": (None, 180),    # abduction [115]
     "shoulder_twist": (-107, 90),       # external [63], internal rotation [126]
     "elbow_flexion": (-22, 166),        # [292], [280]
-    "forearm_twist": (-40, 198),        # pronation from full supination (about 90):
-                                        #   131 - 90 [308], 90 + 108 [304]
+    "forearm_twist": (0, 0),            # held: the centre of the hand hardly shows it
     "wrist_flexion": (-81, 93),         # mean + 3 SD [455-456], [453-454]
     "wrist_deviation": (-45, 53),       # ulnar [467], radial mean + 3 SD [461-462]
     "hip_swing_x": (-42, 159),          # extension [744], flexion [734]
@@ -422,8 +421,8 @@ ACROMION_OFFSET_RATIO = 0.03
 # centres (an assumption).
 SD_ENDPOINT_RATIO = 0.02
 # (mean, SD) of the ratios that have no reference: rough guesses, loose.
-GUESSED_RATIOS = {"hip_width": (0.13, 0.03), "head_width": (0.11, 0.015),
-                  "hand": (0.06, 0.015), "heel": (0.04, 0.02), "foot": (0.11, 0.03)}
+GUESSED_RATIOS = {"hip_width": (0.13, 0.03), "hand": (0.06, 0.015),
+                  "heel": (0.04, 0.02), "foot": (0.11, 0.03)}
 SD_LEFT_RIGHT_RATIO = 0.0075
 SD_HEIGHT_RATIO = 1e-4     # of the height, where one is typed: as good as fixed
 Z_WARN = 2.0     # a length further than this from the literature, in SDs, is marked

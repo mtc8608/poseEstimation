@@ -48,15 +48,18 @@ from lib.utils import raw_rows
 
 SIDES = ("left", "right")
 
-# Image points the model is fitted to: raw MediaPipe joints, each also a site.
-SITES = [f"{side}_{part}" for side in SIDES for part in (
-    "ear", "shoulder", "elbow", "wrist", "pinky", "index", "hip", "knee", "ankle",
-    "heel", "foot_index")]
+# Image points the model is fitted to, each also a site: raw MediaPipe joints, and the
+# centres of the head and the hands, which are C.POINT_SOURCES' means.
+SITES = ["head"] + [f"{side}_{part}" for side in SIDES for part in (
+    "shoulder", "elbow", "wrist", "hand", "hip", "knee", "ankle", "heel", "foot_index")]
+# The raw joints of each, and all of them.
+_SOURCES = [C.POINT_SOURCES.get(name, (name,)) for name in SITES]
+_JOINTS = [joint for joints in _SOURCES for joint in joints]
 
 # Body lengths, in the order of the fit's parameter vector (metres there).
-LENGTHS = ["shoulder_width", "hip_width", "torso", "neck", "head_width"] + [
+LENGTHS = ["shoulder_width", "hip_width", "torso", "neck"] + [
     f"{part}_{side}" for part in ("upper_arm", "forearm", "thigh", "shank")
-    for side in SIDES] + ["hand", "hand_width", "ankle_height", "heel", "foot"]
+    for side in SIDES] + ["hand", "ankle_height", "heel", "foot"]
 
 
 def _part(name: str) -> str:
@@ -191,7 +194,7 @@ class Body:
             for jname, axis, low_high in joints:
                 if axis is None:
                     body.add_joint(name=jname, type=mujoco.mjtJoint.mjJNT_BALL)
-                else:
+                elif low_high[0] < low_high[1]:      # else held at zero
                     lo, hi = low_high
                     body.add_joint(name=jname, type=mujoco.mjtJoint.mjJNT_HINGE, axis=axis,
                                    limited=mujoco.mjtLimited.mjLIMITED_TRUE,
@@ -209,9 +212,8 @@ class Body:
         pelvis.add_freejoint(name="root")
         trunk = add(pelvis, "trunk", [("trunk", None, None)])
         head = add(trunk, "head", [("neck", None, None)], ("torso", (0, -1, 0)))
+        site(head, "head", ("neck", (0, -1, 0)))
         for side, s in (("left", 1), ("right", -1)):
-            site(head, f"{side}_ear", ("neck", (0, -1, 0)), ("head_width", (s / 2, 0, 0)))
-
             upper = add(trunk, f"{side}_upper_arm", [(f"{side}_shoulder", None, None)],
                         ("torso", (0, -1, 0)), ("shoulder_width", (s / 2, 0, 0)))
             site(upper, f"{side}_shoulder")
@@ -225,9 +227,7 @@ class Body:
                         hinge(side, "wrist_deviation", (0, 0, -s))],
                        (f"forearm_{side}", (0, 1, 0)))
             site(hand, f"{side}_wrist")
-            for name, t in (("index", 1), ("pinky", -1)):    # the thumb side is lateral
-                site(hand, f"{side}_{name}", ("hand", (0, 1, 0)),
-                     ("hand_width", (s * t / 2, 0, 0)))
+            site(hand, f"{side}_hand", ("hand", (0, 1, 0)))
 
             thigh = add(pelvis, f"{side}_thigh", [(f"{side}_hip", None, None)],
                         ("hip_width", (s / 2, 0, 0)))
@@ -395,6 +395,14 @@ class Frame:
     def __init__(self, px, world, score):
         self.px, self.world = px, world
         self.weight = np.where(score >= C.FIT_MIN_SCORE, np.sqrt(np.clip(score, 0, 1)), 0.0)
+
+
+def _centred(px, world, score) -> Frame:
+    """The Frame of the raw _JOINTS; a mean has its joints' lowest score, as in to_common."""
+    at = [[_JOINTS.index(joint) for joint in joints] for joints in _SOURCES]
+    return Frame(np.array([px[i].mean(axis=0) for i in at]),
+                 np.array([world[i].mean(axis=0) for i in at]),
+                 np.array([score[i].min() for i in at]))
 
 
 _HIPS = [SITES.index("left_hip"), SITES.index("right_hip")]
@@ -566,10 +574,10 @@ def _acceleration_sd(body: Body, correction: Correction):
 # Rest: parts of the body that do not move in the image
 # ----------------------------------------------------------------------------
 # Part -> (image points, the points that they are measured against).
-_REST_PARTS = {"torso": ([f"{s}_{p}" for s in SIDES for p in ("ear", "shoulder", "hip")], ())}
+_REST_PARTS = {"torso": (["head"] + [f"{s}_{p}" for s in SIDES for p in ("shoulder", "hip")], ())}
 for _side in SIDES:
     _REST_PARTS[f"{_side}_arm"] = (
-        [f"{_side}_{p}" for p in ("elbow", "wrist", "pinky", "index")], (f"{_side}_shoulder",))
+        [f"{_side}_{p}" for p in ("elbow", "wrist", "hand")], (f"{_side}_shoulder",))
     _REST_PARTS[f"{_side}_leg"] = (
         [f"{_side}_{p}" for p in ("knee", "ankle", "heel", "foot_index")], (f"{_side}_hip",))
 
@@ -737,9 +745,9 @@ class PoseSolver:
         """What a MediaPipe result says, None if there is nothing to correct."""
         if not res.found or res.raw.world is None:
             return None
-        idx = [C.MP_JOINT_NAMES.index(name) for name in SITES]
-        return Frame(res.raw.xy_norm[idx].astype(float) * self.size,
-                     res.raw.world[idx].astype(float), res.raw.score[idx])
+        idx = [C.MP_JOINT_NAMES.index(name) for name in _JOINTS]
+        return _centred(res.raw.xy_norm[idx].astype(float) * self.size,
+                        res.raw.world[idx].astype(float), res.raw.score[idx])
 
     def _still(self, frame: Frame, t: float) -> set:
         """The parts at rest until t; keeps the frame."""
@@ -1100,7 +1108,7 @@ def body_relative(pos, length: float):
 # State columns
 # ----------------------------------------------------------------------------
 def to_state(body: Body, q) -> dict:
-    """The values of constants.STATE_COLUMNS for a configuration."""
+    """The values of constants.STATE_COLUMNS for a configuration; held joints are 0."""
     out = dict(zip(C.STATE_COLUMNS[:3], q[:3]))
     root = q[3:7] if q[3] >= 0 else -q[3:7]
     out.update(zip(C.STATE_COLUMNS[3:7], root / np.linalg.norm(root)))
@@ -1110,7 +1118,7 @@ def to_state(body: Body, q) -> dict:
                    for dof, v in zip(("swing_x", "swing_y", "twist"), a))
     for h, adr in zip(body.hinges, body.hinge_q):
         out[f"q_{body.model.joint(h).name}_deg"] = math.degrees(q[adr])
-    return {name: float(out[name]) for name in C.STATE_COLUMNS}
+    return {name: float(out.get(name, 0.0)) for name in C.STATE_COLUMNS}
 
 
 # ----------------------------------------------------------------------------
@@ -1133,7 +1141,7 @@ def read_take(path) -> Take:
     if it cannot be read.
     """
     path = Path(path)
-    index = {name: i for i, name in enumerate(SITES)}
+    index = {name: i for i, name in enumerate(_JOINTS)}
     found = {}       # frame -> [px, world, score]
     sizes = []       # image size, from pixels / normalised
     rows = raw_rows(path)
@@ -1145,8 +1153,8 @@ def read_take(path) -> Take:
             if i is None:
                 continue
             px, world, score = found.setdefault(int(row["frame"]), (
-                np.full((len(SITES), 2), np.nan), np.full((len(SITES), 3), np.nan),
-                np.zeros(len(SITES))))
+                np.full((len(_JOINTS), 2), np.nan), np.full((len(_JOINTS), 3), np.nan),
+                np.zeros(len(_JOINTS))))
             px[i] = float(row["x_px"]), float(row["y_px"])
             world[i] = [float(row[f"world_{a}_m"]) for a in "xyz"]
             score[i] = float(row["score"])
@@ -1164,7 +1172,7 @@ def read_take(path) -> Take:
     picked = [good[i] for i in
               np.unique(np.linspace(0, len(good) - 1, min(C.FIT_FRAMES, len(good))).astype(int))]
     w, h = np.median(np.array(sizes), axis=0)
-    return Take(path.name, [Frame(*found[k]) for k in picked], round(float(w)), round(float(h)))
+    return Take(path.name, [_centred(*found[k]) for k in picked], round(float(w)), round(float(h)))
 
 
 # ----------------------------------------------------------------------------

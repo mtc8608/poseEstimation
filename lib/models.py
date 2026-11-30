@@ -82,7 +82,7 @@ def to_common(raw: PoseResult, names, w: int, h: int) -> PoseResult:
     The layer that makes the models interchangeable: raw, whose joints are
     names, as the 18 points of constants.POINT_NAMES, with pos, unit and raw
     filled in. w, h is the frame size in pixels. A point made of several joints
-    is their mean and has their lowest score.
+    is their mean and has their lowest score, unless names has the point itself.
     """
     if not raw.found:
         return PoseResult(infer_ms=raw.infer_ms)
@@ -90,7 +90,7 @@ def to_common(raw: PoseResult, names, w: int, h: int) -> PoseResult:
     n = len(C.POINT_NAMES)
     sources = []    # (point index, joint indices) of the points this model has
     for i, point in enumerate(C.POINT_NAMES):
-        joints = C.POINT_SOURCES.get(point, (point,))
+        joints = (point,) if point in names else C.POINT_SOURCES.get(point, (point,))
         if all(j in names for j in joints):
             sources.append((i, [names.index(j) for j in joints]))
 
