@@ -1,7 +1,7 @@
 """
 interface/components/body_view.py
 
-BodyView: the 3D bodies of the Replay tab, drawn by MuJoCo into an image, with their
+BodyView: the 3D bodies of the Replay tab, drawn by lib/ui/body_scene.py, with their
 controls: the original and the corrected pose, each shown or not, in its colour; views;
 thickness; trails of the points of the ticked signals. The points come from
 lib.modeling.kinematics.body_relative, so each body's torso stays still. Dragging turns the view,
@@ -11,33 +11,11 @@ the wheel zooms and a double click puts it back.
 import tkinter as tk
 from tkinter import colorchooser
 
-import mujoco
 import numpy as np
-from matplotlib.colors import to_rgb
 from PIL import Image, ImageTk
 
 import constants as C
-from lib.common.drawing import side_colour
-
-VERSIONS = ("original", "corrected")
-
-
-def make_context(width: int, height: int):
-    """An OpenGL context that needs no window. Fails where there is no EGL."""
-    from mujoco.egl import GLContext      # only now: it must not stop the program
-    return GLContext(width, height)
-
-
-def _scene_model():
-    """An empty MuJoCo model, as a scene needs one; it has the background."""
-    w, h = C.BODY_VIEW_SIZE
-    rgb = " ".join(f"{v:.3f}" for v in to_rgb(C.BODY_VIEW_COLOUR))
-    return mujoco.MjModel.from_xml_string(f"""
-        <mujoco>
-          <visual><global offwidth="{w}" offheight="{h}"/></visual>
-          <asset><texture type="skybox" builtin="flat" rgb1="{rgb}" rgb2="{rgb}"
-                          width="16" height="96"/></asset>
-        </mujoco>""")
+from lib.ui.body_scene import VERSIONS, BodyLook, BodyScene, drawable
 
 
 class BodyView:
@@ -112,9 +90,7 @@ class BodyView:
         self.error = ""         # why it cannot be drawn
         self._photo = None
         self._mouse = (0, 0)
-        self._gl = None         # graphics, made when first needed
-        self._context = None
-        self.camera = mujoco.MjvCamera()
+        self._scene = None      # graphics, made when first needed
         self._put_back()
 
     # ------------------------------------------------------------------
@@ -168,9 +144,8 @@ class BodyView:
     # Camera
     # ------------------------------------------------------------------
     def _put_back(self):
-        self.camera.lookat[:] = C.BODY_VIEW_LOOKAT
-        self.camera.azimuth, self.camera.elevation = C.BODY_VIEW_ANGLES
-        self.camera.distance = C.BODY_VIEW_DISTANCE[0]
+        self.azimuth, self.elevation = C.BODY_VIEW_ANGLES
+        self.distance = C.BODY_VIEW_DISTANCE[0]
 
     def reset(self):
         self._put_back()
@@ -178,21 +153,21 @@ class BodyView:
 
     def look(self, name: str):
         """One of constants.BODY_VIEW_PRESETS."""
-        self.camera.azimuth, self.camera.elevation = C.BODY_VIEW_PRESETS[name]
+        self.azimuth, self.elevation = C.BODY_VIEW_PRESETS[name]
         self.redraw()
 
     def rotate(self, dx: float, dy: float):
         """Turn the view as dragged by dx, dy pixels."""
-        self.camera.azimuth = (self.camera.azimuth - dx * C.BODY_VIEW_DEG_PER_PX) % 360
-        self.camera.elevation = float(np.clip(
-            self.camera.elevation - dy * C.BODY_VIEW_DEG_PER_PX, -89, 89))
+        self.azimuth = (self.azimuth - dx * C.BODY_VIEW_DEG_PER_PX) % 360
+        self.elevation = float(np.clip(
+            self.elevation - dy * C.BODY_VIEW_DEG_PER_PX, -89, 89))
         self.redraw()
 
     def zoom(self, steps: float):
         """Positive steps move away."""
         _, least, most = C.BODY_VIEW_DISTANCE
-        self.camera.distance = float(np.clip(
-            self.camera.distance * C.BODY_VIEW_ZOOM ** -steps, least, most))
+        self.distance = float(np.clip(
+            self.distance * C.BODY_VIEW_ZOOM ** -steps, least, most))
         self.redraw()
 
     def _pressed(self, event):
@@ -206,31 +181,25 @@ class BodyView:
     # ------------------------------------------------------------------
     # Drawing
     # ------------------------------------------------------------------
-    def _prepare(self):
-        """Make the graphics, once."""
-        w, h = C.BODY_VIEW_SIZE
-        self._gl = make_context(w, h)
-        self._gl.make_current()
-        self._model = _scene_model()
-        self._data = mujoco.MjData(self._model)
-        mujoco.mj_forward(self._model, self._data)
-        self._scene = mujoco.MjvScene(self._model, maxgeom=C.BODY_VIEW_MAX_SHAPES)
-        self._option, self._perturb = mujoco.MjvOption(), mujoco.MjvPerturb()
-        self._context = mujoco.MjrContext(self._model, mujoco.mjtFontScale.mjFONTSCALE_100)
-        mujoco.mjr_setBuffer(mujoco.mjtFramebuffer.mjFB_OFFSCREEN, self._context)
+    def current_look(self) -> BodyLook:
+        """What is seen now, for drawing it elsewhere too."""
+        return BodyLook(
+            tuple(v for v in VERSIONS if self.visible[v].get()), dict(self.colours),
+            self.by_side.get(), self.scales["Bones"].get(), self.scales["Joints"].get(),
+            self.scales["Trail (s)"].get() if self.trails.get() else None, tuple(self.marked),
+            self.azimuth, self.elevation, self.distance)
 
     def _draw(self):
-        wanted = {v: self.bodies[v][self.index] for v in VERSIONS
-                  if self.visible[v].get() and v in self.bodies}
-        self.drawn = {v: p for v, p in wanted.items() if np.isfinite(p).all()}
+        look = self.current_look()
+        self.drawn = drawable(look, self.bodies, self.index)
         if not self.drawn:
             self._text(self._missing())
             return
         if not self.error:
             try:
-                if self._context is None:
-                    self._prepare()
-                self.image = self._render()
+                if self._scene is None:
+                    self._scene = BodyScene(*C.BODY_VIEW_SIZE)
+                self.image = self._scene.render(look, self.times, self.bodies, self.index)
             except Exception as err:     # drivers fail in many ways; the tab goes on
                 self.error = f"The 3D view needs EGL: {err}"
                 self._free()
@@ -250,75 +219,10 @@ class BodyView:
             return "The original pose is 2D"
         return "No pose in this frame"
 
-    def _render(self):
-        self._gl.make_current()
-        scene = self._scene
-        mujoco.mjv_updateScene(self._model, self._data, self._option, self._perturb,
-                               self.camera, mujoco.mjtCatBit.mjCAT_ALL, scene)
-        names = C.POINT_NAMES
-        bone = C.BODY_VIEW_BONE_RADIUS * self.scales["Bones"].get()
-        joint = C.BODY_VIEW_JOINT_RADIUS * self.scales["Joints"].get()
-        for version, points in self.drawn.items():
-            at = self._upright(points)
-            own = np.array(to_rgb(self.colours[version]))
-            sides = version == "corrected" and self.by_side.get()
-
-            def colour(a, b):
-                return np.array(side_colour(a, b)[::-1]) / 255 if sides else own
-            for a, b in C.POINT_EDGES:
-                self._add(mujoco.mjtGeom.mjGEOM_CAPSULE, bone, colour(names[a], names[b]),
-                          at[a], at[b])
-            for name, p in zip(names, at):
-                self._add(mujoco.mjtGeom.mjGEOM_SPHERE, joint, colour(name, name), p)
-        if self.trails.get():
-            self._draw_trails()
-        w, h = C.BODY_VIEW_SIZE
-        view = mujoco.MjrRect(0, 0, w, h)
-        mujoco.mjr_render(view, scene, self._context)
-        out = np.empty((h, w, 3), np.uint8)
-        mujoco.mjr_readPixels(out, None, view, self._context)
-        return np.flipud(out).copy()      # OpenGL's first row is the lowest
-
-    @staticmethod
-    def _upright(points):
-        """MuJoCo's z is up; the points have y down and z backwards."""
-        return np.asarray(points)[..., [0, 2, 1]] * (1, 1, -1)
-
-    def _draw_trails(self):
-        start = self.times[self.index] - self.scales["Trail (s)"].get()
-        first = int(np.searchsorted(self.times, start))
-        for version in self.drawn:
-            path = self._upright(self.bodies[version][first:self.index + 1])
-            for point, colour in self.marked:
-                rgb = np.array(to_rgb(colour))
-                if version == "original":       # a lighter shade, as in the plots
-                    rgb = rgb + (1 - rgb) * C.PLOT_ORIGINAL_TINT
-                for a, b in zip(path[:-1, point], path[1:, point]):
-                    if np.isfinite(a).all() and np.isfinite(b).all():
-                        self._add(mujoco.mjtGeom.mjGEOM_LINE, C.BODY_VIEW_TRAIL_PX, rgb, a, b)
-
-    def _add(self, kind, radius, rgb, start, end=None):
-        """Add a sphere, or a connection between two points, to the scene, if it fits."""
-        scene = self._scene
-        if scene.ngeom >= scene.maxgeom:
-            return
-        geom = scene.geoms[scene.ngeom]
-        rgba = np.array([*rgb, 1], np.float32)
-        mujoco.mjv_initGeom(geom, kind, np.full(3, radius), np.asarray(start, float),
-                            np.eye(3).ravel(), rgba)
-        if end is not None:
-            mujoco.mjv_connector(geom, kind, radius, np.asarray(start, float),
-                                 np.asarray(end, float))
-        scene.ngeom += 1
-
     def _free(self):
-        if self._context is not None:
-            self._gl.make_current()
-            self._context.free()
-            self._context = None
-        if self._gl is not None:
-            self._gl.free()
-            self._gl = None
+        if self._scene is not None:
+            self._scene.free()
+            self._scene = None
 
     def close(self):
         self._free()

@@ -300,6 +300,18 @@ VIDEO_CODECS = {"h264": "h264", "mpeg4": "mp4v"}
 # Files Import accepts; those that are not VIDEO_EXT are converted to this format.
 IMPORT_TYPES = (".mp4", ".mov", ".avi", ".mkv")
 IMPORT_FORMAT = "h264"
+# Saved videos of a take (interface/processes/plot_video.py): size in pixels, the share of
+# the width that the camera's video and the 3D body have, the camera's video's share of
+# their height, the colour (BGR) beside a video of another shape, seconds in which it turns once, how much larger
+# the plots are drawn before they are scaled down (their texts have sizes in pixels), and
+# the format.
+PLOT_VIDEO_SIZE = (1280, 720)
+PLOT_VIDEO_LEFT_SHARE = 1 / 3
+PLOT_VIDEO_CAMERA_SHARE = 1 / 2
+PLOT_VIDEO_BAR_COLOUR = (0, 0, 0)
+PLOT_VIDEO_TURN_S = 10.0
+PLOT_VIDEO_OVERSAMPLE = 1.5
+PLOT_VIDEO_FORMAT = "h264"
 PART_SUFFIX = ".part"    # of a file that is still being written
 # A take may have this file next to it: the camera's angle and the original file.
 INFO_SUFFIX = "_info.json"

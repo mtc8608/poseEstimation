@@ -26,7 +26,9 @@ differ from those seen live. Opening and playing are those of interface/tabs/vid
 the frame shown, each seen from its own torso.
 
 Plots opens the window with the plots of the whole take, with cursors at the frame shown
-(interface/components/playback.py); it only follows this tab. Signals opens the one in which the signals
+(interface/components/playback.py); it only follows this tab. Its Save video writes them, with
+the video and the 3D bodies as they are seen here, to the exports folder
+(interface/processes/plot_video.py). Signals opens the one in which the signals
 of the 3D view's trails and of the table of numbers are ticked (interface/components/signals_window.py).
 
 The Correction panel (interface/components/correction_panel.py) holds the parameters of the
@@ -34,6 +36,7 @@ correction; Reanalyze corrects the poses of the open take again with them. Openi
 take goes back to the saved ones.
 """
 
+import re
 import time
 import tkinter as tk
 
@@ -42,6 +45,7 @@ import numpy as np
 import constants as C
 from lib.common.drawing import draw_poses, put_label
 from lib.modeling import kinematics
+from lib.recordings import subjects
 from lib.ui import signals
 from interface.components.body_view import BodyView
 from interface.components.correction_panel import CorrectionPanel
@@ -236,6 +240,38 @@ class ReplayTab(VideoTab):
         else:
             self.plot.show_take(self.history, self.take.unit, self.take.path.stem,
                                 self.take.times[self.index])
+
+    def save_video(self):
+        """Write the plots shown, the video and the 3D bodies of the open take to a video."""
+        take = self.take
+        if self._steps is not None or self.closed or take is None:
+            return
+        self.pause()
+        layouts, look = self.plot.layouts, self.body.current_look()
+        show = self.view.show_skeleton.get(), self.view.show_corrected.get()
+        try:
+            C.EXPORTS_DIR.mkdir(parents=True, exist_ok=True)
+            target = self._video_path(take.path)
+        except OSError as err:
+            self.say(f"Not saved: {err}")
+            return
+        saved = self._run("Saving video", self.worker.run(
+            "interface.processes.plot_video:save", target, take, self.history,
+            self.body.bodies, layouts.shown, layouts.style, look, show))
+        if self.closed:
+            return
+        self.say(f"Saved {saved}" if saved else f"Not saved: {target.name}   {self.worker.note}")
+
+    @staticmethod
+    def _video_path(path):
+        """Where the next video of a take's plots goes; numbers start at 1."""
+        folder = subjects.person_folder(path)
+        start = f"{folder.name}_" if folder is not None else ""
+        start += f"{path.stem}_plots_"
+        found = (re.fullmatch(f"{re.escape(start)}([0-9]+){re.escape(C.VIDEO_EXT)}", p.name)
+                 for p in C.EXPORTS_DIR.iterdir())
+        number = max((int(m[1]) for m in found if m), default=0) + 1
+        return C.EXPORTS_DIR / f"{start}{number:0{C.TAKE_NUMBER_DIGITS}d}{C.VIDEO_EXT}"
 
     @staticmethod
     def _relative(positions, length):

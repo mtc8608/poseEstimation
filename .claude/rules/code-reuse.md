@@ -50,6 +50,10 @@ expressed by parameterising something already here.
   These two, the helpers and `serve` in `interface/processes/plot_process.py` are the only loops outside the UI.
   Processes are spawned, through `lib.common.worker.spawn`; what they run must not import Tk.
   Frames in the pipeline are never written to.
+- **Writing videos**: `lib.recordings.video.write`; `convert` (copies) and the saved videos of plots use it.
+- **Saved video of a take's plots, camera video and 3D bodies**: `interface/processes/plot_video.py`, a job of the
+  worker, started by `ReplayTab.save_video`. The 3D bodies are drawn by `BodyScene` of
+  `lib/ui/body_scene.py`, on Replay too; where a cursor is, by `cursor_at` of `interface/processes/plot_process.py`.
 - **Import of videos, and of clips**: `lib/recordings/importing.py`.
 - **UI button state**: set only in `_sync_buttons` (Replay, Cut and Individuals tab: `_sync`); the
   picker's boxes through `set_available` of its window, called there.

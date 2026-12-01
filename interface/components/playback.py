@@ -6,7 +6,7 @@ the Live and the Replay tab of interface/user_interface.py:
 
     +---------------------------------------------------------------+
     | Layout [Squat v] [New] [Rename] [Copy] [Delete]               |
-    | Rows [-] [+]  Columns [-] [+]  [Style]                        |
+    | Rows [-] [+]  Columns [-] [+]  [Style] [Save video]           |
     +-------------------------------+-------------------------------+
     |        [Legend] [Edit] [x]    |                               |
     |          Knee angles          |         [+ Add plot]          |
@@ -16,14 +16,12 @@ The layouts (lib/ui/layouts.py) are arranged here; a plot's own pop-up is in
 interface/components/plot_editor.py, and that of how all of them look in interface/components/style_window.py.
 Live's curves scroll; a take on Replay is shown whole, with the
 frame shown marked by a line on the plots over time and by dots on the others. Nothing in
-it changes the tabs.
+it changes the tabs. Save video is for a whole take; the Replay tab does it.
 """
 
 import tkinter as tk
 from dataclasses import replace
 from tkinter import messagebox, simpledialog, ttk
-
-import numpy as np
 
 from PIL import Image, ImageTk
 
@@ -32,7 +30,7 @@ import settings
 from lib.common import worker
 from lib.ui.layouts import Layout
 from interface.components.plot_editor import PlotEditor
-from interface.processes.plot_process import Pose
+from interface.processes.plot_process import Pose, cursor_at
 from interface.components.style_window import StyleWindow
 
 
@@ -42,6 +40,7 @@ class PlotWindow:
     opened, to fill it, and on_closed() when it has closed. While it is closed, only the
     layouts, and where Live's times count from, are kept. on_layouts(layouts) is called
     after every change of them, and gives a text if they could not be saved.
+    on_save_video() is called by its button.
 
     The figure is in another process, which runs while the window is open, so nothing here
     waits for a drawing: what is to be done is collected, and sent when the one before is
@@ -49,14 +48,16 @@ class PlotWindow:
     the next clear() or show_take() starts another.
     """
 
-    def __init__(self, parent, on_opened, on_closed, layouts, on_layouts):
+    def __init__(self, parent, on_opened, on_closed, layouts, on_layouts, on_save_video):
         self.parent, self.on_opened, self.on_closed = parent, on_opened, on_closed
+        self.on_save_video = on_save_video
         self.layouts, self.on_layouts = layouts, on_layouts
         self.win = self.canvas = self.style_window = None
         self.process = self._conn = None
         self.image = None          # last one drawn
         self.notice = ""           # what was wrong with the stored layouts
         self.text = ""             # shown instead of the plots
+        self.whole_take = False    # a take is shown, not Live
         self.t_origin, self.unit = 0.0, "m"
         self.cursor_t = 0.0
         self._photo = None
@@ -126,6 +127,7 @@ class PlotWindow:
                        c=step * columns: self._resize_grid(r, c))
         button("Style", "Style", lambda: self.style_window.open(self.layouts.style))
         self.btn["Style"].pack(padx=(3 * pad, 0))
+        button("Save video", "Save video", self.on_save_video)
         # A long text must not widen the window.
         self.note = tk.Label(self.win, fg="red", anchor="w", width=1, text=self.notice)
         self.note.pack(side=tk.TOP, fill=tk.X, padx=pad)
@@ -154,6 +156,7 @@ class PlotWindow:
         """Show a text instead of the plots; blank: the plots again."""
         self.text = text
         self.canvas.itemconfig(self._message, text=text)
+        self._sync_save()
         if text:
             self.image = self._photo = None
             self.canvas.itemconfig(self._picture, image="")
@@ -171,7 +174,13 @@ class PlotWindow:
         for key, on in (("Delete", len(self.layouts.layouts) > 1), ("row-", shown.rows > 1),
                         ("col-", shown.columns > 1)):
             self.btn[key].config(state=tk.NORMAL if on else tk.DISABLED)
+        self._sync_save()
         self._place_buttons()
+
+    def _sync_save(self):
+        """Set the button that saves a video: there must be plots of a whole take."""
+        on = self.whole_take and not self.text and bool(self.layouts.shown.plots)
+        self.btn["Save video"].config(state=tk.NORMAL if on else tk.DISABLED)
 
     def _place_buttons(self):
         """Legend, Edit and x on every plot, Add plot in every free cell; none beside a text."""
@@ -303,6 +312,7 @@ class PlotWindow:
     def clear(self, t_origin: float, unit: str):
         """Live's plots, empty; times are shown relative to t_origin, positions in unit."""
         self.t_origin, self.unit = t_origin, unit
+        self.whole_take = False
         if self._plots("Plots: Live"):
             self._command("clear", t_origin, unit)
 
@@ -315,6 +325,7 @@ class PlotWindow:
     def show_take(self, history, unit: str, name: str, t: float):
         """A whole take, its poses as a lib.ui.signals.History, with the cursor at t."""
         self.cursor_t = t
+        self.whole_take = True
         if self._plots(f"Plots: {name}"):
             self._command("show_take", history, unit)
             self.redraw()
@@ -324,21 +335,16 @@ class PlotWindow:
         self.cursor_t = t
         if self._times is None:
             return
-        first, last = float(self._times[0]), float(self._times[-1])
-        share = (t - first) / max(last - first, 1e-3)
-        frame = max(0, int(np.searchsorted(self._times, t, side="right")) - 1)
-        for item, (kind, where, *_) in zip(self._items, self._marks):
-            if kind == "line":
-                left, top, right, bottom = where
-                x = left + share * (right - left)
+        for item, mark in zip(self._items, self._marks):
+            at = cursor_at(mark, self._times, t)
+            if mark[0] == "line":
+                x, top, bottom = at
                 self.canvas.coords(item, x, top, x, bottom)
                 continue
-            x, y = where[frame].tolist()
-            known = x == x and y == y      # NaN is not itself
-            if known:
-                r = self.layouts.style.dot_px
+            if at is not None:
+                (x, y), r = at, self.layouts.style.dot_px
                 self.canvas.coords(item, x - r, y - r, x + r, y + r)
-            self.canvas.itemconfig(item, state=tk.NORMAL if known else tk.HIDDEN)
+            self.canvas.itemconfig(item, state=tk.NORMAL if at is not None else tk.HIDDEN)
 
     def _set_cursors(self, marks, times):
         self.canvas.delete(*self._items)

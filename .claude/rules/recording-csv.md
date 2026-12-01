@@ -43,8 +43,8 @@ paths:
   `source_end_s` and the note.
 - **Note** of a take: `note` in `<stem>_info.json`, left out when blank. Changing it on the
   Individuals tab renames the take's files and its `source_takes` entries (`lib.recordings.subjects.rename_take`).
-- **Exports** go to `C.EXPORTS_DIR` as `P###_<stem>[_skeleton]_<format>.mp4`; an
-  existing one is never overwritten. The takes themselves are not changed.
+- **Exports** go to `C.EXPORTS_DIR` as `P###_<stem>[_skeleton]_<format>.mp4`, those of Save video
+  as `[P###_]<stem>_plots_<number>.mp4`; an existing one is never overwritten. The takes themselves are not changed.
 - **Closing**: release the video writer and close both CSVs on every exit path. The recorder
   does so when a take ends, fails or the pipeline stops.
 - **No gaps between files**: a frame refused because too much is waiting

@@ -5,6 +5,7 @@ The plots of a layout (lib/ui/layouts.py), without a window:
 
     SignalFigure  the matplotlib figure, for the Live and the Replay tab
     Pose          what it needs of a PoseResult
+    cursor_at     where a cursor is at a time
     serve         draws it in a process of its own
 
 A full redraw takes 50 to 100 ms, which would hold up the main window. So serve() is run
@@ -301,6 +302,20 @@ class SignalFigure:
                 path[:, 1] = height - path[:, 1]
                 out.append(("dot", path.astype(np.float32), drawn.curve.colour))
         return out
+
+
+def cursor_at(mark, times, t: float):
+    """
+    Where a cursor of SignalFigure.marks() is at time t, times being the frames': (x, top,
+    bottom) of a line, (x, y) of a dot or None where there is no value.
+    """
+    kind, where, *_ = mark
+    if kind == "line":
+        first, last = float(times[0]), float(times[-1])
+        left, top, right, bottom = where
+        return left + (t - first) / max(last - first, 1e-3) * (right - left), top, bottom
+    x, y = where[max(0, int(np.searchsorted(times, t, side="right")) - 1)].tolist()
+    return (x, y) if x == x and y == y else None      # NaN is not itself
 
 
 def serve(conn):

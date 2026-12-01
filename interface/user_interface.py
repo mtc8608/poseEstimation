@@ -248,7 +248,7 @@ class PoseApp:
         self.btn_capture.pack(side=tk.LEFT, padx=pad)
 
         self.plot = PlotWindow(self.root, self._feed_plots, self._plots_closed, self.layouts,
-                               self._save_layouts)
+                               self._save_layouts, lambda: self.replay.save_video())
         self.plot.notice = self.layouts_note
         self.view = ViewCard(controls, self.plot.open)
         self.view.frame.pack(side=tk.LEFT, padx=pad)
