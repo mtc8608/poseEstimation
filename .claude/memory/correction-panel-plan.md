@@ -21,7 +21,7 @@ The point of the correction is plots that are smoother and more realistic than M
 ## Design
 - `kinematics.Correction` (frozen) holds the parameters; `PoseSolver`, `correct_take` and the pipeline's `Config` carry it. The length fit keeps `FIT_SD_*`.
 - The parameters are Settings fields of the tab "Correction", so checking, storing and child processes go through `settings.py`; the panel is built from those fields.
-- Reanalyze is a worker job (`lib.modeling.replay:correct`).
+- Reanalyze is a worker job (`lib.recordings.replay:correct`).
 - Smoothing: Gaussian over time on the configuration, so bone lengths hold; Replay only, because it uses later frames.
 - Rest rule: a body part (torso, each arm, each leg) whose image points move less than a share of the torso's length within a short time is held; arms and legs are measured against their shoulder or hip, the torso absolutely. Works on Live.
 - `signals.summary`: the numbers of a curve.

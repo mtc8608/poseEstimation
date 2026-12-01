@@ -33,7 +33,7 @@ Status (2026-12-01): all coded and tested under Xvfb with a simulated camera; th
 
 ## Tasks
 Tests are scratch scripts on copies under Xvfb; recordings are only read; no commits.
-1. `lib/modeling/replay.py`: `describe(path: Path) -> str`, a line per fact. Duration and frames: last row of the take's CSV, else the video's header; nothing is decoded. `interface/components/file_tree.py`: the panel (`REPLAY_FACTS_ROWS`), on `<<TreeviewSelect>>`.
+1. `lib/recordings/replay.py`: `describe(path: Path) -> str`, a line per fact. Duration and frames: last row of the take's CSV, else the video's header; nothing is decoded. `interface/components/file_tree.py`: the panel (`REPLAY_FACTS_ROWS`), on `<<TreeviewSelect>>`.
 2. `interface/processes/plot_process.py`: `SignalFigure.show_take(history, unit)`, grid in `set_selection`, margins in inches; `serve` answers ((w, h), boxes of the axes in pixels, time limits), then the bytes. Boxes only for a whole take.
 3. `interface/components/playback.py`: `PlotWindow(parent, on_opened, on_closed)` replaces `SignalPlot` and `LivePlot`: `open`, `close`, `is_open`, `clear`, `add`, `show_take(history, unit, name)`, `show_text`, `set_cursor`, `set_selection`, `settings_changed`, `redraw`, `has_corrected`.
 4. `interface/components/widgets.py`: `ViewCard(parent, on_plots, command=None)`. `interface/tabs/video_tab.py`: hook `_controls_parent`. `replay_tab.py` and `user_interface.py` use them; `PoseApp._feed_plots` fills the window when it opens and on a change of tab.

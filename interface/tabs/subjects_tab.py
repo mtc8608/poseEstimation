@@ -2,7 +2,7 @@
 interface/tabs/subjects_tab.py
 
 The Individuals tab of interface/user_interface.py, and the prompt that asks whom a take
-is of. All checking and storage is in lib/modeling/subjects.py; this file only builds the
+is of. All checking and storage is in lib/recordings/subjects.py; this file only builds the
 forms.
 
     SubjectsTab     list of individuals on the left; on the right the form with
@@ -31,7 +31,8 @@ from pathlib import Path
 from tkinter import filedialog, messagebox, ttk
 
 import constants as C
-from lib.modeling import kinematics, subjects, video
+from lib.modeling import kinematics
+from lib.recordings import subjects, video
 from interface.components.widgets import (Modal, ProgressWindow, RowList, TakeForm, check_form,
                                clear_marks, radio_row, video_types)
 

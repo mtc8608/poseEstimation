@@ -16,7 +16,7 @@ The Cut tab of interface/user_interface.py: breaks a long video down into takes.
     +-----------------------------------------------------------+
 
 Opening and playing are those of interface/tabs/video_tab.py, without poses. A chunk is a range
-of frames; saving it makes a take of it (lib.modeling.importing.import_take), with both CSVs. The
+of frames; saving it makes a take of it (lib.recordings.importing.import_take), with both CSVs. The
 video itself is not changed. Chunks that are not saved are kept until another video is
 opened or the program is closed, which asks first.
 """
@@ -28,8 +28,8 @@ from tkinter import messagebox
 
 import constants as C
 from lib.common.worker import scaled
-from lib.modeling import subjects
-from lib.modeling.importing import Clip
+from lib.recordings import subjects
+from lib.recordings.importing import Clip
 from interface.tabs.video_tab import VideoTab
 from interface.components.widgets import RowList, TakeForm
 

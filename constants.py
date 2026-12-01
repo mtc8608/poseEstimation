@@ -233,7 +233,7 @@ WORKER_STOP_S = 5.0
 # endregion
 
 
-# region Replay (lib/modeling/replay.py and interface/tabs/replay_tab.py)
+# region Replay (lib/recordings/replay.py and interface/tabs/replay_tab.py)
 # The video is shown at most this large, pixels; smaller ones are not enlarged.
 REPLAY_VIDEO_SIZE = (640, 480)
 PLOT_CURSOR_COLOUR = "#000000"
@@ -288,7 +288,7 @@ REPLAY_TIME_TOLERANCE_MS = 1.0
 # endregion
 
 
-# region Importing and exporting videos (lib/modeling/video.py)
+# region Importing and exporting videos (lib/recordings/video.py)
 # Export formats: key (also in the file name) -> name on screen, PyAV encoder, its
 # options (crf and q: quality, lower is better). Both are .mp4 files.
 VIDEO_FORMATS = {
@@ -396,7 +396,7 @@ PLOT_PALETTE = ("#1f77b4", "#ff7f0e", "#2ca02c", "#d62728", "#9467bd",
 # endregion
 
 
-# region Individuals (lib/modeling/subjects.py)
+# region Individuals (lib/recordings/subjects.py)
 # Each individual has a folder in RECORDINGS_DIR named by an ID (P001, P002,
 # ...) with this file in it.
 SUBJECT_FILE = "subject.json"

@@ -1,5 +1,5 @@
 """
-lib/modeling/video.py
+lib/recordings/video.py
 
 Video files:
 

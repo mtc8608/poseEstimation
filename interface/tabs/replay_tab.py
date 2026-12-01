@@ -18,7 +18,7 @@ The Replay tab of interface/user_interface.py:
 The tree (interface/components/file_tree.py) shows the recordings folder, and below it what the
 selected video is; Other file opens a video that is not in it. The divider beside it can be dragged.
 
-A video is opened whole before it can be played (lib.modeling.replay.open_take): its poses come
+A video is opened whole before it can be played (lib.recordings.replay.open_take): its poses come
 from its raw CSV, or else the model selected in the top bar is run on it, and they are
 corrected together, which the Live tab cannot do. That is done in another process
 (worker, a lib.common.worker.Worker). So the corrected curves of a take can
@@ -195,7 +195,7 @@ class ReplayTab(VideoTab):
             return
         self.pause()
         corrected = self._run("Correcting", self.worker.run(
-            "lib.modeling.replay:correct", take.results, take.times, take.w, take.h, take.body_model,
+            "lib.recordings.replay:correct", take.results, take.times, take.w, take.h, take.body_model,
             take.hfov, correction))
         if self.closed:
             return

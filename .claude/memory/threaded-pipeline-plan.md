@@ -103,10 +103,10 @@ camera --Inbox--> model --Inbox--> IK --> results --> Tk (poll) --> plot process
 - One worker, started with the window and kept warm. Closing the generator asks it to cancel; its own generator closes and removes part files. The wait is capped at `C.WORKER_STOP_S`, with a message if it is still cleaning up.
 
 ### Offline jobs
-- `lib/modeling/replay.py`: `FrameReader` can be pickled (drops its capture, reopens on arrival), so `open_take` can return its `ReplayTake`. `ReplayTab._open_steps` calls it through the worker.
+- `lib/recordings/replay.py`: `FrameReader` can be pickled (drops its capture, reopens on arrival), so `open_take` can return its `ReplayTake`. `ReplayTab._open_steps` calls it through the worker.
 - `interface/components/body_view.py` is not touched: its OpenGL context belongs to Tk's thread.
 - `kinematics.fit`: as it is, called through the worker.
-- `PoseApp.import_take` moves to `lib/modeling/importing.py` with the model key as a parameter; `PoseApp` keeps a one-line wrapper.
+- `PoseApp.import_take` moves to `lib/recordings/importing.py` with the model key as a parameter; `PoseApp` keeps a one-line wrapper.
 
 ### Camera setting
 - `CAMERA_HOLD_FPS` (bool, off), used when the camera opens. On Linux it sets V4L2 control `0x009a0903` to 0 through an ioctl, and restores the old value on close. Unsupported: ignored, with a status text. A crash leaves it set; the setting's comment says so.

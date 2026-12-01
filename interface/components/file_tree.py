@@ -4,7 +4,7 @@ interface/components/file_tree.py
 The tree of folders and videos on the Replay tab (interface/tabs/replay_tab.py), as they are on
 disk in constants.RECORDINGS_DIR. It only reads them.
 
-A click shows what a video is (lib.modeling.replay.describe) below the tree; a double click or
+A click shows what a video is (lib.recordings.replay.describe) below the tree; a double click or
 Enter opens it, and folds or unfolds a folder. The disk is read by reload() and by the
 Refresh button, not by itself.
 """
@@ -15,7 +15,7 @@ from pathlib import Path
 from tkinter import ttk
 
 import constants as C
-from lib.modeling.replay import describe
+from lib.recordings.replay import describe
 
 
 class FileTree:

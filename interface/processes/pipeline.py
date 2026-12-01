@@ -35,7 +35,7 @@ from lib.common.smoothing import Ema
 from lib.common.take_csv import TakeWriter
 from lib.modeling.kinematics import Correction, PoseSolver
 from lib.modeling.models import PoseResult
-from lib.modeling.subjects import take_name
+from lib.recordings.subjects import take_name
 
 
 # ----------------------------------------------------------------------------

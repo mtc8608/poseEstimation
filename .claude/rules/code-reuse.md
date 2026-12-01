@@ -14,7 +14,7 @@ expressed by parameterising something already here.
   `camera.py`, `drawing.py`, `smoothing.py`, `take_csv.py`. No main loop and no command-line
   handling in `lib/`.
 - **Wiring**: `interface/user_interface.py` (Tkinter) calls `lib/`.
-- **Individuals**: `lib/modeling/subjects.py` (fields, checks, files); their UI is
+- **Individuals**: `lib/recordings/subjects.py` (fields, checks, files); their UI is
   `interface/tabs/subjects_tab.py`.
 - **Windows, lists and forms**: `interface/components/widgets.py` (`Modal`, `ProgressWindow`,
   `ScrollArea`, `RowList`, `ViewCard`, `TakeForm`, `radio_row`, `show_image`, `video_types`, `check_form`).
@@ -27,7 +27,7 @@ expressed by parameterising something already here.
   of a plot, and the `SignalFigure` of `interface/processes/plot_process.py` draws it in its own
   process. It changes nothing in the tabs. How all plots look is the `Style` of
   `lib/ui/plot_style.py`, with a field per choice: the file and `interface/components/style_window.py` follow.
-- **Facts about a video** without opening it: `lib.modeling.replay.describe`.
+- **Facts about a video** without opening it: `lib.recordings.replay.describe`.
 - **New model**: a wrapper in `lib/modeling/models.py` whose `process()` returns a
   `PoseResult` passed through `to_common` (the 18 points of `C.POINT_NAMES`),
   plus its joint list (`joint_names`), an entry in `C.POSE_MODELS` and one in `load_model`.
@@ -38,7 +38,7 @@ expressed by parameterising something already here.
 - **Correcting poses**: a parameter is a field of `kinematics.Correction`, its constant and a
   Settings field of the tab "Correction"; the panel and the Live tab follow.
 - **Signals**: an entry in `SIGNALS` (a new angle: `C.SIGNAL_ANGLES`), values from `curve`.
-- **Playback**: `lib/modeling/replay.py` (poses of a video, `FileClock`, `FrameReader`); a tab
+- **Playback**: `lib/recordings/replay.py` (poses of a video, `FileClock`, `FrameReader`); a tab
   that plays a video extends `VideoTab` (`interface/tabs/video_tab.py`, with its `Timeline`):
   `interface/tabs/replay_tab.py` and `interface/tabs/cut_tab.py`. Replay's 3D bodies are in `interface/components/body_view.py`, the parameters `interface/components/correction_panel.py`. Get frames by number from `FrameReader`: OpenCV's seeking is
   not exact on phone videos.
@@ -50,7 +50,7 @@ expressed by parameterising something already here.
   These two, the helpers and `serve` in `interface/processes/plot_process.py` are the only loops outside the UI.
   Processes are spawned, through `lib.common.worker.spawn`; what they run must not import Tk.
   Frames in the pipeline are never written to.
-- **Import of videos, and of clips**: `lib/modeling/importing.py`.
+- **Import of videos, and of clips**: `lib/recordings/importing.py`.
 - **UI button state**: set only in `_sync_buttons` (Replay, Cut and Individuals tab: `_sync`); the
   picker's boxes through `set_available` of its window, called there.
 - **UI plots**: matplotlib `Figure`, not pyplot; drawn in a process. Keep redraws on Live

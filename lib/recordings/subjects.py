@@ -1,5 +1,5 @@
 """
-lib/modeling/subjects.py
+lib/recordings/subjects.py
 
 The individuals who are recorded. Each one has a folder in the recordings
 folder, named by an ID that never changes (P001, P002, ...), holding their takes

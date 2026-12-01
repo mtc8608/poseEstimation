@@ -4,7 +4,7 @@ interface/tabs/video_tab.py
 What the tabs that play a video share:
 
     Timeline  a bar that says which frame is shown; it can also show a chosen range and chunks
-    VideoTab  opens a video (lib.modeling.replay.open_take, in another process), plays it and shows any frame
+    VideoTab  opens a video (lib.recordings.replay.open_take, in another process), plays it and shows any frame
 
 Playing follows the video's own time and skips frames when the display cannot keep up.
 The video is not mirrored.
@@ -212,7 +212,7 @@ class VideoTab:
         return C.RECORDINGS_DIR
 
     def _arguments(self, path: Path):
-        """What lib.modeling.replay.open_take needs besides the path; ValueError: do not open it."""
+        """What lib.recordings.replay.open_take needs besides the path; ValueError: do not open it."""
         return ()
 
     def _opened(self):
@@ -254,7 +254,7 @@ class VideoTab:
             self.say(f"Not opened: {err}")
             return
         take = self._run(f"Opening {path.name}", self.worker.run(
-            "lib.modeling.replay:open_take", path, *arguments))
+            "lib.recordings.replay:open_take", path, *arguments))
         if take is None:
             if not self.closed:
                 self.say(f"Not opened: {path.name}   {self.worker.note}")

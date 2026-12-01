@@ -1,5 +1,5 @@
 """
-lib/modeling/replay.py
+lib/recordings/replay.py
 
 The poses and the frames of a video that is played back:
 
@@ -26,9 +26,10 @@ import numpy as np
 import constants as C
 from lib.common.take_csv import cell, raw_rows
 from lib.common.worker import scaled
-from lib.modeling import kinematics, subjects
+from lib.modeling import kinematics
 from lib.modeling.models import PoseResult, load_model, to_common
-from lib.modeling.video import frame_step, open_capture
+from lib.recordings import subjects
+from lib.recordings.video import frame_step, open_capture
 
 
 # ----------------------------------------------------------------------------

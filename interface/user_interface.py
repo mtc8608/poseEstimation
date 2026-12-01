@@ -22,7 +22,7 @@ Replay: plays a video file back and forth, see interface/tabs/replay_tab.py.
 Cut: breaks a long video down into takes, see interface/tabs/cut_tab.py.
 Individuals: the people who are recorded, their data and their takes, see
 interface/tabs/subjects_tab.py. Play there opens a take on the Replay tab, as its tree of videos does.
-Import there makes a take of a video file (lib/modeling/importing.py), with constants.CALIB_MODEL
+Import there makes a take of a video file (lib/recordings/importing.py), with constants.CALIB_MODEL
 for a calibration and the selected model for a pose take. Export there writes copies
 of takes' videos to constants.EXPORTS_DIR.
 Leaving the Live tab releases the camera, returning opens it again; leaving the Replay
@@ -127,8 +127,9 @@ import cv2                      # flipping, the countdown digit
 
 import constants as C
 import settings
-from lib.modeling import kinematics, subjects
+from lib.modeling import kinematics
 from lib.modeling.models import load_model
+from lib.recordings import subjects
 from lib.ui import layouts
 from interface.processes.pipeline import Config, Pipeline, Take
 from lib.common.camera import open_camera
@@ -472,8 +473,8 @@ class PoseApp:
         self.replay.open(path)
 
     def import_take(self, person, path: Path, name: str, hfov_deg: float, clip=None):
-        """Steps that make a take of a video file, see lib/modeling/importing.py."""
-        return self.worker.run("lib.modeling.importing:import_take", person.folder, path, name,
+        """Steps that make a take of a video file, see lib/recordings/importing.py."""
+        return self.worker.run("lib.recordings.importing:import_take", person.folder, path, name,
                                hfov_deg, self.model_key, clip)
 
     def _people_changed(self):

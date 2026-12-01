@@ -24,7 +24,7 @@ import cv2
 from PIL import Image, ImageTk
 
 import constants as C
-from lib.modeling import subjects
+from lib.recordings import subjects
 
 ERROR_BG = "#ffc9c9"   # background of a field that failed its check
 

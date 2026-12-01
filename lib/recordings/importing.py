@@ -1,5 +1,5 @@
 """
-lib/modeling/importing.py
+lib/recordings/importing.py
 
     Clip         the part of a video file that a take is made of
     import_take  makes a take of a video file
@@ -14,8 +14,8 @@ from pathlib import Path
 
 import constants as C
 from lib.common.take_csv import TakeWriter
-from lib.modeling import subjects, video
 from lib.modeling.models import load_model
+from lib.recordings import subjects, video
 
 
 @dataclass(frozen=True)

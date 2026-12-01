@@ -11,7 +11,7 @@ As built, where it differs from the text below:
 - Inertia values "B", chosen by the user: Live misses the target in one cell (P004 torso 1.7 mm against 1.6) but follows 1 Hz turns and nods at full size. The "steady" values met it but halved a 1 Hz turn and lagged 100 to 167 ms.
 - With B the trunk joint's flexion shows 10 to 15% of its size (72% without inertia): the bend goes to pelvis and hips. Positions stay right (neck error 5 to 12 mm Live, under 1 mm whole-take). Trunk and hip joint angles are unreliable; a trunk SD of 12000 gives 88% but worse head jitter.
 - Whole-take solve: joint limits are a stiff penalty and clamped once at the end (clamping each step stalled it); a limit also counts when a step would push through it.
-- `FileClock` is in `lib/modeling/replay.py`; `FrameReader` checks every seek by the frame's time, as OpenCV's seeking was wrong on P004 in 12 of 40 cases. A video without CSV uses its own frame times. `ProgressWindow` has `on_open`.
+- `FileClock` is in `lib/recordings/replay.py`; `FrameReader` checks every seek by the frame's time, as OpenCV's seeking was wrong on P004 in 12 of 40 cases. A video without CSV uses its own frame times. `ProgressWindow` has `on_open`.
 - The 3D view draws the 18 corrected points with MuJoCo connectors, without shapes on `Body` or `PoseResult.q`: neck, shoulders and mid-hip are fixed to the trunk, so they give its axes exactly. EGL is loaded when first needed.
 - Settings can be opened on any tab; while editing on Individuals, a save does not reload the list.
 
@@ -104,7 +104,7 @@ Settled with the design: all file playback moves to Replay; Replay plots show th
 
 **Constraints:** the rules in `.claude/rules/` hold; fixed values in `constants.py`; one thread, `root.after`; no SciPy import (decided in [[calibration-plan]]); no commits, no branch, no test folder; recordings are only read. Tests are scripts in the session's scratch folder, run with `.venv/bin/python -B`, on copies in a temporary recordings folder. Each task: write the test, see it fail, code, see it pass. Stop for the user's check after tasks 3, 6 and 8.
 
-**Files:** `lib/modeling/kinematics.py` (inertia, whole-take smoothing, 3D transform), `lib/modeling/replay.py` (new: a take's poses), `interface/components/playback.py` (new: `SignalPlot`, `FileClock`, moved), `interface/tabs/replay_tab.py` (new), `interface/components/body_view.py` (new: 3D), `interface/user_interface.py`, `constants.py`, `settings.py`.
+**Files:** `lib/modeling/kinematics.py` (inertia, whole-take smoothing, 3D transform), `lib/recordings/replay.py` (new: a take's poses), `interface/components/playback.py` (new: `SignalPlot`, `FileClock`, moved), `interface/tabs/replay_tab.py` (new), `interface/components/body_view.py` (new: 3D), `interface/user_interface.py`, `constants.py`, `settings.py`.
 
 ## Review focus
 Conditions the design implies, each tested in the task named:
@@ -133,7 +133,7 @@ Conditions the design implies, each tested in the task named:
 - Pass: every group at or below the original and pixel rms up by at most 0.3 px, Live and Replay each. A miss is reported with the numbers, not tuned around by hiding the metric.
 - `coordinates.md`, [[calibration-plan]] updated.
 
-## Task 4: Poses of a take (`lib/modeling/replay.py`)
+## Task 4: Poses of a take (`lib/recordings/replay.py`)
 - `class ReplayTake`: `path`, `model_key`, `unit`, `times`, `results`, `corrected`, `corrected_reason`, `w`, `h`, `body_model`.
 - `read_raw(csv_path, w, h) -> (model_key, dict[int, PoseResult])`: raw rows to the same `PoseResult` as a model's (`to_common`, `raw` filled). ValueError if not a raw CSV.
 - `open_take(path, model_key, body_model, hfov, reason)`: generator like `smooth_take`, returns a `ReplayTake`. Raw CSV if there is one, else a fresh `load_model(model_key)` over all frames, closed at the end also on cancel. Corrects only MediaPipe results with a body model.

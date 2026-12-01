@@ -6,14 +6,14 @@ paths:
 # Recordings and CSV
 
 - **Layout**: a take has two CSVs. Change a header and its writer together, and
-  check `FileClock` and `read_raw` (`lib/modeling/replay.py`) and `read_take` (`lib/modeling/kinematics.py`),
+  check `FileClock` and `read_raw` (`lib/recordings/replay.py`) and `read_take` (`lib/modeling/kinematics.py`),
   which read them.
   - `<stem>.csv`, wide: one row per frame, columns `C.POSE_CSV_HEADER`, written by
     `lib.common.take_csv.write_pose_row`. The 18 points of `C.POINT_NAMES`, then
     `C.STATE_COLUMNS`, which stay blank until the kinematic model exists.
   - `<stem>_raw.csv`, long: one row per joint of the model's own list per frame,
     columns `C.RAW_CSV_HEADER`, written by `lib.common.take_csv.write_rows`.
-- **Where written**: only `interface/processes/pipeline.py` (recorder thread) and `lib/modeling/importing.py` write takes, through `lib.common.take_csv.TakeWriter`, which calls the two writers. Do not write CSV rows anywhere else.
+- **Where written**: only `interface/processes/pipeline.py` (recorder thread) and `lib/recordings/importing.py` write takes, through `lib.common.take_csv.TakeWriter`, which calls the two writers. Do not write CSV rows anywhere else.
 - **Not detected**: a frame without a person has a row with blank point cells in
   `<stem>.csv` and no rows in the raw file. Low-score joints are still written,
   with their score.
@@ -26,15 +26,15 @@ paths:
   `subject.json`. A take goes to the folder of the person chosen at Capture.
 - **UI takes**: the `.csv` and `.mp4` share a stem, and CSV frame N is video
   frame N. The video is the raw frame: unmirrored, no overlays.
-- **Names**: `<kind>_<Note>_<number>`, from `lib.modeling.subjects.take_name`: the note in CamelCase
+- **Names**: `<kind>_<Note>_<number>`, from `lib.recordings.subjects.take_name`: the note in CamelCase
   (`C.NO_NOTE_NAME` without one), the number one above the last of that kind and note in
   the folder, from 001. Older takes have date and time instead; `take_kind` accepts both.
 - **Kind of take**: the stem's prefix is the `C.TAKE_KINDS` key chosen at Capture,
   `pose_` or `calib_` (calibration, recorded with `C.CALIB_MODEL`).
 - **Take length**: webcam takes hold frames with 0 <= t_s < `C.CAPTURE_DURATION_S`;
   imported takes hold the whole video, those of the Cut tab exactly the chosen frames.
-- **Imports** (Individuals tab, `lib.modeling.importing.import_take`): the video is copied unchanged
-  if it is an `.mp4`, else converted to H.264 (`lib/modeling/video.py`). `t_s` is the file's own
+- **Imports** (Individuals tab, `lib.recordings.importing.import_take`): the video is copied unchanged
+  if it is an `.mp4`, else converted to H.264 (`lib/recordings/video.py`). `t_s` is the file's own
   time. `<stem>_info.json` holds the camera's horizontal field of view, which the fit
   uses instead of `C.CAMERA_HFOV_DEG`, and the original file name. Takes without one
   are normal.
@@ -42,7 +42,7 @@ paths:
   from the first frame of the clip. The info file also has `source_start_s`,
   `source_end_s` and the note.
 - **Note** of a take: `note` in `<stem>_info.json`, left out when blank. Changing it on the
-  Individuals tab renames the take's files and its `source_takes` entries (`lib.modeling.subjects.rename_take`).
+  Individuals tab renames the take's files and its `source_takes` entries (`lib.recordings.subjects.rename_take`).
 - **Exports** go to `C.EXPORTS_DIR` as `P###_<stem>[_skeleton]_<format>.mp4`; an
   existing one is never overwritten. The takes themselves are not changed.
 - **Closing**: release the video writer and close both CSVs on every exit path. The recorder
@@ -50,7 +50,7 @@ paths:
 - **No gaps between files**: a frame refused because too much is waiting
   (`C.TAKE_QUEUE_MB`) is in neither file; frames are numbered as they are written.
 - **`recordings/` is data**: never overwrite, edit or delete existing files. The
-  editable files are `subject.json`, written only by `lib/modeling/subjects.py`, and the note in
-  `<stem>_info.json`, only by `lib.modeling.subjects.save_note`, which keeps its other keys. File
-  names change only through `lib.modeling.subjects.rename_take`. The one exception to deleting: the
-  user's Delete button on the Individuals tab, through `lib.modeling.subjects.delete_files`. It is permanent.
+  editable files are `subject.json`, written only by `lib/recordings/subjects.py`, and the note in
+  `<stem>_info.json`, only by `lib.recordings.subjects.save_note`, which keeps its other keys. File
+  names change only through `lib.recordings.subjects.rename_take`. The one exception to deleting: the
+  user's Delete button on the Individuals tab, through `lib.recordings.subjects.delete_files`. It is permanent.

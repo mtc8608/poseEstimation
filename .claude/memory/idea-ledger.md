@@ -17,7 +17,7 @@ metadata:
   Next: [[calibration-plan]].
 - **Kinematic model stored in subject.json (2026-11-29)**
   Context: the model needs lengths, limits and provenance the file lacks.
-  Verdict: user chose `subject.json` over a separate file. Nested `kinematic_model` block. `lib.modeling.subjects.save` keeps unknown keys. The first version also copied fitted lengths into blank `*_cm` fields; the user reversed that the same day, because the form then repeated the fit table.
+  Verdict: user chose `subject.json` over a separate file. Nested `kinematic_model` block. `lib.recordings.subjects.save` keeps unknown keys. The first version also copied fitted lengths into blank `*_cm` fields; the user reversed that the same day, because the form then repeated the fit table.
   Next: [[calibration-plan]].
 - **Six calibration takes (2026-11-29)**
   Context: P001's take lacks views and motions.

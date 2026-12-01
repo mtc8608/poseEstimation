@@ -44,7 +44,7 @@ SD and margin stay `C.SMOOTH_SD_LIMIT_DEG` (1) and `C.SMOOTH_LIMIT_MARGIN_DEG` (
 - `fit` writes `"stalled": bool` and `"literature_only": bool`. The latter: no length further than `C.FIT_LITERATURE_SD` prior SDs (0.1, an assumption) from the prior.
 
 ### 4. Use and display
-- `lib/modeling/subjects.py`, `fit_problem`: first of all, `model.get("stalled")` gives "the fit stalled: the body lengths could not be improved". `usable_model` and the Live checkbox follow without change.
+- `lib/recordings/subjects.py`, `fit_problem`: first of all, `model.get("stalled")` gives "the fit stalled: the body lengths could not be improved". `usable_model` and the Live checkbox follow without change.
 - `interface/tabs/subjects_tab.py`, `_fit_state`: "(stalled)" instead of "(stopped at the step limit)" when stalled; and "lengths are still the literature's" for `literature_only`. No new widgets.
 
 ### 5. Texts
