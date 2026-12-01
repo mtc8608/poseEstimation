@@ -26,6 +26,9 @@ paths:
   `subject.json`. A take goes to the folder of the person chosen at Capture.
 - **UI takes**: the `.csv` and `.mp4` share a stem, and CSV frame N is video
   frame N. The video is the raw frame: unmirrored, no overlays.
+- **Names**: `<kind>_<Note>_<number>`, from `lib.subjects.take_name`: the note in CamelCase
+  (`C.NO_NOTE_NAME` without one), the number one above the last of that kind and note in
+  the folder, from 001. Older takes have date and time instead; `take_kind` accepts both.
 - **Kind of take**: the stem's prefix is the `C.TAKE_KINDS` key chosen at Capture,
   `pose_` or `calib_` (calibration, recorded with `C.CALIB_MODEL`).
 - **Take length**: webcam takes hold frames with 0 <= t_s < `C.CAPTURE_DURATION_S`;
@@ -36,9 +39,10 @@ paths:
   uses instead of `C.CAMERA_HFOV_DEG`, and the original file name. Takes without one
   are normal.
 - **Clips** (Cut tab, `import_take` with a `Clip`): always re-encoded to H.264; `t_s` counts
-  from the first frame of the clip. The name is the source's time plus the clip's start, or
-  the next free second. The info file also has `source_start_s`, `source_end_s` and the note.
-- **Note** of a take: `note` in `<stem>_info.json`, left out when blank.
+  from the first frame of the clip. The info file also has `source_start_s`,
+  `source_end_s` and the note.
+- **Note** of a take: `note` in `<stem>_info.json`, left out when blank. Changing it on the
+  Individuals tab renames the take's files and its `source_takes` entries (`lib.subjects.rename_take`).
 - **Exports** go to `C.EXPORTS_DIR` as `P###_<stem>[_skeleton]_<format>.mp4`; an
   existing one is never overwritten. The takes themselves are not changed.
 - **Closing**: release the video writer and close both CSVs on every exit path. The recorder
@@ -47,6 +51,6 @@ paths:
   (`C.TAKE_QUEUE_MB`) is in neither file; frames are numbered as they are written.
 - **`recordings/` is data**: never overwrite, edit or delete existing files. The
   editable files are `subject.json`, written only by `lib/subjects.py`, and the note in
-  `<stem>_info.json`, only by `lib.subjects.save_note`, which keeps its other keys. The one
-  exception to deleting: the user's Delete button on the Individuals tab, through
-  `lib.subjects.delete_files`. It is permanent.
+  `<stem>_info.json`, only by `lib.subjects.save_note`, which keeps its other keys. File
+  names change only through `lib.subjects.rename_take`. The one exception to deleting: the
+  user's Delete button on the Individuals tab, through `lib.subjects.delete_files`. It is permanent.

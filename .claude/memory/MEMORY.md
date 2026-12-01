@@ -13,3 +13,4 @@
 - [Correction panel plan](correction-panel-plan.md): tuning the pose correction on Replay, Smoother preset, 3D view options; coded, user check pending
 - [Cut tab plan](cut-tab-plan.md): code-reuse sweep of the app, then a tab that cuts long videos into takes; coded, user check pending
 - [Fit speed plan](fit-speed-plan.md): approved plan to make the length fit faster; both stages coded, user check pending
+- [Plots window plan](plots-window-plan.md): one plots window for Live and Replay, file description, Playback and View cards; coded, user check pending

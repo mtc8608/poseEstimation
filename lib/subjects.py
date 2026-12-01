@@ -17,10 +17,10 @@ individuals; there is no index file.
     model_sources      names of the takes the model was fitted from
     info, info_path    camera angle and source of a take, and the file they are in
     info_text          contents of that file
-    import_time        when an outside video was made, as far as the file tells
     save_note          the note of a take, in that file
-    take_name, take_kind  name of a take, and the kind it says
-    free_take_name     a name that no take has yet
+    take_name          a name for a new take, from its kind and note
+    take_kind          the kind that a take's name says
+    rename_take        gives a take the name of its new note
     delete_files       deletes takes for good, only on the user's request
 
 Lengths are in cm, joint centre to joint centre; mass in kg; left and right are
@@ -35,7 +35,7 @@ import json
 import math
 import re
 from dataclasses import dataclass
-from datetime import date, datetime, timedelta
+from datetime import date
 from pathlib import Path
 
 import constants as C
@@ -223,34 +223,61 @@ def save_note(subject: Subject, name: str, note: str):
     write_json(path, {**data, "note": note} if note else data)
 
 
-def import_time(path: Path) -> datetime:
-    """The date and time in the file's name if it has them, else when it was modified."""
-    part = "([0-9]{2})"
-    found = re.search(f"([0-9]{{4}})-?{part}-?{part}[^0-9]{{0,4}}"
-                      f"{part}[^0-9]?{part}[^0-9]?{part}", path.stem)
-    if found:
-        try:
-            return datetime(*map(int, found.groups()))
-        except ValueError:
-            pass
-    return datetime.fromtimestamp(path.stat().st_mtime)
+def _name_note(note: str) -> str:
+    """A note as it is in a name: its letters and digits, each word capitalised."""
+    words = re.findall(r"[^\W_]+", note)
+    return "".join(w[0].upper() + w[1:] for w in words)[:C.NOTE_NAME_CHARS] or C.NO_NOTE_NAME
 
 
-def take_name(kind: str, when: datetime) -> str:
-    return f"{kind}_{when:%Y%m%d_%H%M%S}"
-
-
-def free_take_name(subject: Subject, kind: str, when: datetime) -> str:
-    """The name of a take of that time, or of the next second that is free."""
-    while take_files(subject, take_name(kind, when)):
-        when += timedelta(seconds=1)
-    return take_name(kind, when)
+def take_name(folder: Path, kind: str, note: str = "") -> str:
+    """The name of the next take in folder of that kind and note; numbers start at 1."""
+    start = f"{kind}_{_name_note(note)}_"
+    ends = "|".join(map(re.escape, (C.RAW_CSV_SUFFIX, C.INFO_SUFFIX, ".csv", C.VIDEO_EXT)))
+    found = (re.fullmatch(f"{re.escape(start)}([0-9]+)(?:{ends})", p.name)
+             for p in folder.iterdir())
+    number = max((int(m[1]) for m in found if m), default=0) + 1
+    return f"{start}{number:0{C.TAKE_NUMBER_DIGITS}d}"
 
 
 def take_kind(name: str) -> str | None:
-    """Key of constants.TAKE_KINDS of a take's name, None if it is not such a name."""
-    found = re.fullmatch(f"({'|'.join(C.TAKE_KINDS)})_[0-9]{{8}}_[0-9]{{6}}", name)
+    """
+    Key of constants.TAKE_KINDS of a take's name, None if it is not such a name. Older
+    names, with the date and time instead of note and number, also count.
+    """
+    found = re.fullmatch(f"({'|'.join(C.TAKE_KINDS)})_[^\\W_]+_"
+                         f"[0-9]{{{C.TAKE_NUMBER_DIGITS},}}", name)
     return found[1] if found else None
+
+
+def rename_take(subject: Subject, name: str, note: str) -> str:
+    """
+    Give a take's files the name of a note; returns the name, the same one if it is that
+    note's already or not a take's name. A model fitted from the take then names it so.
+    ValueError or OSError, with the old name kept, if a file cannot be changed.
+    """
+    kind = take_kind(name)
+    if kind is None or name.rpartition("_")[0] == f"{kind}_{_name_note(note)}":
+        return name
+    new = take_name(subject.folder, kind, note)
+    data = _read(subject.folder)
+    moved = []
+    try:
+        for path in take_files(subject, name):
+            target = path.with_name(new + path.name.removeprefix(name))
+            path.rename(target)
+            moved.append((path, target))
+        if name in model_sources(Subject(subject.id, subject.folder, data)):
+            model = _model(data)
+            sources = [new + n.removeprefix(name)
+                       if n in (name, f"{name}.csv", f"{name}{C.RAW_CSV_SUFFIX}") else n
+                       for n in model["source_takes"]]
+            write_json(subject.folder / C.SUBJECT_FILE,
+                       {**data, "kinematic_model": {**model, "source_takes": sources}})
+    except OSError:
+        for path, target in moved:
+            target.rename(path)
+        raise
+    return new
 
 
 def fit_problem(model: dict) -> str:

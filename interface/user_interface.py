@@ -7,21 +7,21 @@ model, and below it four tabs. Live:
     +-----------------------------------------------------------+
     |  [Settings]  [MediaPipe v]                                |  bar
     +-----------------------------------------------------------+
-    |  [Capture]  [x] Show skeleton   [ ] Show corrected   P001 |  controls
+    |  [Capture]  View: [x] Show skeleton   P001                |  controls
+    |                   [ ] Show corrected                      |
+    |                   [Plots]                                 |
     +------------------------------+----------------------------+
     |                              |  signal picker: a tab per  |
     |  live video                  |  body region; original,    |
     |                              |  corrected and colour      |
     +------------------------------+----------------------------+
-    |  plots of the ticked signals, one per quantity, over time |  plots
-    +-----------------------------------------------------------+
     |  fps, delay, inference time, recording time, file name    |  status
     +-----------------------------------------------------------+
 
 Replay: plays a video file back and forth, see interface/replay_tab.py.
 Cut: breaks a long video down into takes, see interface/cut_tab.py.
 Individuals: the people who are recorded, their data and their takes, see
-interface/subjects_tab.py. Play there opens a take on the Replay tab, as Load does.
+interface/subjects_tab.py. Play there opens a take on the Replay tab, as its tree of videos does.
 Import there makes a take of a video file (lib/importing.py), with constants.CALIB_MODEL
 for a calibration and the selected model for a pose take. Export there writes copies
 of takes' videos to constants.EXPORTS_DIR.
@@ -66,6 +66,7 @@ What each control does
                          all tabs. A model is loaded the first time it is
                          selected. Greyed out during the prompt, countdown
                          and take, and while the Settings window is open.
+    Plots                opens the window with the plots, or brings it to the front.
     Show skeleton        show or hide the skeleton. The model keeps running
                          and recording either way.
     Show corrected       show or hide the skeleton corrected by the individual's
@@ -90,6 +91,9 @@ Signal picker and plots
     MediaPipe's. Angles are unsigned, 180 deg = straight. Speed is the frame-to-frame
     speed, EMA-smoothed. Points below constants.SIGNAL_SCORE_THRESHOLD are a gap in
     the original's curve; the corrected one goes on.
+    The plots are in a window of their own, one per quantity (interface/playback.py). It
+    shows what belongs to the tab: the live curves, or the take open on Replay; nothing on
+    the other tabs. Live collects poses for it only while it is open.
     The plots scroll live over the last constants.PLOT_WINDOW_S seconds. When a
     take starts they restart at t = 0 (the CSV's t_s); when it ends they freeze
     on the take until Capture is used again.
@@ -105,7 +109,7 @@ How the work is shared out
     recorder have a thread each (lib/pipeline.py). _tick(), scheduled with root.after(),
     asks for their results, plots the new poses and shows the newest frame. Frames that
     the model cannot keep up with are dropped, except during a take, where all are kept;
-    the picture may then lag. The plots are drawn in another process (LivePlot), and so
+    the picture may then lag. The plots are drawn in another process (PlotWindow), and so
     are long jobs of the other tabs done (lib/worker.py).
     The status line shows the camera's and the shown frame rate, the delay from reading
     a frame to showing it, and how many frames were dropped.
@@ -127,12 +131,12 @@ from lib.pipeline import Config, Pipeline, Take
 from lib.utils import Ema, draw_poses, open_camera, put_label
 from lib.worker import Worker
 from interface.cut_tab import CutTab
-from interface.playback import LivePlot
+from interface.playback import PlotWindow
 from interface.replay_tab import ReplayTab
 from interface.settings_window import SettingsWindow
 from interface.signal_picker import SignalPicker
 from interface.subjects_tab import CapturePrompt, SubjectsTab
-from interface.widgets import show_image
+from interface.widgets import ViewCard, show_image
 
 
 class PoseApp:
@@ -169,9 +173,11 @@ class PoseApp:
         self.rec_kind = next(iter(C.TAKE_KINDS))    # kind of take chosen there
         self.plot_take = None       # take the plots started anew for
 
-        # True after a take ends: the plots keep showing that take and stop
-        # taking new samples until Capture is pressed again.
+        # True after a take ends with the plots window open: it keeps showing that take
+        # and takes no new samples until Capture is pressed again.
         self.plot_frozen = False
+
+        self.current_tab = None     # id of the tab that shows
 
         # Why the ticked signals could not be saved, shown in the status line.
         self.save_note = ""
@@ -231,15 +237,10 @@ class PoseApp:
                                      command=self.toggle_capture)
         self.btn_capture.pack(side=tk.LEFT, padx=pad)
 
-        # BooleanVar holds a checkbox's state; we read it on every frame.
-        self.show_skeleton = tk.BooleanVar(value=True)
-        tk.Checkbutton(controls, text="Show skeleton", variable=self.show_skeleton) \
-            .pack(side=tk.LEFT, padx=pad)
-        self.show_corrected = tk.BooleanVar(value=False)
-        self.chk_corrected = tk.Checkbutton(controls, text="Show corrected",
-                                            variable=self.show_corrected)
-        self.chk_corrected.pack(side=tk.LEFT, padx=pad)
-        self.grey = self.chk_corrected.cget("disabledforeground")
+        self.plot = PlotWindow(self.root, self._feed_plots, self._plots_closed)
+        self.view = ViewCard(controls, self.plot.open)
+        self.view.frame.pack(side=tk.LEFT, padx=pad)
+        self.grey = self.view.chk_corrected.cget("disabledforeground")
         self.active_label = tk.Label(controls, text="")
         self.active_label.pack(side=tk.LEFT, padx=pad)
 
@@ -257,10 +258,7 @@ class PoseApp:
         self.picker.frame.pack(side=tk.LEFT, anchor="n", fill=tk.BOTH, expand=True,
                                padx=(3 * pad, pad))
 
-        # Plots strip, full width.
-        self.plot = LivePlot(self.live)
         self.plot.set_selection(self.picker.selection)
-        self.plot.widget.pack(side=tk.TOP, fill=tk.X, padx=pad)
 
         # Bottom: two status lines, performance and recording.
         self.status_perf = tk.Label(self.live, text="", anchor="w", font=("monospace", 10))
@@ -270,7 +268,8 @@ class PoseApp:
         self.status_rec.pack(side=tk.TOP, fill=tk.X, padx=pad, pady=(0, pad))
 
         self.replay = ReplayTab(self.notebook, self._replay_context, self._signals_changed,
-                                self.picker.selection, self.worker, self._save_correction)
+                                self.picker.selection, self.worker, self._save_correction,
+                                self.plot)
         self.notebook.add(self.replay.frame, text="Replay")
 
         self.subjects_tab = None     # not there yet when it first reports
@@ -310,7 +309,7 @@ class PoseApp:
         self.model_box.config(state=tk.DISABLED if locked else "readonly")
         self._find_body_model()
         # Red without a usable model, grey when only the pose model is in the way.
-        self.chk_corrected.config(
+        self.view.chk_corrected.config(
             state=tk.NORMAL if self._can_correct else tk.DISABLED,
             disabledforeground=self.grey if self.body_model is not None else "red")
         # A frozen plot can also show the corrected poses it holds.
@@ -318,7 +317,7 @@ class PoseApp:
                                   or (self.plot_frozen and self.plot.has_corrected))
 
     def _signals_changed(self, selection):
-        """Plot the signals ticked in one of the pickers, on both tabs, and remember them."""
+        """Plot the signals ticked in one of the pickers, show them in both, remember them."""
         self.picker.set_selection(selection)
         self.plot.set_selection(selection)
         self.plot.redraw()
@@ -330,6 +329,31 @@ class PoseApp:
             self.save_note = f"   Could not save the ticked signals: {err}"
             self.status_rec.config(text=self.save_note.strip())
             self.replay.say(self.save_note.strip())
+
+    @property
+    def _on_live(self) -> bool:
+        return self.current_tab == str(self.live)
+
+    def _clear_plots(self, t_origin: float):
+        """Start Live's curves anew; the plots window may be showing another tab's."""
+        if self._on_live:
+            self.plot.clear(t_origin, self.unit)
+
+    def _feed_plots(self):
+        """Show in the plots window what belongs to the tab: it has opened, or the tab changed."""
+        self.plot_frozen = False
+        if self._on_live:
+            self.plot.clear(self.plot.t_origin, self.unit)
+            self.plot.redraw()
+        elif self.current_tab == str(self.replay.frame):
+            self.replay.show_plots()
+        else:
+            self.plot.show_text("The Live and the Replay tab have plots")
+
+    def _plots_closed(self):
+        self.plot_frozen = False
+        if not self.closing:
+            self._sync_buttons()
 
     @property
     def _can_correct(self) -> bool:
@@ -356,7 +380,7 @@ class PoseApp:
             key = (self.body_model, self.body_hfov)
             if self.corrected_with not in (None, key) and not self.plot_frozen:
                 # No curve may join the poses of two body models.
-                self.plot.clear(self.plot.t_origin, self.unit)
+                self._clear_plots(self.plot.t_origin)
             self.corrected_with = key
 
     def _body_model(self, path: Path | None):
@@ -409,7 +433,7 @@ class PoseApp:
         self.unit = self.model.unit
         self._sync_buttons()
         if self.pipeline is not None and not self.plot_frozen:    # a frozen plot keeps its take
-            self.plot.clear(time.perf_counter(), self.unit)
+            self._clear_plots(time.perf_counter())
 
     def _active_changed(self):
         active = self.subjects_tab.active if self.subjects_tab is not None else None
@@ -453,8 +477,11 @@ class PoseApp:
             self.replay.pause()
         elif old == str(self.cut.frame):
             self.cut.pause()
+        self._feed_plots()
         if new == str(self.live):
             self.start_camera()
+        elif new == str(self.replay.frame):
+            self.replay.files.reload()
         elif new == str(self.subjects_tab.frame):
             self.subjects_tab.reload()
         elif new == str(self.cut.frame):
@@ -482,7 +509,7 @@ class PoseApp:
         self.pipeline = Pipeline(cap, self.config, self.t_app_start)
         self.pipeline.start()
         self.plot_frozen = False
-        self.plot.clear(time.perf_counter(), self.unit)
+        self._clear_plots(time.perf_counter())
         self._sync_buttons()
         self._schedule_tick()
         return True
@@ -550,6 +577,7 @@ class PoseApp:
         self._people_changed()                   # the recordings folder may have changed
         self._settings_applied()
         self.replay.correction.reset()
+        self.replay.files.reload()               # it shows that folder
         text = "Settings saved"
         if waiting:
             text += f"; {waiting} change{'s' if waiting > 1 else ''} at next launch"
@@ -581,7 +609,7 @@ class PoseApp:
         # Back to the live rolling plot while counting down.
         if self.plot_frozen:
             self.plot_frozen = False
-            self.plot.clear(time.perf_counter(), self.unit)
+            self._clear_plots(time.perf_counter())
         self.pipeline.arm(self.take)
         self._sync_buttons()
 
@@ -597,7 +625,7 @@ class PoseApp:
         if freeze:
             # Freeze the plots on the finished take.
             self.plot.redraw()
-            self.plot_frozen = True
+            self.plot_frozen = self.plot.is_open
         self._sync_buttons()
 
     # ------------------------------------------------------------------
@@ -639,7 +667,7 @@ class PoseApp:
             if result.take is not None and result.take is not self.plot_take:
                 # Plots restart at t = 0 so their time axis matches the CSV's t_s.
                 self.plot_take = result.take
-                self.plot.clear(result.take.t_start, self.unit)
+                self._clear_plots(result.take.t_start)
             # Of a take only its own frames, while it is not over.
             if self.plot_frozen or (result.take is None and self.take_ended
                                     and self.take is not None):
@@ -728,13 +756,13 @@ class PoseApp:
     def _compose(self, frame, result):
         """The image to display. Drawn on a copy: the original is recorded."""
         img = frame.copy()
-        draw_poses(img, result.res, result.corrected, self.show_skeleton.get(),
-                   self.show_corrected.get())
+        draw_poses(img, result.res, result.corrected, self.view.show_skeleton.get(),
+                   self.view.show_corrected.get())
         # Mirror after drawing (skeleton stays on the body), before the text
         # (text stays readable).
         if C.UI_MIRROR:
             img = cv2.flip(img, 1)
-        if self.show_skeleton.get():
+        if self.view.show_skeleton.get():
             put_label(img, [C.POSE_MODELS[result.config.model_key]])
         return img
 

@@ -7,7 +7,8 @@ The parts that the tabs and windows share:
     ProgressWindow  one that runs a long job
     ScrollArea      a frame that scrolls
     RowList         rows of a text and buttons in it
-    TakeForm        whose take, its kind, time, camera angle and note
+    ViewCard        what is drawn on the video, and the button of the plots
+    TakeForm        whose take, its kind, camera angle and note
     radio_row       radio buttons of a dict
     show_image      puts an image in a label
     video_types     the video files that can be opened
@@ -16,7 +17,6 @@ The parts that the tabs and windows share:
 """
 
 import tkinter as tk
-from datetime import datetime
 from tkinter import ttk
 
 import cv2
@@ -254,17 +254,36 @@ class RowList(ScrollArea):
 
 
 # ----------------------------------------------------------------------------
+# What is seen
+# ----------------------------------------------------------------------------
+class ViewCard:
+    """A card for the choices of what is seen. command() is called when a box is clicked."""
+
+    def __init__(self, parent, on_plots, command=None):
+        pad = C.UI_PADDING
+        self.frame = tk.LabelFrame(parent, text="View", padx=pad, pady=pad)
+        # BooleanVar holds a checkbox's state; it is read when a frame is drawn.
+        self.show_skeleton = tk.BooleanVar(self.frame, value=True)
+        tk.Checkbutton(self.frame, text="Show skeleton", variable=self.show_skeleton,
+                       command=command).pack(side=tk.TOP, anchor="w")
+        self.show_corrected = tk.BooleanVar(self.frame, value=False)
+        self.chk_corrected = tk.Checkbutton(self.frame, text="Show corrected",
+                                            variable=self.show_corrected, command=command)
+        self.chk_corrected.pack(side=tk.TOP, anchor="w")
+        tk.Button(self.frame, text="Plots", width=10, command=on_plots) \
+            .pack(side=tk.TOP, anchor="w", pady=(pad, 0))
+
+
+# ----------------------------------------------------------------------------
 # The form of a take
 # ----------------------------------------------------------------------------
 class TakeForm:
     """
-    The parts asked for, in their order: "people", "kind", "time", "fov", "note". Each
+    The parts asked for, in their order: "people", "kind", "fov", "note". Each
     has a method that gives its checked value; ValueError says what is wrong. on_add() is
     called by the button, which says add_text, on_change() when the individual or the kind
-    changes. locked: kind and time cannot be changed.
+    changes. locked: the kind cannot be changed.
     """
-
-    TIME = "%Y-%m-%d %H:%M:%S"
 
     def __init__(self, parent, parts, add_text="Add new", on_add=None, on_change=None,
                  locked=False):
@@ -338,7 +357,7 @@ class TakeForm:
             raise ValueError(f"{field.label}: {err}" if isinstance(err, ValueError)
                              else f"Could not add: {err}") from None
 
-    # --- kind and time ------------------------------------------------
+    # --- kind ---------------------------------------------------------
     def _make_kind(self):
         row = self._row("Take")
         self.kind_var = tk.StringVar(self.frame, value=next(iter(C.TAKE_KINDS)))
@@ -346,21 +365,6 @@ class TakeForm:
 
     def kind(self) -> str:
         return self.kind_var.get()
-
-    def _make_time(self):
-        row = self._row("Recorded at")
-        self.time_var = tk.StringVar(self.frame)
-        tk.Entry(row, textvariable=self.time_var, width=20, state=self.state) \
-            .pack(side=tk.LEFT, padx=C.UI_PADDING)
-
-    def set_time(self, when: datetime):
-        self.time_var.set(f"{when:{self.TIME}}")
-
-    def time(self) -> datetime:
-        try:
-            return datetime.strptime(self.time_var.get().strip(), self.TIME)
-        except ValueError:
-            raise ValueError("Recorded at: must be like 2026-12-31 23:59:59") from None
 
     # --- camera angle and note ----------------------------------------
     def _make_fov(self):

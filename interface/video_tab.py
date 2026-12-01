@@ -144,19 +144,20 @@ class VideoTab:
         self.take = None          # ReplayTake, or None before the first
         self.index = 0            # frame shown
         self.playing = False
+        self.speed = 1.0          # seconds of the video per second
         self.closed = False
         self._job = None          # scheduled _tick
-        self._start = None        # perf_counter time of the take's t = 0 while playing
+        self._start = None        # perf_counter time that the take's t = 0 counts from while playing
         self._last = None         # frame at which to stop playing, None: the end
         self._steps = None        # generator of a job that is running
         self._photo = None        # keeps the image shown alive
 
         pad = C.UI_PADDING
         self.frame = tk.Frame(parent)
-        self.controls = tk.Frame(self.frame)
+        self.main = self._main_frame()
+        self.controls = tk.Frame(self._controls_parent())
         self.controls.pack(side=tk.TOP, fill=tk.X, padx=pad, pady=pad)
-        self.btn_load = tk.Button(self.controls, text="Load", width=14, command=self.load_file)
-        self.btn_load.pack(side=tk.LEFT, padx=pad)
+        self._load_button()
         self.transport = []       # the buttons that need a take
         for text, command in (("|<", lambda: self.go(0)), ("<", lambda: self.step(-1)),
                               ("Play", self.toggle_play), (">", lambda: self.step(1)),
@@ -169,7 +170,19 @@ class VideoTab:
                 self.btn_play = button
         self.time_label = tk.Label(self.controls, width=18, font=("monospace", 10))
         self.time_label.pack(side=tk.RIGHT, padx=pad)
-        self.timeline = Timeline(self.frame, self._sought, self.step, on_range, on_pick)
+        self.timeline = Timeline(self.main, self._sought, self.step, on_range, on_pick)
+
+    def _main_frame(self):
+        """The frame that everything but what is beside it is in."""
+        return self.frame
+
+    def _controls_parent(self):
+        """The frame that the controls are in."""
+        return self.main
+
+    def _load_button(self):
+        tk.Button(self.controls, text="Load", width=14, command=self.load_file) \
+            .pack(side=tk.LEFT, padx=C.UI_PADDING)
 
     def _video_label(self, parent):
         """The label the video is shown in."""
@@ -179,7 +192,7 @@ class VideoTab:
 
     def _status_label(self):
         pad = C.UI_PADDING
-        self.status = tk.Label(self.frame, anchor="w", font=("monospace", 10))
+        self.status = tk.Label(self.main, anchor="w", font=("monospace", 10))
         self.status.pack(side=tk.TOP, fill=tk.X, padx=pad, pady=(0, pad))
 
     def _sync(self):
@@ -213,6 +226,10 @@ class VideoTab:
 
     def _shown(self, index: int):
         """A frame has been shown."""
+
+    def _at_end(self, now: float):
+        """Playing is at its last frame, now seconds into the take; called until it stops."""
+        self.pause()
 
     # ------------------------------------------------------------------
     # Opening
@@ -279,7 +296,7 @@ class VideoTab:
     def _play(self, last=None):
         """Play from the frame shown to the last one, or the end."""
         self.playing, self._last = True, last
-        self._start = time.perf_counter() - self.take.times[self.index]
+        self._start = time.perf_counter() - self.take.times[self.index] / self.speed
         self._sync()
         self._tick()
 
@@ -290,18 +307,25 @@ class VideoTab:
             self._job = None
         self._sync()
 
+    def set_speed(self, speed: float):
+        """Play at this speed, from where it is now."""
+        if self.playing:
+            now = time.perf_counter()
+            self._start = now - (now - self._start) * self.speed / speed
+        self.speed = speed
+
     def _tick(self):
         """Show the frame that is due."""
         self._job = None
         times = self.take.times
         last = len(times) - 1 if self._last is None else self._last
-        now = time.perf_counter() - self._start
+        now = (time.perf_counter() - self._start) * self.speed
         due = min(max(0, int(np.searchsorted(times, now, side="right")) - 1), last)
         if due != self.index:
             self._show(due)
         if self.playing and due >= last:
-            self.pause()
-        elif self.playing:       # _show pauses when a frame cannot be read
+            self._at_end(now)
+        if self.playing:         # _show pauses when a frame cannot be read
             self._job = self.frame.after(C.UI_TICK_MS, self._tick)
 
     def go(self, index: int):

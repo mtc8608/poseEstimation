@@ -24,7 +24,6 @@ opened or the program is closed, which asks first.
 import textwrap
 import tkinter as tk
 from dataclasses import dataclass
-from datetime import timedelta
 from tkinter import messagebox
 
 import constants as C
@@ -283,8 +282,7 @@ class CutTab(VideoTab):
         for k, number in enumerate(numbers):
             chunk = self.chunks[number]
             start, end = (float(self.take.times[i]) for i in chunk.span)
-            names[number] = subjects.free_take_name(
-                chunk.person, chunk.kind, subjects.import_time(path) + timedelta(seconds=start))
+            names[number] = subjects.take_name(chunk.person.folder, chunk.kind, chunk.note)
             steps = self.on_import(chunk.person, path, names[number], chunk.hfov,
                                    Clip(*chunk.span, start, end, chunk.note))
             try:

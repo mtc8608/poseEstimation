@@ -237,6 +237,11 @@ WORKER_STOP_S = 5.0
 # The video is shown at most this large, pixels; smaller ones are not enlarged.
 REPLAY_VIDEO_SIZE = (640, 480)
 PLOT_CURSOR_COLOUR = "#000000"
+REPLAY_SPEED = (0.1, 2.0, 0.1)     # of playing: least, most, step
+REPLAY_SPEED_SLIDER_PX = 250
+REPLAY_TREE_WIDTH_PX = 260         # of the tree of videos at the start
+REPLAY_TREE_MIN_COLUMN_PX = 220    # its rows are scrolled sideways below this width
+REPLAY_FACTS_ROWS = 11     # of the description below the tree; more are scrolled
 REPLAY_NUMBERS_ROWS = 5     # of the table of the ticked signals; more are scrolled
 # The 3D body (interface/body_view.py): image size in pixels; lengths in body lengths.
 BODY_VIEW_SIZE = (400, 380)
@@ -269,6 +274,8 @@ TIMELINE_WHEEL_FRAMES = 5     # per step of the wheel
 CUT_LIST_WIDTH_PX = 620       # of the list of chunks (interface/cut_tab.py)
 # Colours of the chunks on the timeline.
 CUT_COLOURS = {"new": "#ff7f0e", "edited": "#1f77b4", "saved": "#2ca02c"}
+# describe() reads this much of the end of a CSV, bytes; a row is about 2 kB.
+CSV_TAIL_BYTES = 16384
 # A frame up to this many ahead is reached by reading on, others by seeking.
 REPLAY_READ_ON_FRAMES = 12
 # A seek aims this many frames before the wanted one; the next if that failed.
@@ -341,13 +348,17 @@ SUMMARY_JITTER_S = 0.15
 SUMMARY_REST_PERCENT = 20
 SUMMARY_REST_S = 1.0
 
-# Live plots: how many seconds are shown, how often they are redrawn (every N
-# frames; a full matplotlib redraw costs tens of ms), and the figure size.
+# Plots: how many seconds Live shows, how often they are redrawn (every N
+# frames; a full matplotlib redraw costs tens of ms). The plots window's size at the
+# start (1200 x 800 pixels at this resolution) and the margins of a plot in it (left,
+# right, below, above), inches.
 PLOT_WINDOW_S = 10.0
 PLOT_REDRAW_EVERY = 15
-PLOT_FIGSIZE_IN = (12.0, 2.6)
+PLOT_FIGSIZE_IN = (13.33, 8.89)
 PLOT_DPI = 90
-# The Live plots are drawn in a process of their own; it gets this long to end, seconds.
+PLOT_MARGINS_IN = (0.6, 0.15, 0.45, 0.3)
+PLOT_COLUMNS = 2
+# The plots are drawn in a process of their own; it gets this long to end, seconds.
 PLOT_STOP_S = 1.0
 # Height of the signal picker's scrolled part, pixels: about that of the video.
 PICKER_HEIGHT_PX = 430
@@ -374,6 +385,10 @@ SUBJECT_HEIGHT_RANGE_CM = (30, 250)
 SUBJECT_MASS_RANGE_KG = (1, 400)
 SUBJECT_LENGTH_RANGE_CM = (2, 100)   # body segments and widths
 NOTE_SHOWN_CHARS = 40    # of a take's note, in the lists of takes and chunks
+# A take is named by its kind, its note and a number: pose_BarSquat_001.
+NOTE_NAME_CHARS = 40     # longest note in a name
+NO_NOTE_NAME = "NoNote"  # in the name of a take without a note
+TAKE_NUMBER_DIGITS = 3   # minimum
 # endregion
 
 

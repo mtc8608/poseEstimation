@@ -9,6 +9,7 @@ The poses and the frames of a video that is played back:
     ReplayTake   what is known of a video: its poses, original and corrected
     open_take    makes the ReplayTake of a video
     correct      corrects the poses of one again, with other parameters
+    describe     a few facts about a video, without opening it as a take
 
 A take's poses are those of its raw CSV; a video without one is run through a model.
 No user interface here, and no file is written. Fixed values are in constants.py.
@@ -16,13 +17,14 @@ No user interface here, and no file is written. Fixed values are in constants.py
 
 import csv
 from dataclasses import dataclass
+from datetime import datetime
 from pathlib import Path
 
 import cv2
 import numpy as np
 
 import constants as C
-from lib import kinematics
+from lib import kinematics, subjects
 from lib.models import PoseResult, load_model, to_common
 from lib.utils import cell, raw_rows, scaled
 from lib.video import frame_step, open_capture
@@ -288,3 +290,77 @@ def open_take(path: Path, model_key: str | None = None, body_model: dict | None 
     except BaseException:        # also when the generator is closed
         reader.close()
         raise
+
+
+# ----------------------------------------------------------------------------
+# Describing
+# ----------------------------------------------------------------------------
+def _csv_end(path: Path) -> tuple[int, float] | None:
+    """(frame, t_s) of the last row of a take's CSV, None if there is none; the rest is not read."""
+    try:
+        with open(path, "rb") as file:
+            head = next(csv.reader([file.readline().decode()]))
+            file.seek(max(file.tell(), path.stat().st_size - C.CSV_TAIL_BYTES))
+            row = next(csv.reader([file.read().decode().splitlines()[-1]]))
+        return int(row[head.index("frame")]), float(row[head.index("t_s")])
+    except (OSError, ValueError, IndexError, StopIteration, csv.Error):
+        return None
+
+
+def _length_text(frames: int, seconds: float) -> str:
+    fps = f"   {(frames - 1) / seconds:.1f} fps" if frames > 1 and seconds > 0 else ""
+    return f"{seconds:.1f} s   {frames} frames{fps}"
+
+
+def describe(path: Path) -> str:
+    """
+    A line per fact about a video: whose take it is, its kind and note, length, size, camera
+    angle and poses, and the file. What is not known is left out. No frame is decoded.
+    """
+    lines = [path.name]
+    folder = subjects.person_folder(path)
+    if folder is not None:
+        lines.append(subjects.load(folder).label)
+    kind = subjects.take_kind(path.stem)
+    if kind is not None:
+        lines.append(f"{C.TAKE_KINDS[kind]} take")
+    try:
+        info = subjects.info(path.parent, path.stem)
+    except (OSError, ValueError) as err:
+        info = {}
+        lines.append(str(err))
+    if info.get("note"):
+        lines.append(f"Note: {info['note']}")
+
+    end = _csv_end(path.with_suffix(".csv"))
+    if end is not None:
+        lines.append(_length_text(end[0] + 1, end[1]))
+    try:
+        cap = open_capture(path)
+    except ValueError:
+        lines.append("Not a readable video")
+    else:
+        frames = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
+        if end is None and frames > 0:
+            lines.append(_length_text(frames,
+                                      (frames - 1) * frame_step(cap.get(cv2.CAP_PROP_FPS))))
+        lines.append(f"{cap.get(cv2.CAP_PROP_FRAME_WIDTH):.0f} x "
+                     f"{cap.get(cv2.CAP_PROP_FRAME_HEIGHT):.0f} px")
+        cap.release()
+    if info.get("camera_hfov_deg"):
+        lines.append(f"Field of view {info['camera_hfov_deg']:g}°")
+    try:
+        rows = raw_rows(path.with_name(f"{path.stem}{C.RAW_CSV_SUFFIX}"))
+        row = next(rows, None)
+        rows.close()
+        if row is not None:
+            lines.append(f"Poses: raw CSV, {C.POSE_MODELS.get(row['model'], row['model'])}")
+    except (OSError, ValueError, csv.Error):
+        lines.append("Poses: none stored")
+    try:
+        stat = path.stat()
+        lines.append(f"{stat.st_size / 1e6:.1f} MB   "
+                     f"{datetime.fromtimestamp(stat.st_mtime):%Y-%m-%d %H:%M}")
+    except OSError as err:
+        lines.append(err.strerror or str(err))
+    return "\n".join(lines)

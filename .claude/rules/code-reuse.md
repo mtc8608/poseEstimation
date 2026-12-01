@@ -16,11 +16,13 @@ expressed by parameterising something already here.
 - **Individuals**: `lib/subjects.py` (fields, checks, files); their UI is
   `interface/subjects_tab.py`.
 - **Windows, lists and forms**: `interface/widgets.py` (`Modal`, `ProgressWindow`,
-  `ScrollArea`, `RowList`, `TakeForm`, `radio_row`, `show_image`, `video_types`, `check_form`).
+  `ScrollArea`, `RowList`, `ViewCard`, `TakeForm`, `radio_row`, `show_image`, `video_types`, `check_form`).
+- **Tree of folders and videos** (Replay): `interface/file_tree.py`; it only reads, the rest is the tab's.
 - **Number checks and JSON files**: `lib/values.py`; it must not import `constants`.
 - **Signal picker** of the Live and Replay tabs: `interface/signal_picker.py`; the plots
-  are `LivePlot` and `SignalPlot` in `interface/playback.py`, both with the `SignalFigure` of
-  `interface/plot_process.py`.
+  are in the one `PlotWindow` of `interface/playback.py`, drawn by the `SignalFigure` of
+  `interface/plot_process.py` in its own process. It only shows what it is given.
+- **Facts about a video** without opening it: `lib.replay.describe`.
 - **New model**: a wrapper in `lib/models.py` whose `process()` returns a
   `PoseResult` passed through `to_common` (the 18 points of `C.POINT_NAMES`),
   plus its joint list (`joint_names`), an entry in `C.POSE_MODELS` and one in `load_model`.
@@ -46,6 +48,5 @@ expressed by parameterising something already here.
 - **Import of videos, and of clips**: `lib/importing.py`.
 - **UI button state**: set only in `_sync_buttons` (Replay, Cut and Individuals tab: `_sync`); the
   picker's boxes through its `set_available`, called there.
-- **UI plots**: matplotlib `Figure`, not pyplot; on Live drawn in a process, on Replay with
-  `FigureCanvasTkAgg`. Keep
-  redraws paced by `C.PLOT_REDRAW_EVERY`; on Replay only the cursor is redrawn.
+- **UI plots**: matplotlib `Figure`, not pyplot; drawn in a process. Keep redraws on Live
+  paced by `C.PLOT_REDRAW_EVERY`; the cursor of Replay is a line of Tk over the picture.

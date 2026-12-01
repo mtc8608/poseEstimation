@@ -17,7 +17,7 @@ forms.
                     and the tape measurements.
     FitWindow       modal window: fits the active individual's body lengths from
                     calibration takes, shows them and saves them on request.
-    ImportPrompt    modal window: kind, time and camera angle of a video to import.
+    ImportPrompt    modal window: kind and camera angle of a video to import.
     NotePrompt      modal window: the note of a take.
     ExportPrompt    modal window: format of the exported videos.
     CapturePrompt   modal window: choose an individual, or add one by name, and
@@ -553,12 +553,14 @@ class SubjectsTab:
         self._run(f"Export of {person.label}", self._export(jobs, fmt))
 
     def edit_note(self, name):
-        """Write the note of a take."""
+        """Write the note of a take, whose files are renamed if it changed."""
         prompt = NotePrompt(self.frame, name, self.notes_of[name])
-        if prompt.result is None:
+        if prompt.result is None or prompt.result == self.notes_of[name]:
             return
         problem = ""
         try:
+            # Renamed first: after a failure it can simply be saved again.
+            name = subjects.rename_take(self.active, name, prompt.result)
             subjects.save_note(self.active, name, prompt.result)
         except (OSError, ValueError) as err:
             problem = f"Could not save: {err}"
@@ -613,16 +615,15 @@ class SubjectsTab:
 
 class ImportPrompt(Modal):
     """
-    Modal window asking for the kind, time and camera angle of a video to import;
+    Modal window asking for the kind and camera angle of a video to import;
     blocks until it closes. result is (name of the take, angle), None if cancelled. A
     video that lies in the person's folder under a take's name keeps that name.
     ValueError or OSError if the video cannot be used.
     """
 
     def __init__(self, parent, person, path):
-        self.result = None
+        self.result, self.folder = None, person.folder
         w, h = video.size(path)
-        when = subjects.import_time(path)
         inside = path.parent.resolve() == person.folder.resolve()
         self.kept = path.stem if inside and path.suffix == C.VIDEO_EXT \
             and subjects.take_kind(path.stem) else None
@@ -633,10 +634,9 @@ class ImportPrompt(Modal):
         super().__init__(parent, f"Import into {person.label}")
         tk.Label(self.win, text=f"{path.name}   {w} x {h}", anchor="w") \
             .pack(side=tk.TOP, fill=tk.X, padx=pad, pady=pad)
-        self.form = TakeForm(self.win, ("kind", "time", "fov"), locked=bool(self.kept))
+        self.form = TakeForm(self.win, ("kind", "fov"), locked=bool(self.kept))
         if self.kept:
             self.form.kind_var.set(subjects.take_kind(self.kept))
-        self.form.set_time(when)
         self.form.set_size(w, h)
         self.form.frame.pack(side=tk.TOP, fill=tk.X)
         self.error = self.error_label()
@@ -646,7 +646,7 @@ class ImportPrompt(Modal):
     def start(self):
         try:
             hfov = self.form.hfov()
-            name = self.kept or subjects.take_name(self.form.kind(), self.form.time())
+            name = self.kept or subjects.take_name(self.folder, self.form.kind())
         except ValueError as err:
             self.error.config(text=str(err))
             return

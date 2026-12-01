@@ -3,15 +3,16 @@ interface/plot_process.py
 
 The plots of the ticked signals, without a window:
 
-    SignalFigure  the matplotlib figure, on the Live and the Replay tab
+    SignalFigure  the matplotlib figure, for the Live and the Replay tab
     Pose          what it needs of a PoseResult
-    serve         draws the Live tab's figure in a process of its own
+    serve         draws it in a process of its own
 
-A full redraw takes 50 to 100 ms, which would hold up the Live tab. So serve() is run by
-lib.worker.spawn, and interface/playback.py (LivePlot) talks to it. Nothing here may
+A full redraw takes 50 to 100 ms, which would hold up the main window. So serve() is run
+by lib.worker.spawn, and interface/playback.py (PlotWindow) talks to it. Nothing here may
 import Tkinter or the pose models.
 """
 
+import math
 from typing import NamedTuple
 
 import numpy as np
@@ -56,6 +57,12 @@ class SignalFigure:
         self.span = None      # (first, last) time of a whole take, None: a rolling window
         self.clear(0.0, "m")
 
+    def show_take(self, history, unit: str):
+        """Show a whole take: its poses as a lib.signals.History, from t = 0."""
+        self.clear(0.0, unit)
+        self.history = history
+        self.span = (float(history.t[0]), float(history.t[-1]))
+
     def clear(self, t_origin: float, unit: str):
         """Drop all samples; times are shown relative to t_origin, positions in unit."""
         self.t_origin, self.unit = t_origin, unit
@@ -74,10 +81,13 @@ class SignalFigure:
             self.fig.clear()
             self.axes = {}
             if quantities:
-                axes = self.fig.subplots(1, len(quantities), squeeze=False)[0]
+                columns = min(len(quantities), C.PLOT_COLUMNS)
+                rows = math.ceil(len(quantities) / columns)
+                axes = self.fig.subplots(rows, columns, squeeze=False).ravel()
                 self.axes = dict(zip(quantities, axes))
-                self.fig.subplots_adjust(left=0.05, right=0.99, bottom=0.2, top=0.88,
-                                         wspace=0.3)
+                for ax in axes[len(quantities):]:
+                    ax.remove()
+                self._arrange()
             else:
                 self.fig.text(0.5, 0.5, "Tick signals to plot them", ha="center",
                               va="center", fontsize=10)
@@ -149,13 +159,38 @@ class SignalFigure:
     def resize(self, w: int, h: int):
         """In pixels."""
         self.fig.set_size_inches(w / self.fig.dpi, h / self.fig.dpi)
+        self._arrange()
+
+    def _arrange(self):
+        """Put the subplots in a grid that fills the figure, with margins for the texts."""
+        if not self.axes:
+            return
+        columns = min(len(self.axes), C.PLOT_COLUMNS)
+        rows = math.ceil(len(self.axes) / columns)
+        w, h = self.fig.get_size_inches()
+        left, right, below, above = C.PLOT_MARGINS_IN
+        wide, high = w / columns, h / rows      # of a cell, inches
+        for k, ax in enumerate(self.axes.values()):
+            row, column = divmod(k, columns)
+            ax.set_position([(column * wide + left) / w, ((rows - 1 - row) * high + below) / h,
+                             max(wide - left - right, 0.1) / w,
+                             max(high - below - above, 0.1) / h])
+
+    def boxes(self):
+        """(left, top, right, bottom) of each subplot of a whole take, in pixels."""
+        if self.span is None:
+            return []
+        height = self.fig.bbox.height
+        return [(b.x0, height - b.y1, b.x1, height - b.y0)
+                for b in (ax.bbox for ax in self.axes.values())]
 
 
 def serve(conn):
     """
     Draw the figure for the process at the other end. It sends lists of (method name,
     arguments), of a SignalFigure or "settings" with a settings.snapshot(), and gets
-    back (width, height) and the image as RGB bytes, or a text: what went wrong.
+    back (width, height), SignalFigure.boxes() and the first and last time shown, and then
+    the image as RGB bytes; or a text: what went wrong.
     """
     figure = SignalFigure()
     canvas = FigureCanvasAgg(figure.fig)
@@ -173,5 +208,5 @@ def serve(conn):
         except Exception as err:     # told, so that the window can show it
             conn.send(str(err) or type(err).__name__)
             return
-        conn.send((image.shape[1], image.shape[0]))
+        conn.send(((image.shape[1], image.shape[0]), figure.boxes(), figure.span))
         conn.send_bytes(image.tobytes())

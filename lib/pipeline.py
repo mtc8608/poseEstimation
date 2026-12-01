@@ -25,7 +25,6 @@ import threading
 import time
 from collections import deque
 from dataclasses import dataclass
-from datetime import datetime
 from pathlib import Path
 
 import cv2
@@ -401,7 +400,7 @@ class _Files:
     def __init__(self, take: Take, image):
         self.take = take
         h, w = image.shape[:2]
-        stem = take_name(take.kind, datetime.now())
+        stem = take_name(take.folder, take.kind)
         path = take.folder / f"{stem}.csv"
         self._csvs = TakeWriter(path, take.folder / f"{stem}{C.RAW_CSV_SUFFIX}",
                                 "x")      # never over an existing take
