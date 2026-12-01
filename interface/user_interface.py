@@ -18,11 +18,11 @@ model, and below it four tabs. Live:
     |  fps, delay, inference time, recording time, file name    |  status
     +-----------------------------------------------------------+
 
-Replay: plays a video file back and forth, see interface/replay_tab.py.
-Cut: breaks a long video down into takes, see interface/cut_tab.py.
+Replay: plays a video file back and forth, see interface/tabs/replay_tab.py.
+Cut: breaks a long video down into takes, see interface/tabs/cut_tab.py.
 Individuals: the people who are recorded, their data and their takes, see
-interface/subjects_tab.py. Play there opens a take on the Replay tab, as its tree of videos does.
-Import there makes a take of a video file (lib/importing.py), with constants.CALIB_MODEL
+interface/tabs/subjects_tab.py. Play there opens a take on the Replay tab, as its tree of videos does.
+Import there makes a take of a video file (lib/modeling/importing.py), with constants.CALIB_MODEL
 for a calibration and the selected model for a pose take. Export there writes copies
 of takes' videos to constants.EXPORTS_DIR.
 Leaving the Live tab releases the camera, returning opens it again; leaving the Replay
@@ -70,7 +70,7 @@ What each control does
     Show skeleton        show or hide the skeleton. The model keeps running
                          and recording either way.
     Show corrected       show or hide the skeleton corrected by the individual's
-                         fitted body model (lib.kinematics.PoseSolver, with
+                         fitted body model (lib.modeling.kinematics.PoseSolver, with
                          inertia between frames), in
                          constants.COLOUR_CORRECTED, with thinner lines on top.
                          The pose is corrected whenever it can be, for the plots;
@@ -79,7 +79,7 @@ What each control does
                          grey with the 2D models; the status line says why.
 
 Signals and plots
-    A signal (lib/signals.py) is a point's x, y, z or speed, the angle at a joint, or
+    A signal (lib/ui/signals.py) is a point's x, y, z or speed, the angle at a joint, or
     a joint angle of the body model. Each can be plotted as original (thick, lighter
     shade) and as corrected (thin, full colour, on top); the body model's joint angles
     only as corrected.
@@ -90,29 +90,29 @@ Signals and plots
     MediaPipe's. Angles are unsigned, 180 deg = straight. Speed is the frame-to-frame
     speed, EMA-smoothed. Points below constants.SIGNAL_SCORE_THRESHOLD are a gap in
     the original's curve; the corrected one goes on.
-    The plots are in a window of their own (interface/playback.py), where the user arranges
+    The plots are in a window of their own (interface/components/playback.py), where the user arranges
     them, over time or against a signal; the layouts are kept in plots.json. It
     shows what belongs to the tab: the live curves, or the take open on Replay; nothing on
     the other tabs. Live collects poses for it only while it is open.
     The signals of the trails and of the table of numbers, both on Replay, are ticked in
-    another window (interface/signals_window.py) and kept in settings.json.
+    another window (interface/components/signals_window.py) and kept in settings.json.
     The plots scroll live over the last constants.PLOT_WINDOW_S seconds. When a
     take starts they restart at t = 0 (the CSV's t_s); when it ends they freeze
     on the take until Capture is used again.
 
 All the pose work lives in the lib/ folder, all fixed values in constants.py, the
-Settings window in interface/settings_window.py, the Replay, Cut and Individuals tabs in
-interface/replay_tab.py, interface/cut_tab.py and interface/subjects_tab.py; this file only builds the main
+Settings window in interface/components/settings_window.py, the Replay, Cut and Individuals tabs in
+interface/tabs/replay_tab.py, interface/tabs/cut_tab.py and interface/tabs/subjects_tab.py; this file only builds the main
 window and calls them.
 
 How the work is shared out
     Tkinter must be driven from one thread, its "main loop", so that thread only shows
     things. The camera, the pose model, the body model's inverse kinematics and the
-    recorder have a thread each (lib/pipeline.py). _tick(), scheduled with root.after(),
+    recorder have a thread each (interface/processes/pipeline.py). _tick(), scheduled with root.after(),
     asks for their results, plots the new poses and shows the newest frame. Frames that
     the model cannot keep up with are dropped, except during a take, where all are kept;
     the picture may then lag. The plots are drawn in another process (PlotWindow), and so
-    are long jobs of the other tabs done (lib/worker.py).
+    are long jobs of the other tabs done (lib/common/worker.py).
     The status line shows the camera's and the shown frame rate, the delay from reading
     a frame to showing it, and how many frames were dropped.
 """
@@ -127,17 +127,20 @@ import cv2                      # flipping, the countdown digit
 
 import constants as C
 import settings
-from lib import kinematics, layouts, subjects
-from lib.models import load_model
-from lib.pipeline import Config, Pipeline, Take
-from lib.utils import Ema, draw_poses, open_camera, put_label
-from lib.worker import Worker
-from interface.cut_tab import CutTab
-from interface.playback import PlotWindow
-from interface.replay_tab import ReplayTab
-from interface.settings_window import SettingsWindow
-from interface.subjects_tab import CapturePrompt, SubjectsTab
-from interface.widgets import ViewCard, show_image
+from lib.modeling import kinematics, subjects
+from lib.modeling.models import load_model
+from lib.ui import layouts
+from interface.processes.pipeline import Config, Pipeline, Take
+from lib.common.camera import open_camera
+from lib.common.drawing import draw_poses, put_label
+from lib.common.smoothing import Ema
+from lib.common.worker import Worker
+from interface.tabs.cut_tab import CutTab
+from interface.components.playback import PlotWindow
+from interface.tabs.replay_tab import ReplayTab
+from interface.components.settings_window import SettingsWindow
+from interface.tabs.subjects_tab import CapturePrompt, SubjectsTab
+from interface.components.widgets import ViewCard, show_image
 
 
 class PoseApp:
@@ -164,7 +167,7 @@ class PoseApp:
         self.t_prev = None          # time the previous frame was shown, for fps
         self.tick_count = 0         # poses plotted, paces the plot redraws
 
-        # The take asked for, see lib/pipeline.py; its state is None, "countdown",
+        # The take asked for, see interface/processes/pipeline.py; its state is None, "countdown",
         # "recording" or "saving" (no more frames, but not all are written).
         self.take = None
         self.take_state = None
@@ -469,8 +472,8 @@ class PoseApp:
         self.replay.open(path)
 
     def import_take(self, person, path: Path, name: str, hfov_deg: float, clip=None):
-        """Steps that make a take of a video file, see lib/importing.py."""
-        return self.worker.run("lib.importing:import_take", person.folder, path, name,
+        """Steps that make a take of a video file, see lib/modeling/importing.py."""
+        return self.worker.run("lib.modeling.importing:import_take", person.folder, path, name,
                                hfov_deg, self.model_key, clip)
 
     def _people_changed(self):

@@ -24,7 +24,7 @@ Long phone videos hold many poses. The Cut tab breaks them into ordinary takes o
 - Agents were planned for the waves, but launching them was blocked; done in one session.
 
 ## As built
-- `lib/values.py`, `utils.TakeWriter`, `raw_rows`, `cell`, `scaled`, `draw_poses`; `video.open_capture`, `frame_step`; `interface/widgets.py`; `interface/video_tab.py`; `interface/cut_tab.py`.
+- `lib/common/values.py`, `lib/common/take_csv.py` (`TakeWriter`, `raw_rows`, `cell`), `worker.scaled`, `drawing.draw_poses`; `video.open_capture`, `frame_step`; `interface/components/widgets.py`; `interface/tabs/video_tab.py`; `interface/tabs/cut_tab.py`.
 - `open_take` without a model key gives the video only. `video.frames` and `convert` take `first` and `last`; while skipping, `frames` yields a frame of None now and then, so a cancel stays quick.
 - Cut refuses a video in an individual's folder: webcam takes have true times only in their CSV.
 - Note is off for a take without a pose CSV: an info file alone would block its in-place import.

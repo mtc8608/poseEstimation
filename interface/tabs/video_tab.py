@@ -1,0 +1,379 @@
+"""
+interface/tabs/video_tab.py
+
+What the tabs that play a video share:
+
+    Timeline  a bar that says which frame is shown; it can also show a chosen range and chunks
+    VideoTab  opens a video (lib.modeling.replay.open_take, in another process), plays it and shows any frame
+
+Playing follows the video's own time and skips frames when the display cannot keep up.
+The video is not mirrored.
+"""
+
+import time
+import tkinter as tk
+from pathlib import Path
+from tkinter import filedialog
+
+import cv2
+import numpy as np
+
+import constants as C
+from interface.components.widgets import ProgressWindow, show_image, video_types
+
+
+class Timeline:
+    """
+    on_seek(frame) is called by a click or drag, on_step(frames) by the wheel. With
+    on_range(first, last) there are handles at the ends of the range; with on_pick(key)
+    a strip below shows the chunks, and a click on one picks it.
+    """
+
+    def __init__(self, parent, on_seek, on_step, on_range=None, on_pick=None):
+        self.on_seek, self.on_range, self.on_pick = on_seek, on_range, on_pick
+        self.length = 0           # frames; 0: nothing is open
+        self.index = 0            # frame shown
+        self.range = None         # (first, last), or None
+        self.chunks = {}          # key -> (first, last, colour)
+        self._drag = None         # what the mouse holds: "seek", 0 or 1 (an end of the range)
+        self._cursor = None       # its canvas item
+        height = C.TIMELINE_HEIGHT_PX + (C.TIMELINE_CHUNKS_PX if on_pick else 0)
+        self.canvas = tk.Canvas(parent, height=height, highlightthickness=0)
+        self.canvas.bind("<Configure>", lambda _e: self.redraw())
+        self.canvas.bind("<Button-1>", self._pressed)
+        self.canvas.bind("<B1-Motion>", self._dragged)
+        for event, step in (("<Button-4>", -1), ("<Button-5>", 1)):
+            self.canvas.bind(event, lambda _e, n=step: on_step(n * C.TIMELINE_WHEEL_FRAMES))
+        self.canvas.bind("<MouseWheel>", lambda e: on_step(
+            C.TIMELINE_WHEEL_FRAMES * (-1 if e.delta > 0 else 1)))
+
+    def set_length(self, frames: int):
+        """Another video, without range and chunks."""
+        self.length, self.index, self.range, self.chunks = frames, 0, None, {}
+        self.redraw()
+
+    def set_cursor(self, index: int):
+        self.index = index
+        if self._cursor is not None:
+            x = self._x(index)
+            self.canvas.coords(self._cursor, x, 0, x, C.TIMELINE_HEIGHT_PX)
+
+    def set_range(self, span):
+        self.range = span
+        self.redraw()
+
+    def set_chunks(self, chunks: dict):
+        self.chunks = chunks
+        self.redraw()
+
+    def _x(self, frame) -> float:
+        """Where a frame is, in pixels."""
+        pad = C.TIMELINE_HANDLE_PX
+        wide = max(1, self.canvas.winfo_width() - 2 * pad)
+        return pad + wide * frame / max(1, self.length - 1)
+
+    def _frame(self, x) -> int:
+        pad = C.TIMELINE_HANDLE_PX
+        wide = max(1, self.canvas.winfo_width() - 2 * pad)
+        at = round((x - pad) / wide * (self.length - 1))
+        return min(max(at, 0), self.length - 1)
+
+    def redraw(self):
+        canvas, h = self.canvas, C.TIMELINE_HEIGHT_PX
+        canvas.delete("all")
+        self._cursor = None
+        middle = h / 2
+        canvas.create_line(self._x(0), middle, canvas.winfo_width() - C.TIMELINE_HANDLE_PX,
+                           middle, width=C.TIMELINE_BAR_PX, fill=C.TIMELINE_BAR_COLOUR)
+        if not self.length:
+            return
+        for first, last, colour in self.chunks.values():
+            canvas.create_rectangle(self._x(first), h + 1, self._x(last),
+                                    h + C.TIMELINE_CHUNKS_PX - 1, fill=colour)
+        if self.range is not None:
+            first, last = map(self._x, self.range)
+            canvas.create_rectangle(first, middle - C.TIMELINE_BAR_PX, last,
+                                    middle + C.TIMELINE_BAR_PX, width=0,
+                                    fill=C.TIMELINE_RANGE_COLOUR)
+            for x, side in ((first, -1), (last, 1)):      # outside the range
+                canvas.create_rectangle(x, 1, x + side * C.TIMELINE_HANDLE_PX, h - 1,
+                                        fill=C.TIMELINE_RANGE_COLOUR)
+        self._cursor = canvas.create_line(0, 0, 0, h, width=2, fill=C.PLOT_CURSOR_COLOUR)
+        self.set_cursor(self.index)
+
+    def _pressed(self, event):
+        self._drag = None
+        if not self.length:
+            return
+        if event.y > C.TIMELINE_HEIGHT_PX:
+            hits = [key for key, (first, last, _) in self.chunks.items()
+                    if self._x(first) <= event.x <= self._x(last)]
+            if hits:
+                self.on_pick(hits[-1])      # the one on top
+            return
+        self._drag = "seek"
+        if self.range is not None and self.on_range is not None:
+            for end, side in ((0, -1), (1, 1)):
+                away = side * (event.x - self._x(self.range[end]))
+                if 0 <= away <= C.TIMELINE_HANDLE_PX:
+                    self._drag = end
+        self._dragged(event)
+
+    def _dragged(self, event):
+        if self._drag is None or not self.length:
+            return
+        at = self._frame(event.x)
+        if self._drag != "seek":
+            ends = list(self.range)
+            ends[self._drag] = at
+            if ends[0] >= ends[1]:
+                return
+            self.set_range(tuple(ends))
+            self.on_range(*ends)
+        self.on_seek(at)
+
+
+class VideoTab:
+    """
+    The base of the tabs. They place video and timeline, and fill in what follows
+    "Hooks". worker: the lib.common.worker.Worker that opens videos.
+    """
+
+    def __init__(self, parent, worker, on_range=None, on_pick=None):
+        self.worker = worker
+        self.take = None          # ReplayTake, or None before the first
+        self.index = 0            # frame shown
+        self.playing = False
+        self.speed = 1.0          # seconds of the video per second
+        self.closed = False
+        self._job = None          # scheduled _tick
+        self._start = None        # perf_counter time that the take's t = 0 counts from while playing
+        self._last = None         # frame at which to stop playing, None: the end
+        self._steps = None        # generator of a job that is running
+        self._photo = None        # keeps the image shown alive
+
+        pad = C.UI_PADDING
+        self.frame = tk.Frame(parent)
+        self.main = self._main_frame()
+        self.controls = tk.Frame(self._controls_parent())
+        self.controls.pack(side=tk.TOP, fill=tk.X, padx=pad, pady=pad)
+        self._load_button()
+        self.transport = []       # the buttons that need a take
+        for text, command in (("|<", lambda: self.go(0)), ("<", lambda: self.step(-1)),
+                              ("Play", self.toggle_play), (">", lambda: self.step(1)),
+                              (">|", lambda: self.go(len(self.take.times) - 1))):
+            button = tk.Button(self.controls, text=text, width=6 if text == "Play" else 3,
+                               command=command)
+            button.pack(side=tk.LEFT)
+            self.transport.append(button)
+            if text == "Play":
+                self.btn_play = button
+        self.time_label = tk.Label(self.controls, width=18, font=("monospace", 10))
+        self.time_label.pack(side=tk.RIGHT, padx=pad)
+        self.timeline = Timeline(self.main, self._sought, self.step, on_range, on_pick)
+
+    def _main_frame(self):
+        """The frame that everything but what is beside it is in."""
+        return self.frame
+
+    def _controls_parent(self):
+        """The frame that the controls are in."""
+        return self.main
+
+    def _load_button(self):
+        tk.Button(self.controls, text="Load", width=14, command=self.load_file) \
+            .pack(side=tk.LEFT, padx=C.UI_PADDING)
+
+    def _video_label(self, parent):
+        """The label the video is shown in."""
+        self.video = tk.Label(parent, text="No video", bg="black", fg="white",
+                              width=80, height=24)
+        return self.video
+
+    def _status_label(self):
+        pad = C.UI_PADDING
+        self.status = tk.Label(self.main, anchor="w", font=("monospace", 10))
+        self.status.pack(side=tk.TOP, fill=tk.X, padx=pad, pady=(0, pad))
+
+    def _sync(self):
+        """Set the widgets from the current state, in one place."""
+        for button in self.transport:
+            button.config(state=tk.NORMAL if self.take else tk.DISABLED)
+        self.btn_play.config(text="Pause" if self.playing else "Play")
+
+    def say(self, text: str):
+        self.status.config(text=text)
+
+    # ------------------------------------------------------------------
+    # Hooks
+    # ------------------------------------------------------------------
+    def _start_dir(self):
+        """The folder that Load begins in."""
+        return C.RECORDINGS_DIR
+
+    def _arguments(self, path: Path):
+        """What lib.modeling.replay.open_take needs besides the path; ValueError: do not open it."""
+        return ()
+
+    def _opened(self):
+        """Another take is open."""
+
+    def _draw(self, img, index: int):
+        """Draw on a frame, at its full size."""
+
+    def _draw_text(self, img):
+        """Write on a frame, at the size it is shown."""
+
+    def _shown(self, index: int):
+        """A frame has been shown."""
+
+    def _at_end(self, now: float):
+        """Playing is at its last frame, now seconds into the take; called until it stops."""
+        self.pause()
+
+    # ------------------------------------------------------------------
+    # Opening
+    # ------------------------------------------------------------------
+    def load_file(self):
+        """Pick a video and open it; cancelling the dialog changes nothing."""
+        self.pause()
+        path = filedialog.askopenfilename(
+            parent=self.frame, title="Load video", initialdir=self._start_dir(),
+            filetypes=[*video_types(), ("All files", "*")])
+        if path:
+            self.open(Path(path))
+
+    def open(self, path: Path):
+        """Open a video in a progress window; if it fails the old one stays."""
+        if self._steps is not None or self.closed:
+            return
+        self.pause()
+        try:
+            arguments = self._arguments(path)
+        except ValueError as err:
+            self.say(f"Not opened: {err}")
+            return
+        take = self._run(f"Opening {path.name}", self.worker.run(
+            "lib.modeling.replay:open_take", path, *arguments))
+        if take is None:
+            if not self.closed:
+                self.say(f"Not opened: {path.name}   {self.worker.note}")
+            return
+        if self.closed:
+            take.close()
+            return
+        if self.take is not None:
+            self.take.close()
+        self.take, self.index = take, 0
+        self.timeline.set_length(len(take.times))
+        self._opened()
+        self.go(0)
+
+    def _run(self, title, steps):
+        """What steps return, None if they failed or were cancelled."""
+        self._steps = steps
+        try:
+            return ProgressWindow(self.frame, title, steps).result
+        except tk.TclError:
+            if not self.closed:      # the program is not being closed
+                raise
+            return None
+        finally:
+            steps.close()
+            self._steps = None
+
+    # ------------------------------------------------------------------
+    # Playing
+    # ------------------------------------------------------------------
+    def toggle_play(self):
+        if self.playing:
+            self.pause()
+        elif self.take is not None:
+            if self.index >= len(self.take.times) - 1:
+                self.go(0)
+            self._play()
+
+    def _play(self, last=None):
+        """Play from the frame shown to the last one, or the end."""
+        self.playing, self._last = True, last
+        self._start = time.perf_counter() - self.take.times[self.index] / self.speed
+        self._sync()
+        self._tick()
+
+    def pause(self):
+        self.playing = False
+        if self._job is not None:
+            self.frame.after_cancel(self._job)
+            self._job = None
+        self._sync()
+
+    def set_speed(self, speed: float):
+        """Play at this speed, from where it is now."""
+        if self.playing:
+            now = time.perf_counter()
+            self._start = now - (now - self._start) * self.speed / speed
+        self.speed = speed
+
+    def _tick(self):
+        """Show the frame that is due."""
+        self._job = None
+        times = self.take.times
+        last = len(times) - 1 if self._last is None else self._last
+        now = (time.perf_counter() - self._start) * self.speed
+        due = min(max(0, int(np.searchsorted(times, now, side="right")) - 1), last)
+        if due != self.index:
+            self._show(due)
+        if self.playing and due >= last:
+            self._at_end(now)
+        if self.playing:         # _show pauses when a frame cannot be read
+            self._job = self.frame.after(C.UI_TICK_MS, self._tick)
+
+    def go(self, index: int):
+        """Stop playing and show a frame, the nearest one there is."""
+        if self.take is None:
+            return
+        self.pause()
+        self._show(min(max(index, 0), len(self.take.times) - 1))
+
+    def step(self, frames: int):
+        self.go(self.index + frames)
+
+    def _sought(self, index: int):
+        if index != self.index:
+            self.go(index)
+
+    def refresh(self):
+        if self.take is not None:
+            self._show(self.index)
+
+    # ------------------------------------------------------------------
+    # Showing
+    # ------------------------------------------------------------------
+    def _show(self, index: int):
+        take = self.take
+        try:
+            img = take.reader.frame(index).copy()
+        except ValueError as err:
+            self.playing = False
+            self._sync()
+            self.say(str(err))
+            return
+        self.index = index
+        self._draw(img, index)
+        scale = min(1.0, C.REPLAY_VIDEO_SIZE[0] / take.w, C.REPLAY_VIDEO_SIZE[1] / take.h)
+        if scale < 1:
+            img = cv2.resize(img, None, fx=scale, fy=scale, interpolation=cv2.INTER_AREA)
+        self._draw_text(img)
+        self._photo = show_image(self.video, img)
+        self.timeline.set_cursor(index)
+        self.time_label.config(text=f"{take.times[index]:6.2f} / {take.times[-1]:.2f} s")
+        self._shown(index)
+
+    def close(self):
+        """The program is being closed."""
+        self.closed = True
+        self.pause()
+        if self._steps is not None:
+            self._steps.close()
+        if self.take is not None:
+            self.take.close()

@@ -37,7 +37,7 @@ paths:
   point below `C.SIGNAL_SCORE_THRESHOLD` is NaN (a gap in plots). Corrected points all
   have score 1.
 - **Angles** at a joint are unsigned with 180 = straight, so flexion = 180 - angle. The
-  body model's joint angles (`state`) are signed, see `lib/kinematics.py`.
+  body model's joint angles (`state`) are signed, see `lib/modeling/kinematics.py`.
 - **Speed** smoothing restarts after a gap and across a source or model switch, also of
   the body model.
 - **Draw on copies.** The original frame is recorded and must not be modified.

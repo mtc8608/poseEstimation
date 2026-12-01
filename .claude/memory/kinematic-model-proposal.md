@@ -14,7 +14,7 @@ Gaps in the doc:
 - Its twist section needs pronation and tibial rotation, which Layer 2 has no DOF for. The columns reserve `forearm_twist`, held at zero since 2026-11-30 ([[calibration-plan]]), but nothing for tibial rotation.
 - The mu term is missing from the delta-q formula.
 - Pelvis and spine are not MediaPipe landmarks.
-- It weights by presence, which `lib/models.py` discards.
+- It weights by presence, which `lib/modeling/models.py` discards.
 - Hip-centred world data cannot observe root translation.
 - It implies MoveNet gives 3D.
 

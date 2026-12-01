@@ -7,17 +7,17 @@ metadata:
 
 Status (2026-12-01): all coded and tested under Xvfb with a simulated camera; the user's check is pending. Not committed. Measured with the Squat layout: playback of a 113 s take 30.1 fps (worst gap 38 ms) with the window closed, at the start size and at 1920 x 1080; Live 30.0 fps, none dropped, window closed or open. A drawing takes 0.3 to 0.5 s in its own process, so Live's plots lag by that.
 
-As built, where it differs from the text below: `yaw_text` and `yaw_lines` are in `lib/kinematics.py` (`utils.py` cannot import it); `SignalsWindow` also takes `on_opened`; the buttons of the cells are hidden beside a text (no video, other tabs), the toolbar is not; a file's grid over `C.LAYOUT_CELLS_MAX` is left out; `has_original` and its curves are handled by `layouts.versions`; trails also mark the joint of a ticked angle, as before. Yaw found: Rotating_001 median 4.8 original, 30.4 corrected.
+As built, where it differs from the text below: `yaw_text` and `yaw_lines` are in `lib/modeling/kinematics.py` (`lib/common/drawing.py` cannot import it); `SignalsWindow` also takes `on_opened`; the buttons of the cells are hidden beside a text (no video, other tabs), the toolbar is not; a file's grid over `C.LAYOUT_CELLS_MAX` is left out; `has_original` and its curves are handled by `layouts.versions`; trails also mark the joint of a ticked angle, as before. Yaw found: Rotating_001 median 4.8 original, 30.4 corrected.
 
  Builds on [[plots-window-plan]], whose work is not committed yet. Related: [[live-signals-plan]], [[correction-panel-plan]], [[always-use-main]].
 
-Added on the user's request (2026-12-01): a Style button with a pop-up (`interface/style_window.py`, `lib/plot_style.py`; every change counts at once, saved in `plots.json` for all layouts), text doubled (titles 22, labels 20, numbers and legend 18 px), margins that grow with the text, and a Legend button next to Edit. Legends start hidden; a `plots.json` without a style has all of its legends hidden when loaded. Titles and labels too long for their place get smaller. The original's lighter shade is towards the background's colour.
+Added on the user's request (2026-12-01): a Style button with a pop-up (`interface/components/style_window.py`, `lib/ui/plot_style.py`; every change counts at once, saved in `plots.json` for all layouts), text doubled (titles 22, labels 20, numbers and legend 18 px), margins that grow with the text, and a Legend button next to Edit. Legends start hidden; a `plots.json` without a style has all of its legends hidden when loaded. Titles and labels too long for their place get smaller. The original's lighter shade is towards the background's colour.
 
 > **For agentic workers:** use superpowers:executing-plans or superpowers:subagent-driven-development, task by task. Steps use `- [ ]`.
 
 **Goal:** the user arranges plots in a grid, each over time or x against y, and edits them in pop-ups; the picker and the numbers table move to a window; the video shows how far the body is turned from the camera.
 
-**Architecture:** `lib/layouts.py` holds and checks layouts. `PlotWindow` gets a toolbar and buttons per cell, changes the layout and sends it to `SignalFigure` in its process, which draws it and answers where the cursors go. The Signals window belongs to Replay.
+**Architecture:** `lib/ui/layouts.py` holds and checks layouts. `PlotWindow` gets a toolbar and buttons per cell, changes the layout and sends it to `SignalFigure` in its process, which draws it and answers where the cursors go. The Signals window belongs to Replay.
 
 **Stack:** Tkinter, matplotlib Agg, NumPy. Nothing new to install.
 
@@ -63,20 +63,20 @@ The table seemed stuck: it has 5 rows, 2 of them headers, no scrolling, and prin
 
 # Known beforehand
 - [[pose-correction-problems]]: with today's fit the corrected torso is turned wrongly (Rotating_001: 35 degrees against MediaPipe's 3 when facing the camera). The body angle will show this; it is not a fault of task 6, and the two lines need not agree.
-- Work on that list may change `lib/kinematics.py` and `PoseSolver` at the same time: re-read the files before task 6.
+- Work on that list may change `lib/modeling/kinematics.py` and `PoseSolver` at the same time: re-read the files before task 6.
 
 # Tasks
 
 ## Task 1: Layouts
-Files: create `lib/layouts.py`; `constants.py`, `.gitignore` (`/plots.json`), `lib/signals.py`.
+Files: create `lib/ui/layouts.py`; `constants.py`, `.gitignore` (`/plots.json`), `lib/ui/signals.py`.
 
 Produces (all frozen dataclasses, picklable):
 - `Curve(x: str, y: str, version: str, axis: str, colour: str)`; `x` is `layouts.TIME = "t"` or a signal id; version `original|corrected|both`; axis `left|right`. `versions(curve) -> tuple[str, ...]`: without `"original"` if x or y has none.
 - `Plot(row, column, width, height, title, legend, curves: tuple)`; rows and columns from 1. `over_time -> bool`.
 - `Layout(rows, columns, plots: tuple, skipped: tuple = ())`: `at(row, column) -> Plot | None`, `free_cells()`, `put(plot, old=None) -> Layout` (ValueError: outside the grid, overlap, mixed time and signals, no curves), `without(plot)`, `resized(rows, columns)` drops plots that no longer fit whole, `lost(rows, columns) -> tuple`. At least 1 x 1.
 - `Layouts(current: str, layouts: dict, skipped: dict)`; names: not blank, unique (ValueError).
-- `load(path) -> (Layouts, list[str])` (problems; missing file: Squat and no problem), `save(path, layouts)`, `squat() -> Layout`. `read_json` and `write_json` of `lib/values.py`.
-- `C.PLOTS_FILE`. `lib/signals.py`: angle labels end in " angle"; `axis_label(ids, unit) -> str`: the quantity's text of today's `_set_titles` if all share it, else the units joined by ", ".
+- `load(path) -> (Layouts, list[str])` (problems; missing file: Squat and no problem), `save(path, layouts)`, `squat() -> Layout`. `read_json` and `write_json` of `lib/common/values.py`.
+- `C.PLOTS_FILE`. `lib/ui/signals.py`: angle labels end in " angle"; `axis_label(ids, unit) -> str`: the quantity's text of today's `_set_titles` if all share it, else the units joined by ", ".
 
 File form:
 ```json
@@ -100,7 +100,7 @@ Depth has y downwards: 0 is the knee level with the mid-hip. Sources and limits 
 - [ ] Code; tests pass.
 
 ## Task 2: Drawing a layout
-Files: `interface/plot_process.py`, `constants.py`.
+Files: `interface/processes/plot_process.py`, `constants.py`.
 - `SignalFigure.set_layout(layout: Layout)` replaces `set_selection`; `clear`, `show_take`, `add`, `resize`, `update` keep their signatures. `has_corrected` goes.
 - `marks() -> list`, replaces `boxes()`, empty without a whole take, called after the drawing: `("line", (left, top, right, bottom))` per time plot; `("dot", path, colour)` per drawn x-y curve, `path` (frames, 2) float32 in pixels, NaN where there is none.
 - `serve` answers `((w, h), marks, times)` then the bytes; `times` the take's (frames,) or None.
@@ -111,7 +111,7 @@ Files: `interface/plot_process.py`, `constants.py`.
 - [ ] Code; tests pass. Report drawing ms of Squat for the longest squat take and for a Live window of 10 s.
 
 ## Task 3: Cursors and layout in the window
-Files: `interface/playback.py`, `interface/user_interface.py`.
+Files: `interface/components/playback.py`, `interface/user_interface.py`.
 - `PlotWindow(parent, on_opened, on_closed, layouts, on_layouts)`: `on_layouts(layouts) -> str` saves and returns a problem or "". `set_selection` becomes the window's own `_set_layout`; a new process gets the layout first. `has_corrected` goes.
 - `set_cursor(t)`: line as now; dot (`C.PLOT_DOT_PX = 5`, the curve's colour, outline `C.PLOT_CURSOR_COLOUR`) at the last frame with time <= t, hidden where the path is NaN. Paths and `times` are those of the picture shown, replaced together.
 - A failed save shows its text in the window's toolbar.
@@ -119,7 +119,7 @@ Files: `interface/playback.py`, `interface/user_interface.py`.
 - [ ] Code; tests pass.
 
 ## Task 4: Editing
-Files: create `interface/plot_editor.py`; `interface/playback.py`, `constants.py`.
+Files: create `interface/components/plot_editor.py`; `interface/components/playback.py`, `constants.py`.
 - `PlotEditor(parent, layout, plot, row, column)`, a `Modal`; `.result` is the new `Plot` or None. `plot` None: a new one at row, column, with one time curve. Title, width, height, legend; per curve: x, y (Comboboxes of `Time` and the labels of `SIGNALS`; typing filters by part of the text), version, axis, colour (colorchooser), remove; `+ Curve` takes the next free palette colour. OK checks through `Layout.put`; what is wrong shows in `error_label` and the window stays.
 - Toolbar: layout Combobox; New, Rename, Copy, Delete (names asked with `simpledialog`, Delete asks first, greyed for the last one); `Rows - +`, `Columns - +` (- greyed at 1). New is an empty 2 x 2.
 - Over the picture, by `canvas.create_window`: `+ Add plot` in every free cell; `Edit` and `x` at the top right of every plot. `x` asks first. Buttons are placed from the cells, without waiting for the process, and hidden while a text is shown.
@@ -128,7 +128,7 @@ Files: create `interface/plot_editor.py`; `interface/playback.py`, `constants.py
 - [ ] Code; tests pass.
 
 ## Task 5: Signals window, Live and Replay
-Files: create `interface/signals_window.py`; `signal_picker.py`, `replay_tab.py`, `user_interface.py`, `widgets.py`, `settings.py` (docstring), `constants.py`.
+Files: create `interface/components/signals_window.py`; `signal_picker.py`, `replay_tab.py`, `user_interface.py`, `widgets.py`, `settings.py` (docstring), `constants.py`.
 - `SignalsWindow(parent, selection, on_change)`: `open()`, `close()`, `is_open`, `selection`, `set_available(corrected: bool)`, `show_numbers(rows)`, where `rows` is a list of (label, {version: summary or None}). Ordinary window like `PlotWindow`; picker above, `tk.Text` with a scrollbar that takes the rest. Replay makes the table's text there; nothing is summarised while it is closed.
 - `signal_picker.clean(selection) -> dict`, from the constructor; `SignalPicker.set_selection` goes.
 - `ViewCard(parent, on_plots, command=None, on_signals=None)`: the Signals button only with `on_signals`, so Replay only.
@@ -139,7 +139,7 @@ Files: create `interface/signals_window.py`; `signal_picker.py`, `replay_tab.py`
 - [ ] Code; tests pass.
 
 ## Task 6: Body angle
-Files: `lib/kinematics.py`, `lib/utils.py`, `replay_tab.py`, `user_interface.py`.
+Files: `lib/modeling/kinematics.py`, `lib/common/drawing.py`, `replay_tab.py`, `user_interface.py`.
 - `body_yaw(res: PoseResult | None) -> float | None`: degrees, positive to the person's left, 0 facing the camera, ±180 facing away. Sum of the unit vectors (dx, dz) of left minus right hip and left minus right shoulder, `atan2(dz, dx)`. None without metres, with one of the four below `C.SIGNAL_SCORE_THRESHOLD`, or a vector without length. It is against the camera's axis, not the line of sight, so a person at the image's edge differs by that angle.
 - `yaw_text(name, yaw) -> str`: `original 34° left`; 0 and 180 without a side; `original -`. OpenCV's font has no °, so the text says `34 deg left`.
 - `put_label(..., right=False)`: lines end at the image's right edge less `origin[0]`.

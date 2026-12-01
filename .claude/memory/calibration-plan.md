@@ -72,7 +72,7 @@ Work stays on `main` ([[always-use-main]]); no commits unless asked. Each stage 
 ## Stage 2: Model and fit
 **Dependencies:** `mujoco` and `mink`, installed into `.venv`, only after approval. There is no requirements file; ask before adding one. First check: import both, and run the existing app's models alongside them.
 
-**`lib/kinematics.py`** (new; no UI, no CSV writing)
+**`lib/modeling/kinematics.py`** (new; no UI, no CSV writing)
 - `build_model(lengths)`: MJCF via `MjSpec`. Free root at the pelvis; trunk and neck ball; per side shoulder ball, elbow hinge, forearm twist hinge, wrist 2 hinges, hip ball, knee hinge, ankle 2 hinges: 38 DOF, matching `C.STATE_COLUMNS`. Sites at the 18 points plus knuckles, heel and toe tip (forearm and foot twist).
 - `SwingTwistLimit(mink.Limit)` and a clamp after each step. Limits from constants with their reference-pack row ids; no limit where the pack has none (neck). Rows 856 and 128 are not used.
 - `ReprojectionTask(mink.Task)`: pixel error of the sites under the pinhole camera, weighted by visibility.
@@ -91,9 +91,9 @@ Work stays on `main` ([[always-use-main]]); no commits unless asked. Each stage 
 **Known limits:** camera tilt and body lean are inseparable from images alone. The fit assumes the person is upright on average in the first calibration take, so tilt is only as good as that. Trunk flexion and pelvic tilt stay inseparable. From P001 alone, depth, joint axes and twist rest on priors.
 
 **`subject.json`:** nested `kinematic_model`: `version`, `created`, `source_takes`, `camera_hfov_deg`, `height_cm` and `sex` used, `lengths_cm` and `sd_cm` (the ten fields plus torso, neck, head, hand and foot), `limits_deg`, `rms_px`. Older files also have `filled_fields`, see below. `version` increases by one at each Save. Joint limits are stored so that the model can be rebuilt from this file alone.
-- `lib/subjects.py`: `save_model(subject, model)`, through the existing `save`. Since 2026-11-29 (user decision) it no longer copies lengths into the `*_cm` fields: those hold tape measurements only. Copies made before, listed in `filled_fields` and unchanged since, are not shown and are cleared at the next model save.
+- `lib/modeling/subjects.py`: `save_model(subject, model)`, through the existing `save`. Since 2026-11-29 (user decision) it no longer copies lengths into the `*_cm` fields: those hold tape measurements only. Copies made before, listed in `filled_fields` and unchanged since, are not shown and are cleared at the next model save.
 
-**`interface/subjects_tab.py`:** "Fit model" button, enabled in view mode with an active person; state set in `_sync`. File dialog (multi-select, starts in the person's folder, filtered to `calib_*.csv`, raw files excluded). Result window: each length, SD, typed tape value and difference, rms in pixels; Save and Discard. Leaving the tab, or closing the window, cancels the fit.
+**`interface/tabs/subjects_tab.py`:** "Fit model" button, enabled in view mode with an active person; state set in `_sync`. File dialog (multi-select, starts in the person's folder, filtered to `calib_*.csv`, raw files excluded). Result window: each length, SD, typed tape value and difference, rms in pixels; Save and Discard. Leaving the tab, or closing the window, cancels the fit.
 
 **Constants and Settings:** `CAMERA_HFOV_DEG` (Settings, Camera), fit weights, frames per take, prior SDs.
 
@@ -102,10 +102,10 @@ Fit P001. The user enters height and sex, and measures 2-3 segments by tape. Rep
 
 ## Stage 3: Live IK
 - Measure first: mink solve time on P001's recorded frames, then the loop fps in the app. If MediaPipe plus IK does not hold the camera rate, stop and report.
-- `lib/kinematics.py`, `PoseSolver`: builds the model once per person, warm-starts from the previous frame, runs a fixed iteration cap. Same tasks as the fit; resets after a gap.
+- `lib/modeling/kinematics.py`, `PoseSolver`: builds the model once per person, warm-starts from the previous frame, runs a fixed iteration cap. Same tasks as the fit; resets after a gap.
 - `interface/user_interface.py`: solver made before the countdown, when the person has a model and MediaPipe is selected; stepped after inference during a pose take. A solver failure blanks that frame's cells and does not stop the take. Calibration takes and 2D models stay blank.
 - `constants.py`: append `model_version` to `POSE_CSV_HEADER`, after the state columns, so older columns keep their positions.
-- `lib/utils.py`, `write_pose_row`: optional `state` and `model_version`; blank by default. It stays the only writer of the pose CSV.
+- `lib/common/take_csv.py`, `write_pose_row`: optional `state` and `model_version`; blank by default. It stays the only writer of the pose CSV.
 - `.claude/rules/recording-csv.md`: state columns and the new one.
 
 ## Verification

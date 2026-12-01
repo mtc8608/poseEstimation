@@ -7,7 +7,7 @@ metadata:
 
 Status (2026-11-29): step 0 done (P003's CSVs written and checked). Steps 1 to 4 coded and tested with temporary folders, and the windows driven by script without the webcam. Pending: the user's check of the real windows and of an export sent through WhatsApp. PyAV 19.0.2 installed with `uv pip install -p .venv/bin/python av` (the venv has no pip).
 
-Changes after approval, by the user: Convert became Export, a window with a format choice; a video already in that format is copied unchanged; optional second video with the skeleton from the take's CSV (unmirrored, no label). `lib.subjects` has `info_text` instead of `save_info`, as `import_take` writes the file under a temporary name.
+Changes after approval, by the user: Convert became Export, a window with a format choice; a video already in that format is copied unchanged; optional second video with the skeleton from the take's CSV (unmirrored, no label). `lib.modeling.subjects` has `info_text` instead of `save_info`, as `import_take` writes the file under a temporary name.
 
 Open: exports keep the file's own times, so webcam takes (nominal 30 fps, often about 20 real) play too fast when exported. Related: [[calibration-plan]], [[skeleton-and-recordings]].
 
@@ -20,8 +20,8 @@ Webcam takes are MPEG-4 Part 2 (`mp4v`), which WhatsApp does not accept; a Conve
 button makes copies in the other format. P003 exists and has
 `calib_20261129_154615.mp4` (H.264, 464x832, 342 frames, 11.4 s) without CSVs.
 
-Work on `main`; no commits. Another session edited `lib/subjects.py` and
-`interface/subjects_tab.py` today: re-read before each edit; stop and ask if they
+Work on `main`; no commits. Another session edited `lib/modeling/subjects.py` and
+`interface/tabs/subjects_tab.py` today: re-read before each edit; stop and ask if they
 are still changing.
 
 ## Decided by the user
@@ -61,13 +61,13 @@ Ask before `pip install av` into `.venv`. First check: it imports next to OpenCV
 MediaPipe, LiteRT and MuJoCo, and has `libx264` and `mpeg4`. If not, stop and ask.
 
 ## Step 2: lib (no UI)
-- `lib/video.py` (new): `codec(path)`; `convert(src, dst, codec)`, a generator
+- `lib/modeling/video.py` (new): `codec(path)`; `convert(src, dst, codec)`, a generator
   yielding progress. One output frame per decoded frame, `yuv420p`, source
   timestamps kept, rotation applied, odd sizes padded to even. Counts frames in
   and out; a mismatch is an error.
-- `lib/subjects.py`: `info`, `save_info` for `<stem>_info.json`
+- `lib/modeling/subjects.py`: `info`, `save_info` for `<stem>_info.json`
   (`camera_hfov_deg`, `source_file`); `take_files` includes it so Delete removes it.
-- `lib/kinematics.py`: `Take` gets `hfov_deg` (None: use `C.CAMERA_HFOV_DEG`), so
+- `lib/modeling/kinematics.py`: `Take` gets `hfov_deg` (None: use `C.CAMERA_HFOV_DEG`), so
   takes from different cameras fit together. `_Fit` uses it per take. The model block
   records the angle per take as `take_hfov_deg`; `camera_hfov_deg` stays, as the
   global fallback. FitWindow shows the angle of each take.
@@ -75,7 +75,7 @@ MediaPipe, LiteRT and MuJoCo, and has `libx264` and `mpeg4`. If not, stop and as
   types. `settings.py`: `EXPORTS_DIR` folder field. `.gitignore`: `/exports/`.
 
 ## Step 3: UI
-- `interface/subjects_tab.py`: Import and Convert beside Play and Delete, states in
+- `interface/tabs/subjects_tab.py`: Import and Convert beside Play and Delete, states in
   `_sync` (Import: active, readable person in view mode; Convert: takes selected).
   `ImportPrompt` (kind, time, FOV) and `ProgressWindow`, following `FitWindow`:
   modal, generator stepped with `after`, cancellable. Convert picks the direction

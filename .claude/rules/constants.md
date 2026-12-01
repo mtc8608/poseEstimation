@@ -19,12 +19,12 @@ It only defines values; its last line overlays `settings.json` on them.
   second mechanism (env var, module global, config file). `settings.json` also keeps the
   ticked signals (`settings.save_plot_signals`), which override nothing; nor does `plots.json`
   (`C.PLOTS_FILE`), the layouts of the plots and their style, whose start values are `C.PLOT_STYLE`, written only
-  by `lib.layouts.save`.
+  by `lib.ui.layouts.save`.
 - **Other processes** get the values in use by `settings.snapshot()` and `settings.apply()`;
   that is no second override.
 - **Paths** are built from `C.PROJECT_DIR`, never from the working directory.
 - **Joint lists**: the position in `MP_JOINT_NAMES` / `MN_JOINT_NAMES` IS the
   model's landmark index. Never reorder them. Look indices up by name, as
-  `lib/signals.py` does.
+  `lib/ui/signals.py` does.
 - **Colours**: `COLOUR_*` are OpenCV BGR tuples; `PLOT_PALETTE` is RGB hex for
   matplotlib and Tk.

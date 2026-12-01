@@ -20,7 +20,7 @@ A fit runs serially in one worker process. P001 (two takes, 300 frames each, 150
 - Worker becomes non-daemon. Helpers: a setting, default 12, only during a fit.
 - Checks on P001 only.
 
-## Stage 1: single core (`lib/kinematics.py`)
+## Stage 1: single core (`lib/modeling/kinematics.py`)
 1. **One image task.** Replace `ReprojectionTask` and `DepthTask` by one task that computes the points and Jacobian once and stacks both residuals in the same order. Merge into `_SiteTask`; update the module docstring and `_Ik`. Measured with item 3: 1.3x on pose solving; poses differ by rounding (worst 0.4 mm).
 2. **Analytic limit gradients.** One method of `Ball` gives the swing angles, twist and their derivatives to a right perturbation; `SwingTwistLimit` uses it. Guards: near zero twist denominator, and slopes over 100 are still skipped. Matches central differences to 3e-9. Measured: 1.3x alone, 2.5x with item 1.
    - `_limits` (Replay, whole take) uses the same derivatives for its own excess formula.
@@ -34,13 +34,13 @@ The vectorised length Jacobian, the cached SDs and `_limits` go beyond the three
 **Accept stage 1 (P001):** each length within 0.2 cm of the old code's, rms within 0.05 points, worst frame at most 0.5 points higher. Otherwise stop and report. Timings in the runs above were taken with other fits running, so the total gain is measured here.
 
 ## Stage 2: helper processes
-**`lib/worker.py`**
+**`lib/common/worker.py`**
 - `spawn(target, daemon=True)`; `Worker` passes False. `atexit` calls `Worker.stop`, so a crash of the window does not hang on the worker. It must run before multiprocessing's own exit handler: check by test.
 - `Helpers(n, factory, args)`: n daemon processes made with `spawn` by the worker. Each builds an object (`module:function`), then answers (method, arguments) messages. `stop()` ends them; they also end when their pipe closes. Errors come back as `WorkerError`.
 - Settings: `spawn` passes `settings.snapshot()`. Check that in the worker this is the job's values.
 - If n is 1, or a helper cannot start, the calls run inline in the worker: one code path, no second algorithm.
 
-**`lib/kinematics.py`**
+**`lib/modeling/kinematics.py`**
 - Each helper holds its own `_Fit` built from the same takes, and an interleaved share of the frames.
 - *Length step:* `normal` is split into shares: helpers receive x and damping, return their part of s and g, and keep their blocks; then they receive the step, try it on their own poses and return the cost; then accept or reject. The worker adds the parts and solves. Poses are fetched at the end of a stage. Only the sum order changes, so differences are rounding.
 - *Starting poses:* the start from the torso is independent and is done for all frames first. The chain of a take, and each bad frame in `retry`, becomes a generator that yields solve jobs and gets poses; a scheduler hands jobs to free helpers and runs the takes' chains side by side. Raised-arm guesses of one arm go out together; the cheapest wins in today's order.

@@ -116,7 +116,7 @@ MN_JOINT_NAMES = [
     "left_ankle", "right_ankle",         # 15, 16
 ]
 
-# The ONE skeleton every model's output is converted to (lib.models.to_common),
+# The ONE skeleton every model's output is converted to (lib.modeling.models.to_common),
 # used for drawing, plots and CSV: 18 points.
 POINT_NAMES = ["head", "neck"] + [
     f"{side}_{part}" for side in ("left", "right")
@@ -213,7 +213,7 @@ VIDEO_FPS = 30.0
 # endregion
 
 
-# region Live threads (lib/pipeline.py)
+# region Live threads (interface/processes/pipeline.py)
 # Frames of a take that wait for the model may take this much memory, MB; more are lost.
 TAKE_QUEUE_MB = 512
 # Frames of a take that may wait between two later threads.
@@ -225,7 +225,7 @@ CAMERA_STOP_S = 2.0
 # endregion
 
 
-# region Background process (lib/worker.py)
+# region Background process (lib/common/worker.py)
 # The window waits this long for news of a job, per step, seconds.
 WORKER_POLL_S = 0.005
 # And this long for a cancelled job to tidy up, or for the process to end.
@@ -233,7 +233,7 @@ WORKER_STOP_S = 5.0
 # endregion
 
 
-# region Replay (lib/replay.py and interface/replay_tab.py)
+# region Replay (lib/modeling/replay.py and interface/tabs/replay_tab.py)
 # The video is shown at most this large, pixels; smaller ones are not enlarged.
 REPLAY_VIDEO_SIZE = (640, 480)
 PLOT_CURSOR_COLOUR = "#000000"
@@ -246,7 +246,7 @@ REPLAY_FACTS_ROWS = 11     # of the description below the tree; more are scrolle
 SIGNALS_TABLE_ROWS = 10
 SIGNALS_TABLE_COLUMNS = 104
 SIGNALS_LABEL_WIDTH = 26
-# The 3D body (interface/body_view.py): image size in pixels; lengths in body lengths.
+# The 3D body (interface/components/body_view.py): image size in pixels; lengths in body lengths.
 BODY_VIEW_SIZE = (400, 380)
 BODY_VIEW_COLOUR = "#f0f0f0"                 # background
 BODY_VIEW_LOOKAT = (0.0, 0.0, -0.4)          # x left, y backwards, z up from the neck
@@ -265,7 +265,7 @@ BODY_VIEW_TRAIL_S = (2.0, 0.2, 10.0)         # length of the trails: at the star
 BODY_VIEW_TRAIL_PX = 2.0
 BODY_VIEW_MAX_SHAPES = 6000                  # drawn at most; longer trails are cut
 PLOT_CURSOR_FPS = 15      # the plots' cursor is moved at most this often while playing
-# The timeline (interface/video_tab.py), pixels: height, that of the strip with the chunks
+# The timeline (interface/tabs/video_tab.py), pixels: height, that of the strip with the chunks
 # below it, thickness of the bar, width of the handles and of the margins.
 TIMELINE_HEIGHT_PX = 24
 TIMELINE_CHUNKS_PX = 14
@@ -274,7 +274,7 @@ TIMELINE_HANDLE_PX = 8
 TIMELINE_BAR_COLOUR = "#b0b0b0"
 TIMELINE_RANGE_COLOUR = "#1f77b4"
 TIMELINE_WHEEL_FRAMES = 5     # per step of the wheel
-CUT_LIST_WIDTH_PX = 620       # of the list of chunks (interface/cut_tab.py)
+CUT_LIST_WIDTH_PX = 620       # of the list of chunks (interface/tabs/cut_tab.py)
 # Colours of the chunks on the timeline.
 CUT_COLOURS = {"new": "#ff7f0e", "edited": "#1f77b4", "saved": "#2ca02c"}
 # describe() reads this much of the end of a CSV, bytes; a row is about 2 kB.
@@ -288,7 +288,7 @@ REPLAY_TIME_TOLERANCE_MS = 1.0
 # endregion
 
 
-# region Importing and exporting videos (lib/video.py)
+# region Importing and exporting videos (lib/modeling/video.py)
 # Export formats: key (also in the file name) -> name on screen, PyAV encoder, its
 # options (crf and q: quality, lower is better). Both are .mp4 files.
 VIDEO_FORMATS = {
@@ -311,8 +311,8 @@ FOV_RANGE_DEG = (10, 170)
 # endregion
 
 
-# region Signals and plots (lib/signals.py and interface/user_interface.py)
-# Signals that can be plotted (lib/signals.py). Regions and categories in the order
+# region Signals and plots (lib/ui/signals.py and interface/user_interface.py)
+# Signals that can be plotted (lib/ui/signals.py). Regions and categories in the order
 # of the picker: key -> name on screen.
 SIGNAL_REGIONS = {"centre": "Head and trunk", "left_arm": "Left arm",
                   "right_arm": "Right arm", "left_leg": "Left leg",
@@ -342,14 +342,14 @@ PLOT_SMOOTHING_ERROR = 0.01
 # is noisy; positions and angles are not smoothed).
 SPEED_EMA_ALPHA = 0.3
 
-# Numbers of a curve (lib.signals.summary): jitter is what an average over this long
+# Numbers of a curve (lib.ui.signals.summary): jitter is what an average over this long
 # removes, seconds; at rest is this percentile, for positions and angles of the movement
 # within this long.
 SUMMARY_JITTER_S = 0.15
 SUMMARY_REST_PERCENT = 20
 SUMMARY_REST_S = 1.0
 
-# The layouts of the plots (lib/layouts.py), and the longest name one can have.
+# The layouts of the plots (lib/ui/layouts.py), and the longest name one can have.
 PLOTS_FILE = PROJECT_DIR / "plots.json"
 LAYOUT_NAME_MAX = 60
 # More rows or columns than this are taken for a mistake in the file.
@@ -369,7 +369,7 @@ PLOT_LETTER_WIDTH = 0.62
 PLOT_LINE_HEIGHT = 1.35
 PLOT_NUMBER_LETTERS = 5
 PLOT_TEXT_MIN_PX = 6      # a title or label too long for its place gets smaller down to this
-# How the plots look at first (lib/plot_style.py). Text sizes in pixels, line widths in
+# How the plots look at first (lib/ui/plot_style.py). Text sizes in pixels, line widths in
 # points; the original's line has a lighter shade.
 PLOT_STYLE = {
     "title_px": 22, "label_px": 20, "tick_px": 18, "legend_px": 18,
@@ -396,7 +396,7 @@ PLOT_PALETTE = ("#1f77b4", "#ff7f0e", "#2ca02c", "#d62728", "#9467bd",
 # endregion
 
 
-# region Individuals (lib/subjects.py)
+# region Individuals (lib/modeling/subjects.py)
 # Each individual has a folder in RECORDINGS_DIR named by an ID (P001, P002,
 # ...) with this file in it.
 SUBJECT_FILE = "subject.json"
@@ -416,7 +416,7 @@ TAKE_NUMBER_DIGITS = 3   # minimum
 # endregion
 
 
-# region Kinematic model and length fit (lib/kinematics.py)
+# region Kinematic model and length fit (lib/modeling/kinematics.py)
 # Horizontal field of view of the camera, degrees. An assumption: the camera has
 # not been measured. It trades off against the person's distance.
 CAMERA_HFOV_DEG = 60.0
@@ -451,7 +451,7 @@ KIN_LIMITS_DEG = {
 # Literature lengths as ratios to body, the shoulder-to-ankle length (torso + thigh +
 # shank), made by artifacts/build_ratio_references.py. A typed height makes them
 # centimetres.
-RATIO_REFERENCES = PROJECT_DIR / "lib" / "posesandbox_ratio_references.csv"
+RATIO_REFERENCES = PROJECT_DIR / "lib" / "modeling" / "posesandbox_ratio_references.csv"
 # The literature measures from the acromion, the model from the shoulder joint
 # centre. This much of body (about 4 cm) is taken off the torso, upper arm and
 # shoulder width, and added to the neck. No source: an assumption.

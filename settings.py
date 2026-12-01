@@ -9,7 +9,7 @@ file, holding only the values that differ from those defaults. The last line of
 constants.py calls load(), which overlays the file on the constants. So this
 module must never import constants; it works on the namespace it is handed.
 
-interface/settings_window.py is the form; it calls parse(), current(), defaults() and save().
+interface/components/settings_window.py is the form; it calls parse(), current(), defaults() and save().
 
 The file also holds the signals ticked for the trails and the table of Replay
 (plot_signals(), save_plot_signals()), which are not in the form: signal id -> {"original": bool,
@@ -24,7 +24,7 @@ import re
 from dataclasses import dataclass
 from pathlib import Path
 
-from lib.values import parse_number, read_json, write_json
+from lib.common.values import parse_number, read_json, write_json
 
 PROJECT_DIR = Path(__file__).resolve().parent
 SETTINGS_FILE = PROJECT_DIR / "settings.json"

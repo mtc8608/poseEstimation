@@ -24,28 +24,28 @@ Findings and scratch results: `.claude/memory/pose-correction-problems.md`.
 
 ## Design
 
-### 1. Shared limit penalty (`lib/kinematics.py`)
+### 1. Shared limit penalty (`lib/modeling/kinematics.py`)
 Next to `_limits`, which moves nowhere, two functions taken out of `_Run.cost` and `_Run.system`:
 - `_limit_cost(body, q)`: sum of (excess / SD)², excess below 0 counting as 0.
 - `_limit_rows(body, q, g)`: residual and Jacobian rows, in SDs, of the limits that count: beyond the limit, or within the margin and pushed outwards by the gradient `g`.
 
 SD and margin stay `C.SMOOTH_SD_LIMIT_DEG` (1) and `C.SMOOTH_LIMIT_MARGIN_DEG` (0.5); only their comments change, as they now also serve the fit. `_Run` uses the two functions, and its results must stay bit-identical.
 
-### 2. The fit (`lib/kinematics.py`)
+### 2. The fit (`lib/modeling/kinematics.py`)
 - `_Fit.frame_cost` adds `_limit_cost`; `_Fit.frame_system` appends `_limit_rows`, zero for the lengths. Both inside the frame's weight, like the other terms.
 - `_Share.attempt` no longer clamps; `_Share.poses` returns clamped poses, so each descent ends inside the limits. Retries, errors and `fit`'s closing matrix see clamped poses. The ±0.5 step clip stays.
 - `_Share.solve` (mink) is unchanged; its poses are clamped, so their penalty is 0.
 - Side effect, intended: limits held at the end also enter the closing matrix, so `sd_cm` changes slightly.
 
-### 3. Telling a stall from convergence (`lib/kinematics.py`, `constants.py`)
+### 3. Telling a stall from convergence (`lib/modeling/kinematics.py`, `constants.py`)
 - `_Fit.eliminated` also returns the poses' predicted decrease (sum of `ar @ solved[:, -1]`); `system` and `normal` pass it on. With the lengths' part, `_descend` gets the cost decrease that the step predicts.
 - When all 8 tries are refused: converged if the first try (lowest damping) predicted less than `C.FIT_STALL_GAIN` of the cost, else **stalled** (converged false). New constant, 1e-3, an assumption, checked below against fits that work.
 - `_descend` yields `stalled` as well; `_stage` stops on it unless a retry changed a pose, and returns it; `_fit_lengths` hands on the last stage's.
 - `fit` writes `"stalled": bool` and `"literature_only": bool`. The latter: no length further than `C.FIT_LITERATURE_SD` prior SDs (0.1, an assumption) from the prior.
 
 ### 4. Use and display
-- `lib/subjects.py`, `fit_problem`: first of all, `model.get("stalled")` gives "the fit stalled: the body lengths could not be improved". `usable_model` and the Live checkbox follow without change.
-- `interface/subjects_tab.py`, `_fit_state`: "(stalled)" instead of "(stopped at the step limit)" when stalled; and "lengths are still the literature's" for `literature_only`. No new widgets.
+- `lib/modeling/subjects.py`, `fit_problem`: first of all, `model.get("stalled")` gives "the fit stalled: the body lengths could not be improved". `usable_model` and the Live checkbox follow without change.
+- `interface/tabs/subjects_tab.py`, `_fit_state`: "(stalled)" instead of "(stopped at the step limit)" when stalled; and "lengths are still the literature's" for `literature_only`. No new widgets.
 
 ### 5. Texts
 Module docstring and docstrings of the changed functions; `.claude/memory/pose-correction-problems.md` (status) and `calibration-plan.md` (one line); `fit-stall-plan.md` with its line in `MEMORY.md`.

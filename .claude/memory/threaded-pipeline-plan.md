@@ -64,7 +64,7 @@ An earlier figure given to the user (78 ms median and 145 ms p95 today) came fro
 - `t_s` stays the time `read()` returned.
 - "Hold frame rate" setting, off by default.
 - Replay opening, fit and import run in a background process, without parallel solving.
-- Threads live in `lib/pipeline.py`.
+- Threads live in `interface/processes/pipeline.py`.
 
 ## Design
 
@@ -73,7 +73,7 @@ camera --Inbox--> model --Inbox--> IK --> results --> Tk (poll) --> plot process
                     \--queue--> recorder                  ^ image |
 ```
 
-### `lib/pipeline.py` (new, no Tk)
+### `interface/processes/pipeline.py` (new, no Tk)
 - `Packet`: `t`, `image` (never written to), `config`, `take`, `res`, `corrected`, `ik_text`.
 - `Config` (frozen): model key, model, body model, field of view, reason, generation. `configure()` swaps it whole. A packet gets its config from the model thread, and later stages use that one. Tk ignores packets of an older generation, so units and body models never mix in a curve. IK rebuilds its solver when the config or frame size changes.
 - `Inbox` (deque + `Condition`): outside a take, a new packet replaces the waiting one. Packets of a take are all kept, up to `C.TAKE_QUEUE_MB`. Beyond that the frame is refused at the **camera** inbox only, before it has a number, and counted.
@@ -90,12 +90,12 @@ camera --Inbox--> model --Inbox--> IK --> results --> Tk (poll) --> plot process
 - `csv_writer is not None` becomes a take state: none, countdown, recording, saving. Buttons stay locked until saved. `_sync_buttons` remains the only setter.
 - Status line: camera fps, shown fps, delay (`t` to shown), frames dropped.
 
-### `interface/plot_process.py` (new) and `interface/playback.py`
+### `interface/processes/plot_process.py` (new) and `interface/components/playback.py`
 - The Tk-free part of `SignalPlot` becomes `SignalFigure` in `plot_process.py`. `SignalPlot` (Replay) puts it on a Tk canvas as now, with its cursor.
 - `LivePlot` replaces it on Live, with the same methods (`clear`, `add`, `set_selection`, `redraw`, `has_corrected`). Its changes collect in a list and go out only when the child is idle, so sending cannot block Tk. The child returns RGB bytes; Tk shows them in a label. It also sends resizes.
 - If the child dies, Live goes on, the plot area gives the reason, and the next `clear` starts a new child.
 
-### `lib/worker.py` (new)
+### `lib/common/worker.py` (new)
 - `spawn` only (forking with threads and native libraries is unsafe). The child applies a settings snapshot **before** importing the rest, and exits when its pipe closes.
 - `settings.py`: `snapshot()` and `apply(values)`; after Save, live values go to the plot process. Worker jobs carry a snapshot.
 - `run.py`: the import moves under the `__main__` guard. Otherwise every child imports Tk and all models.
@@ -103,23 +103,23 @@ camera --Inbox--> model --Inbox--> IK --> results --> Tk (poll) --> plot process
 - One worker, started with the window and kept warm. Closing the generator asks it to cancel; its own generator closes and removes part files. The wait is capped at `C.WORKER_STOP_S`, with a message if it is still cleaning up.
 
 ### Offline jobs
-- `lib/replay.py`: `FrameReader` can be pickled (drops its capture, reopens on arrival), so `open_take` can return its `ReplayTake`. `ReplayTab._open_steps` calls it through the worker.
-- `interface/body_view.py` is not touched: its OpenGL context belongs to Tk's thread.
+- `lib/modeling/replay.py`: `FrameReader` can be pickled (drops its capture, reopens on arrival), so `open_take` can return its `ReplayTake`. `ReplayTab._open_steps` calls it through the worker.
+- `interface/components/body_view.py` is not touched: its OpenGL context belongs to Tk's thread.
 - `kinematics.fit`: as it is, called through the worker.
-- `PoseApp.import_take` moves to `lib/importing.py` with the model key as a parameter; `PoseApp` keeps a one-line wrapper.
+- `PoseApp.import_take` moves to `lib/modeling/importing.py` with the model key as a parameter; `PoseApp` keeps a one-line wrapper.
 
 ### Camera setting
 - `CAMERA_HOLD_FPS` (bool, off), used when the camera opens. On Linux it sets V4L2 control `0x009a0903` to 0 through an ioctl, and restores the old value on close. Unsupported: ignored, with a status text. A crash leaves it set; the setting's comment says so.
 
 ### Rules to change
-- `code-reuse.md`: UI threading; loops in `lib/pipeline.py` and `lib/worker.py`; only Tk's thread touches widgets; Live plots.
+- `code-reuse.md`: UI threading; loops in `interface/processes/pipeline.py` and `lib/common/worker.py`; only Tk's thread touches widgets; Live plots.
 - `recording-csv.md`: where the CSV writers are called; closing.
 - `constants.md`: `settings.snapshot()` passes values to child processes and is not a second override.
 
 ## Order
-1. `run.py` guard, `lib/worker.py`, settings snapshot.
+1. `run.py` guard, `lib/common/worker.py`, settings snapshot.
 2. Plot process. **Stop and report:** this should give most of the gain at little risk.
-3. `lib/pipeline.py`, tested without Tk on a fake camera.
+3. `interface/processes/pipeline.py`, tested without Tk on a fake camera.
 4. Wire it into Live, with the take states and status line. **Stop for the webcam check.**
 5. Camera setting.
 6. Offline jobs; then rules, docstrings and memory. **Stop for the final check.**

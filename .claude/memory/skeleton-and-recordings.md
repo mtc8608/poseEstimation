@@ -5,7 +5,7 @@ metadata:
   type: reference
 ---
 
-Values are in `constants.py`, the conversion in `lib.models.to_common`, the CSV contract in `.claude/rules/recording-csv.md`. Not stated there:
+Values are in `constants.py`, the conversion in `lib.modeling.models.to_common`, the CSV contract in `.claude/rules/recording-csv.md`. Not stated there:
 
 - Head+neck, each hand and each foot are single rigid blocks, so there are no face, finger or toe points. Using 18 points does not make MediaPipe faster: it always computes 33.
 - The raw CSV exists because the planned inverse kinematics needed knuckles and heels separately, for forearm and foot twist. Since 2026-11-30 the model uses the heels, but only the centre of the hand ([[calibration-plan]]).

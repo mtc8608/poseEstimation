@@ -40,11 +40,11 @@ Left as they are, reported to the user: a corrected-only signal ticked with a 2D
 - Ticks and colours persist in `settings.json`.
 
 ## Design
-- `lib/signals.py` replaces `lib/arm_metrics.py`: registry (id, label, region, category, quantity, has original) and one function from stored frames to a curve. Keeps the speed EMA and the gap rules.
-- `lib/kinematics.py`, `PoseSolver.solve`: adds `world` (model points minus mid-hip) and the joint angles of `to_state`, carried on `PoseResult`.
-- `interface/signal_picker.py` (new): scrollable region tabs; rows with original, corrected and colour controls. Corrected is greyed without a usable model or MediaPipe; ticks are kept.
+- `lib/ui/signals.py` replaces `lib/arm_metrics.py`: registry (id, label, region, category, quantity, has original) and one function from stored frames to a curve. Keeps the speed EMA and the gap rules.
+- `lib/modeling/kinematics.py`, `PoseSolver.solve`: adds `world` (model points minus mid-hip) and the joint angles of `to_state`, carried on `PoseResult`.
+- `interface/components/signal_picker.py` (new): scrollable region tabs; rows with original, corrected and colour controls. Corrected is greyed without a usable model or MediaPipe; ticks are kept.
 - `interface/user_interface.py`: `ArmTable` removed, `ArmPlot` becomes `SignalPlot`: one axis per ticked quantity (x, y, z, speed, angle, model angle; at most 6), legend per axis. "Show corrected" only controls the overlay.
-- `lib/utils.py`, `draw_skeleton`: thickness and joint radius parameters.
+- `lib/common/drawing.py`, `draw_skeleton`: thickness and joint radius parameters.
 - `settings.py`: one `plot_signals` entry, kept by `save`, not in the Settings window, untouched by Reset to defaults. Written when a choice changes.
 
 ## Assistant's calls, approved with the design
@@ -70,7 +70,7 @@ Conditions the design implies, each with a check in the task that owns it:
 - MoveNet or YOLO, or no person: blank curves, no exception (task 1).
 
 ## Task 1: Signals
-Files: create `lib/signals.py`, delete `lib/arm_metrics.py` (its last user goes in task 5; delete it there), `constants.py`.
+Files: create `lib/ui/signals.py`, delete `lib/arm_metrics.py` (its last user goes in task 5; delete it there), `constants.py`.
 - `class Pose(NamedTuple)`: `pos` (18, 3), `score` (18,), `state` (32,) or None. `class Sample(NamedTuple)`: `t`, `original: Pose | None`, `corrected: Pose | None`.
 - `pose(res: PoseResult | None) -> Pose | None`: None when nothing was found or `pos` is None.
 - `@dataclass(frozen=True) Signal`: `id`, `label`, `region`, `category`, `quantity`, `has_original`.
@@ -80,13 +80,13 @@ Files: create `lib/signals.py`, delete `lib/arm_metrics.py` (its last user goes 
 - Test: 117 ids, each in one region; right-angle elbow gives 90, straight gives 180; a point moving 1 m/s at 30 fps gives 1.0 within 1%; a low score gives NaN and restarts speed; corrected continues there; px samples give blank z; None poses give NaN.
 
 ## Task 2: Corrected 3D output
-Files: `lib/models.py`, `lib/kinematics.py`.
+Files: `lib/modeling/models.py`, `lib/modeling/kinematics.py`.
 - `PoseResult(..., state=None)`: (32,) degrees in the order of `C.STATE_COLUMNS[7:]`.
 - `PoseSolver.solve`: `world` = model points minus the mean of both hip sites, passed through `to_common` (unit becomes `"m"`); `state` from `to_state`.
 - Test on a stored take of P003 or P004 (read only): mid-hip of `pos` is 0 within 1e-6; upper arm length constant over frames within 1e-6 m; `state` finite, 32 long; image points identical to before the change.
 
 ## Task 3: Settings and thickness
-Files: `settings.py`, `constants.py`, `lib/utils.py`.
+Files: `settings.py`, `constants.py`, `lib/common/drawing.py`.
 - `settings.plot_signals() -> dict` and `settings.save_plot_signals(value: dict)`: id -> `{"original": bool, "corrected": bool, "colour": "#rrggbb"}`. `load` drops malformed entries with a printed line; `save` keeps the key; both writers use one atomic helper. Ids are checked by the picker, as `settings.py` must not import constants.
 - `BONE_THICKNESS_PX = 3`, its Settings range 2 to 30; `CORRECTED_SCALE = 0.5`; `PLOT_LINE_WIDTH_PT = 2.4`; `PLOT_PALETTE` (10 hex colours); `PLOT_ORIGINAL_TINT = 0.5` (share of white).
 - Remove `ARM_*`, `PLOT_COLOUR_LEFT`, `PLOT_COLOUR_RIGHT` and `Field.linked` in task 5, when nothing uses them. Labels: "Signal score threshold", "Speed smoothing (EMA weight)".
@@ -94,7 +94,7 @@ Files: `settings.py`, `constants.py`, `lib/utils.py`.
 - Test: `save` keeps `plot_signals`; reset does not touch it; malformed entry ignored; drawn line widths 3 and 1 px.
 
 ## Task 4: Picker
-Files: create `interface/signal_picker.py`.
+Files: create `interface/components/signal_picker.py`.
 - `class SignalPicker(parent, selection: dict, on_change)`: `frame`, `selection`, `set_available(corrected: bool)`. `on_change(selection)` is called after every tick or colour change.
 - Region tabs (ttk.Notebook), each a scrolled frame as high as the video; sections by category; row: label, original (`-` when the signal has none), corrected, swatch opening `colorchooser`. First tick assigns the first unused `C.PLOT_PALETTE` colour. Ids not in `SIGNALS` are dropped.
 - Test under Xvfb or the desktop: ticks produce the expected dict; greyed corrected keeps its tick.

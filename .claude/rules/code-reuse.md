@@ -9,25 +9,26 @@ Extend what exists. Add a new class or file only when the behaviour cannot be
 expressed by parameterising something already here.
 
 - **Fixed value**: `constants.py`, see `.claude/rules/constants.md`.
-- **Pose logic**: `lib/models.py` (`PoseResult`, model wrappers),
-  `lib/signals.py` (what can be plotted), `lib/utils.py` (camera, drawing, smoothing,
-  CSV). No main loop and no command-line handling in `lib/`.
+- **Pose logic**: `lib/modeling/models.py` (`PoseResult`, model wrappers),
+  `lib/ui/signals.py` (what can be plotted). Shared by modeling and UI, in `lib/common/`:
+  `camera.py`, `drawing.py`, `smoothing.py`, `take_csv.py`. No main loop and no command-line
+  handling in `lib/`.
 - **Wiring**: `interface/user_interface.py` (Tkinter) calls `lib/`.
-- **Individuals**: `lib/subjects.py` (fields, checks, files); their UI is
-  `interface/subjects_tab.py`.
-- **Windows, lists and forms**: `interface/widgets.py` (`Modal`, `ProgressWindow`,
+- **Individuals**: `lib/modeling/subjects.py` (fields, checks, files); their UI is
+  `interface/tabs/subjects_tab.py`.
+- **Windows, lists and forms**: `interface/components/widgets.py` (`Modal`, `ProgressWindow`,
   `ScrollArea`, `RowList`, `ViewCard`, `TakeForm`, `radio_row`, `show_image`, `video_types`, `check_form`).
-- **Tree of folders and videos** (Replay): `interface/file_tree.py`; it only reads, the rest is the tab's.
-- **Number checks and JSON files**: `lib/values.py`; it must not import `constants`.
-- **Signal picker and table of numbers** of Replay: `interface/signals_window.py` with
-  `interface/signal_picker.py`. Its ticks are also those of the 3D trails, not of the plots.
-- **Plots**: what is plotted is a `Layout` of `lib/layouts.py` (checks, file); the one
-  `PlotWindow` of `interface/playback.py` arranges it, `interface/plot_editor.py` is the pop-up
-  of a plot, and the `SignalFigure` of `interface/plot_process.py` draws it in its own
+- **Tree of folders and videos** (Replay): `interface/components/file_tree.py`; it only reads, the rest is the tab's.
+- **Number checks and JSON files**: `lib/common/values.py`; it must not import `constants`.
+- **Signal picker and table of numbers** of Replay: `interface/components/signals_window.py` with
+  `interface/components/signal_picker.py`. Its ticks are also those of the 3D trails, not of the plots.
+- **Plots**: what is plotted is a `Layout` of `lib/ui/layouts.py` (checks, file); the one
+  `PlotWindow` of `interface/components/playback.py` arranges it, `interface/components/plot_editor.py` is the pop-up
+  of a plot, and the `SignalFigure` of `interface/processes/plot_process.py` draws it in its own
   process. It changes nothing in the tabs. How all plots look is the `Style` of
-  `lib/plot_style.py`, with a field per choice: the file and `interface/style_window.py` follow.
-- **Facts about a video** without opening it: `lib.replay.describe`.
-- **New model**: a wrapper in `lib/models.py` whose `process()` returns a
+  `lib/ui/plot_style.py`, with a field per choice: the file and `interface/components/style_window.py` follow.
+- **Facts about a video** without opening it: `lib.modeling.replay.describe`.
+- **New model**: a wrapper in `lib/modeling/models.py` whose `process()` returns a
   `PoseResult` passed through `to_common` (the 18 points of `C.POINT_NAMES`),
   plus its joint list (`joint_names`), an entry in `C.POSE_MODELS` and one in `load_model`.
   Drawing, CSV and plots then work unchanged.
@@ -37,19 +38,19 @@ expressed by parameterising something already here.
 - **Correcting poses**: a parameter is a field of `kinematics.Correction`, its constant and a
   Settings field of the tab "Correction"; the panel and the Live tab follow.
 - **Signals**: an entry in `SIGNALS` (a new angle: `C.SIGNAL_ANGLES`), values from `curve`.
-- **Playback**: `lib/replay.py` (poses of a video, `FileClock`, `FrameReader`); a tab
-  that plays a video extends `VideoTab` (`interface/video_tab.py`, with its `Timeline`):
-  `interface/replay_tab.py` and `interface/cut_tab.py`. Replay's 3D bodies are in `interface/body_view.py`, the parameters `interface/correction_panel.py`. Get frames by number from `FrameReader`: OpenCV's seeking is
+- **Playback**: `lib/modeling/replay.py` (poses of a video, `FileClock`, `FrameReader`); a tab
+  that plays a video extends `VideoTab` (`interface/tabs/video_tab.py`, with its `Timeline`):
+  `interface/tabs/replay_tab.py` and `interface/tabs/cut_tab.py`. Replay's 3D bodies are in `interface/components/body_view.py`, the parameters `interface/components/correction_panel.py`. Get frames by number from `FrameReader`: OpenCV's seeking is
   not exact on phone videos.
 - **Threads and processes**: only Tk's thread touches widgets; `_tick`, rescheduled with
   `root.after`, shows what the others did. The Live work is in the threads of
-  `lib/pipeline.py` (no other threads, locks only there); long jobs of the other tabs run
-  in the process of `lib/worker.py` (`Worker.run`, a generator for `ProgressWindow`); it may
+  `interface/processes/pipeline.py` (no other threads, locks only there); long jobs of the other tabs run
+  in the process of `lib/common/worker.py` (`Worker.run`, a generator for `ProgressWindow`); it may
   start `Helpers`, which it must stop, for the parallel parts (the fit does).
-  These two, the helpers and `serve` in `interface/plot_process.py` are the only loops outside the UI.
-  Processes are spawned, through `lib.worker.spawn`; what they run must not import Tk.
+  These two, the helpers and `serve` in `interface/processes/plot_process.py` are the only loops outside the UI.
+  Processes are spawned, through `lib.common.worker.spawn`; what they run must not import Tk.
   Frames in the pipeline are never written to.
-- **Import of videos, and of clips**: `lib/importing.py`.
+- **Import of videos, and of clips**: `lib/modeling/importing.py`.
 - **UI button state**: set only in `_sync_buttons` (Replay, Cut and Individuals tab: `_sync`); the
   picker's boxes through `set_available` of its window, called there.
 - **UI plots**: matplotlib `Figure`, not pyplot; drawn in a process. Keep redraws on Live

@@ -7,7 +7,7 @@ Starts the pose sandbox. Run it with the project venv:
 """
 
 if __name__ == "__main__":
-    # Only here: the processes of lib/worker.py import this file again.
+    # Only here: the processes of lib/common/worker.py import this file again.
     from interface.user_interface import main
 
     main()
