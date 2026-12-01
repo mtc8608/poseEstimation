@@ -17,7 +17,9 @@ It only defines values; its last line overlays `settings.json` on them.
 - **Overrides**: only `settings.py` overrides a value, from the Settings window or from Save
   as default on Replay (the fields of the tab "Correction"). Do not add a
   second mechanism (env var, module global, config file). `settings.json` also keeps the
-  ticked signals (`settings.save_plot_signals`), which override nothing.
+  ticked signals (`settings.save_plot_signals`), which override nothing; nor does `plots.json`
+  (`C.PLOTS_FILE`), the layouts of the plots and their style, whose start values are `C.PLOT_STYLE`, written only
+  by `lib.layouts.save`.
 - **Other processes** get the values in use by `settings.snapshot()` and `settings.apply()`;
   that is no second override.
 - **Paths** are built from `C.PROJECT_DIR`, never from the working directory.

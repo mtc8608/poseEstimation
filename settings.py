@@ -11,8 +11,8 @@ module must never import constants; it works on the namespace it is handed.
 
 interface/settings_window.py is the form; it calls parse(), current(), defaults() and save().
 
-The file also holds the signals ticked for plotting (plot_signals(),
-save_plot_signals()), which are not in the form: signal id -> {"original": bool,
+The file also holds the signals ticked for the trails and the table of Replay
+(plot_signals(), save_plot_signals()), which are not in the form: signal id -> {"original": bool,
 "corrected": bool, "colour": "#rrggbb"}.
 
 Values are handled as plain JSON types: numbers, booleans, "#rrggbb" for colours
@@ -264,13 +264,13 @@ def _load_plot_signals(raw):
 
 
 def plot_signals() -> dict:
-    """The signals ticked for plotting."""
+    """The ticked signals."""
     return {key: dict(entry) for key, entry in _plot_signals.items()}
 
 
 def save_plot_signals(value: dict):
     """
-    Store the signals ticked for plotting. The rest of the file stays as it is, also
+    Store the ticked signals. The rest of the file stays as it is, also
     what load() could not use. OSError if it cannot be written, ValueError if what is
     there is not valid.
     """

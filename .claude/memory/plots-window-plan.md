@@ -5,6 +5,8 @@ metadata:
   type: project
 ---
 
+Superseded in part (2026-12-01): what is plotted, and where the picker and the numbers table are, is in [[custom-plots-plan]].
+
 Status (2026-12-01): all coded and tested under Xvfb with a simulated camera; the user's check is pending (webcam, focus between the windows under GNOME on Wayland). Not committed. Measured on a 113 s take with 4 signals: playback 30.0 fps, worst gap about 41 ms, with the window closed, at 1200 x 800 and at 1920 x 1080. Related: [[replay-inertia-plan]], [[threaded-pipeline-plan]], [[live-signals-plan]].
 
 # Plots window, file description, Replay cards

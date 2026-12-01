@@ -7,10 +7,11 @@ The parts that the tabs and windows share:
     ProgressWindow  one that runs a long job
     ScrollArea      a frame that scrolls
     RowList         rows of a text and buttons in it
-    ViewCard        what is drawn on the video, and the button of the plots
+    ViewCard        what is drawn on the video, and the buttons of the windows
     TakeForm        whose take, its kind, camera angle and note
     radio_row       radio buttons of a dict
     show_image      puts an image in a label
+    free_colour     a colour for a new curve
     video_types     the video files that can be opened
     check_form      checks the fields of a form and marks the bad ones
     clear_marks     removes the marks
@@ -45,6 +46,12 @@ def show_image(label, bgr):
     # Without text, width and height the Label sizes itself to the image.
     label.config(image=photo, text="", width=0, height=0)
     return photo
+
+
+def free_colour(used) -> str:
+    """The first palette colour that is least used."""
+    used = list(used)
+    return min(C.PLOT_PALETTE, key=used.count)
 
 
 def video_types() -> list:
@@ -257,9 +264,12 @@ class RowList(ScrollArea):
 # What is seen
 # ----------------------------------------------------------------------------
 class ViewCard:
-    """A card for the choices of what is seen. command() is called when a box is clicked."""
+    """
+    A card for the choices of what is seen. command() is called when a box is clicked;
+    without on_signals there is no Signals button.
+    """
 
-    def __init__(self, parent, on_plots, command=None):
+    def __init__(self, parent, on_plots, command=None, on_signals=None):
         pad = C.UI_PADDING
         self.frame = tk.LabelFrame(parent, text="View", padx=pad, pady=pad)
         # BooleanVar holds a checkbox's state; it is read when a frame is drawn.
@@ -272,6 +282,9 @@ class ViewCard:
         self.chk_corrected.pack(side=tk.TOP, anchor="w")
         tk.Button(self.frame, text="Plots", width=10, command=on_plots) \
             .pack(side=tk.TOP, anchor="w", pady=(pad, 0))
+        if on_signals is not None:
+            tk.Button(self.frame, text="Signals", width=10, command=on_signals) \
+                .pack(side=tk.TOP, anchor="w")
 
 
 # ----------------------------------------------------------------------------

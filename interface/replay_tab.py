@@ -7,13 +7,13 @@ The Replay tab of interface/user_interface.py:
     |  tree of  |  [|<] [<] [Play] [>] [>|]   3.2 / 11 s | [x] Show skeleton  |  Playback
     |  folders  |  ------------o-----------------------  | [ ] Show corrected |  and View
     |  and      |  [x] Loop   Speed ----o----   1.0x     | [Plots]            |  cards
-    |  videos   +--------------------+------------------+-------------------+
-    |           |  video             |  3D bodies and   |  signal picker or |
-    +-----------+                    |  their controls  |  correction       |
-    | facts     +--------------------+------------------+-------------------+
-    | [Refresh] |  numbers of the ticked signals, original and corrected     |
-    | [Other]   |                                                            |
-    +-----------+-----------------------------------------------------------+
+    |  videos   |                                        | [Signals]          |
+    |           +--------------------+------------------+-------------------+
+    +-----------+  video             |  3D bodies and   |  correction       |
+    | facts     |                    |  their controls  |                   |
+    | [Refresh] |                    |                  |                   |
+    | [Other]   |                    |                  |                   |
+    +-----------+--------------------+------------------+-------------------+
 
 The tree (interface/file_tree.py) shows the recordings folder, and below it what the
 selected video is; Other file opens a video that is not in it. The divider beside it can be dragged.
@@ -25,8 +25,9 @@ corrected together, which the Live tab cannot do. That is done in another proces
 differ from those seen live. Opening and playing are those of interface/video_tab.py. The 3D bodies (interface/body_view.py) are the original and the corrected pose at
 the frame shown, each seen from its own torso.
 
-Plots opens the window with the curves of the ticked signals over the whole take, with a
-cursor at the frame shown (interface/playback.py); it only follows this tab.
+Plots opens the window with the plots of the whole take, with cursors at the frame shown
+(interface/playback.py); it only follows this tab. Signals opens the one in which the signals
+of the 3D view's trails and of the table of numbers are ticked (interface/signals_window.py).
 
 The Correction panel (interface/correction_panel.py) holds the parameters of the
 correction; Reanalyze corrects the poses of the open take again with them. Opening a
@@ -35,7 +36,6 @@ take goes back to the saved ones.
 
 import time
 import tkinter as tk
-from tkinter import ttk
 
 import numpy as np
 
@@ -45,7 +45,7 @@ from lib.utils import draw_poses, put_label
 from interface.body_view import BodyView
 from interface.correction_panel import CorrectionPanel
 from interface.file_tree import FileTree
-from interface.signal_picker import SignalPicker
+from interface.signals_window import SignalsWindow
 from interface.video_tab import VideoTab
 from interface.widgets import ViewCard
 
@@ -53,15 +53,16 @@ from interface.widgets import ViewCard
 class ReplayTab(VideoTab):
     """
     context(path) gives (kinematic_model block or None, field of view, reason why none,
-    key of the model to run) for a video. on_signals(selection) is called when the ticks
-    of this tab's picker change; selection holds the ones to start with. on_save(values)
+    key of the model to run) for a video. on_signals(selection) is called when the ticked
+    signals change; selection holds the ones to start with. on_save(values)
     stores parameters of the correction, by field key, and returns a text if it cannot.
     plot: the PlotWindow, which is this tab's while it is selected.
     """
 
     def __init__(self, parent, context, on_signals, selection: dict, worker, on_save, plot):
         super().__init__(parent, worker)
-        self.context, self.plot = context, plot
+        self.context, self.on_signals, self.plot = context, on_signals, plot
+        self.signals = SignalsWindow(self.frame, selection, self._ticked, self._show_numbers)
         self.history = signals.History()    # the poses of the open take
         self._cursor_at = 0.0     # perf_counter time the cursor was last moved
         self.locked = False       # the Settings window is open
@@ -73,7 +74,7 @@ class ReplayTab(VideoTab):
         self.loop = tk.BooleanVar(self.frame, value=True)
         tk.Checkbutton(row, text="Loop", variable=self.loop).pack(side=tk.LEFT, padx=pad)
         self._speed_slider(row)
-        self.view = ViewCard(self.cards, plot.open, self.refresh)
+        self.view = ViewCard(self.cards, plot.open, self.refresh, self.signals.open)
         self.view.frame.pack(side=tk.LEFT, fill=tk.Y, padx=(pad, 0))
 
         middle = tk.Frame(self.main)
@@ -82,16 +83,10 @@ class ReplayTab(VideoTab):
         self.body = BodyView(middle)
         self.body.frame.pack(side=tk.LEFT, anchor="n", padx=(pad, 0))
         self.body.show_reason("No video")
-        tabs = ttk.Notebook(middle)
-        tabs.pack(side=tk.LEFT, anchor="n", fill=tk.BOTH, expand=True, padx=(3 * pad, pad))
-        self.picker = SignalPicker(tabs, selection, on_signals)
-        tabs.add(self.picker.frame, text="Signals")
-        self.correction = CorrectionPanel(tabs, self.reanalyze, on_save)
-        tabs.add(self.correction.frame, text="Correction")
-
-        self.numbers = tk.Text(self.main, height=C.REPLAY_NUMBERS_ROWS,
-                               font=("monospace", 10), state=tk.DISABLED, wrap=tk.NONE)
-        self.numbers.pack(side=tk.TOP, fill=tk.X, padx=pad)
+        card = tk.LabelFrame(middle, text="Correction")
+        card.pack(side=tk.LEFT, anchor="n", fill=tk.BOTH, expand=True, padx=(3 * pad, pad))
+        self.correction = CorrectionPanel(card, self.reanalyze, on_save)
+        self.correction.frame.pack(fill=tk.BOTH, expand=True)
         self._status_label()
         self.files.reload()          # what it reports needs the status line
         self._sync()
@@ -158,7 +153,7 @@ class ReplayTab(VideoTab):
         super()._sync()
         has = self.take is not None and any(c is not None for c in self.take.corrected)
         self.view.chk_corrected.config(state=tk.NORMAL if has else tk.DISABLED)
-        self.picker.set_available(has)
+        self.signals.set_available(has)
         self.correction.set_state(
             self.take is not None and self.take.body_model is not None, not self.locked)
 
@@ -167,11 +162,11 @@ class ReplayTab(VideoTab):
         self.locked = locked
         self._sync()
 
-    def set_selection(self, selection: dict):
-        """Show the signals ticked on either tab."""
-        self.picker.set_selection(selection)
+    def _ticked(self, selection: dict):
+        """Other signals are ticked."""
         self._mark()
         self._show_numbers()
+        self.on_signals(selection)
 
     # ------------------------------------------------------------------
     # Opening
@@ -249,33 +244,24 @@ class ReplayTab(VideoTab):
     def _mark(self):
         """The points of the ticked signals, for the trails."""
         marked = {}
-        for key, entry in self.picker.selection.items():
+        for key, entry in self.signals.selection.items():
             name = key.rpartition(".")[0]
             if name in C.POINT_NAMES:
                 marked.setdefault(C.POINT_NAMES.index(name), entry["colour"])
         self.body.set_marked(marked.items())
 
     def _show_numbers(self):
-        """jitter, at rest and range of the ticked signals."""
-        lines = []
-        if self.take is not None and self.picker.selection:
-            head = " | ".join(f"{n:^23}" for n in ("jitter", "at rest", "range"))
-            lines.append(f"{'':26}{head}")
-            lines.append(f"{'':26}" + " | ".join(f"{'original':>11} {'corrected':>11}"
-                                                 for _ in range(3)))
+        """jitter, at rest and range of the ticked signals, over the whole take."""
+        if not self.signals.is_open:
+            return
+        rows = []
+        if self.take is not None:
             tracks = {v: self.history.track(v) for v in signals.History.VERSIONS}
-            for key in self.picker.selection:
-                values = {v: signals.summary(key, tracks[v], self.take.unit) for v in tracks}
-                cells = []
-                for name in ("jitter", "rest", "range"):
-                    cells.append(" ".join(
-                        f"{'-':>11}" if not np.isfinite(values[v][name])
-                        else f"{values[v][name]:>11.4g}" for v in tracks))
-                lines.append(f"{signals.SIGNALS[key].label:<26.26}" + " | ".join(cells))
-        self.numbers.config(state=tk.NORMAL)
-        self.numbers.delete("1.0", tk.END)
-        self.numbers.insert("1.0", "\n".join(lines))
-        self.numbers.config(state=tk.DISABLED)
+            for key, entry in self.signals.selection.items():
+                rows.append((signals.SIGNALS[key].label, {
+                    v: signals.summary(key, tracks[v], self.take.unit) if entry[v] else None
+                    for v in tracks}))
+        self.signals.show_numbers(rows)
 
     # ------------------------------------------------------------------
     # Playing
@@ -301,6 +287,9 @@ class ReplayTab(VideoTab):
     def _draw_text(self, img):
         if self.view.show_skeleton.get():
             put_label(img, [C.POSE_MODELS[self.take.model_key]])
+        take = self.take
+        put_label(img, kinematics.yaw_lines(take.results[self.index],
+                                            take.corrected[self.index]), right=True)
 
     def _shown(self, index):
         self.body.show_frame(index)
@@ -311,4 +300,5 @@ class ReplayTab(VideoTab):
 
     def close(self):
         super().close()
+        self.signals.close()
         self.body.close()

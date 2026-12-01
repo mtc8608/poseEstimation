@@ -242,7 +242,10 @@ REPLAY_SPEED_SLIDER_PX = 250
 REPLAY_TREE_WIDTH_PX = 260         # of the tree of videos at the start
 REPLAY_TREE_MIN_COLUMN_PX = 220    # its rows are scrolled sideways below this width
 REPLAY_FACTS_ROWS = 11     # of the description below the tree; more are scrolled
-REPLAY_NUMBERS_ROWS = 5     # of the table of the ticked signals; more are scrolled
+# The table of the ticked signals: rows at the start, width, and that of a signal's name.
+SIGNALS_TABLE_ROWS = 10
+SIGNALS_TABLE_COLUMNS = 104
+SIGNALS_LABEL_WIDTH = 26
 # The 3D body (interface/body_view.py): image size in pixels; lengths in body lengths.
 BODY_VIEW_SIZE = (400, 380)
 BODY_VIEW_COLOUR = "#f0f0f0"                 # background
@@ -316,8 +319,6 @@ SIGNAL_REGIONS = {"centre": "Head and trunk", "left_arm": "Left arm",
                   "right_leg": "Right leg"}
 SIGNAL_CATEGORIES = {"position": "Position", "speed": "Speed", "angle": "Angle",
                      "state": "Model joint angle"}
-# One plot each, in this order.
-SIGNAL_QUANTITIES = ("x", "y", "z", "speed", "angle", "state")
 # The parts of a side that belong to its arm; the others belong to its leg.
 SIGNAL_ARM_PARTS = ("shoulder", "elbow", "forearm", "wrist", "hand")
 # A point between others, for the angles.
@@ -348,23 +349,46 @@ SUMMARY_JITTER_S = 0.15
 SUMMARY_REST_PERCENT = 20
 SUMMARY_REST_S = 1.0
 
+# The layouts of the plots (lib/layouts.py), and the longest name one can have.
+PLOTS_FILE = PROJECT_DIR / "plots.json"
+LAYOUT_NAME_MAX = 60
+# More rows or columns than this are taken for a mistake in the file.
+LAYOUT_CELLS_MAX = 1000
 # Plots: how many seconds Live shows, how often they are redrawn (every N
 # frames; a full matplotlib redraw costs tens of ms). The plots window's size at the
-# start (1200 x 800 pixels at this resolution) and the margins of a plot in it (left,
-# right, below, above), inches.
+# start (1200 x 800 pixels at this resolution).
 PLOT_WINDOW_S = 10.0
 PLOT_REDRAW_EVERY = 15
 PLOT_FIGSIZE_IN = (13.33, 8.89)
 PLOT_DPI = 90
-PLOT_MARGINS_IN = (0.6, 0.15, 0.45, 0.3)
-PLOT_COLUMNS = 2
+# Margins of a plot: the row of buttons above it and the space around texts, pixels; width of
+# a letter and height of a line, shares of the text's size; letters of a number on the y axis.
+PLOT_BUTTONS_PX = 28
+PLOT_PAD_PX = 6
+PLOT_LETTER_WIDTH = 0.62
+PLOT_LINE_HEIGHT = 1.35
+PLOT_NUMBER_LETTERS = 5
+PLOT_TEXT_MIN_PX = 6      # a title or label too long for its place gets smaller down to this
+# How the plots look at first (lib/plot_style.py). Text sizes in pixels, line widths in
+# points; the original's line has a lighter shade.
+PLOT_STYLE = {
+    "title_px": 22, "label_px": 20, "tick_px": 18, "legend_px": 18,
+    "family": "DejaVu Sans", "bold_titles": False, "text_colour": "#000000",
+    "original_width": 2.4, "corrected_width": 1.2,
+    "cursor_colour": "#000000", "dot_px": 5,
+    "background": "#ffffff", "frame": True, "grid": True, "grid_strength": 0.3,
+    "legend_place": "upper left", "legend_opacity": 0.5, "legend_per_curve": False}
+# A new layout's rows and columns; height of the list of curves in the pop-up of a plot,
+# pixels.
+LAYOUT_NEW_SIZE = (2, 2)
+PLOT_EDITOR_HEIGHT_PX = 220
+STYLE_WRAP_PX = 360      # width of the error text of the pop-up for the style
 # The plots are drawn in a process of their own; it gets this long to end, seconds.
 PLOT_STOP_S = 1.0
 # Height of the signal picker's scrolled part, pixels: about that of the video.
 PICKER_HEIGHT_PX = 430
-# Line width of an original curve, points; a corrected one's is CORRECTED_SCALE of it.
-PLOT_LINE_WIDTH_PT = 2.4
-# Share of white mixed into the signal's colour for its original curve.
+# Share of white (in the plots, of their background) mixed into the colour of an original
+# curve.
 PLOT_ORIGINAL_TINT = 0.5
 # Colours (RGB hex) that newly ticked signals get, in this order.
 PLOT_PALETTE = ("#1f77b4", "#ff7f0e", "#2ca02c", "#d62728", "#9467bd",

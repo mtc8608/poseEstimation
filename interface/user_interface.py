@@ -11,9 +11,9 @@ model, and below it four tabs. Live:
     |                   [ ] Show corrected                      |
     |                   [Plots]                                 |
     +------------------------------+----------------------------+
-    |                              |  signal picker: a tab per  |
-    |  live video                  |  body region; original,    |
-    |                              |  corrected and colour      |
+    |                              |                            |
+    |  live video                  |                            |
+    |                              |                            |
     +------------------------------+----------------------------+
     |  fps, delay, inference time, recording time, file name    |  status
     +-----------------------------------------------------------+
@@ -78,12 +78,11 @@ What each control does
                          is used. Red and disabled without an accepted model,
                          grey with the 2D models; the status line says why.
 
-Signal picker and plots
+Signals and plots
     A signal (lib/signals.py) is a point's x, y, z or speed, the angle at a joint, or
     a joint angle of the body model. Each can be plotted as original (thick, lighter
     shade) and as corrected (thin, full colour, on top); the body model's joint angles
-    only as corrected. The choice is kept in settings.json and shared by the Live and
-    the Replay tab.
+    only as corrected.
     With MediaPipe positions are world coordinates (metres, hips at the origin, y
     downwards). MoveNet and YOLO are 2D: x and y are image pixels, z is empty, and
     angle and speed (px/s) are those of the projection on the image. Corrected
@@ -91,9 +90,12 @@ Signal picker and plots
     MediaPipe's. Angles are unsigned, 180 deg = straight. Speed is the frame-to-frame
     speed, EMA-smoothed. Points below constants.SIGNAL_SCORE_THRESHOLD are a gap in
     the original's curve; the corrected one goes on.
-    The plots are in a window of their own, one per quantity (interface/playback.py). It
+    The plots are in a window of their own (interface/playback.py), where the user arranges
+    them, over time or against a signal; the layouts are kept in plots.json. It
     shows what belongs to the tab: the live curves, or the take open on Replay; nothing on
     the other tabs. Live collects poses for it only while it is open.
+    The signals of the trails and of the table of numbers, both on Replay, are ticked in
+    another window (interface/signals_window.py) and kept in settings.json.
     The plots scroll live over the last constants.PLOT_WINDOW_S seconds. When a
     take starts they restart at t = 0 (the CSV's t_s); when it ends they freeze
     on the take until Capture is used again.
@@ -125,7 +127,7 @@ import cv2                      # flipping, the countdown digit
 
 import constants as C
 import settings
-from lib import kinematics, subjects
+from lib import kinematics, layouts, subjects
 from lib.models import load_model
 from lib.pipeline import Config, Pipeline, Take
 from lib.utils import Ema, draw_poses, open_camera, put_label
@@ -134,7 +136,6 @@ from interface.cut_tab import CutTab
 from interface.playback import PlotWindow
 from interface.replay_tab import ReplayTab
 from interface.settings_window import SettingsWindow
-from interface.signal_picker import SignalPicker
 from interface.subjects_tab import CapturePrompt, SubjectsTab
 from interface.widgets import ViewCard, show_image
 
@@ -182,6 +183,8 @@ class PoseApp:
         # Why the ticked signals could not be saved, shown in the status line.
         self.save_note = ""
 
+        self._load_layouts()
+
         # Smoothed readouts.
         self.shown_s, self.delay_ms = Ema(), Ema()
         self.infer_ms, self.ik_ms = Ema(), Ema()
@@ -205,6 +208,9 @@ class PoseApp:
         # camera is released and the CSV is flushed.
         self.root.protocol("WM_DELETE_WINDOW", self._on_close)
         self.start_camera()
+        note = "   ".join(filter(None, (self.layouts_note, self.save_note.strip())))
+        if note:
+            self.status_rec.config(text=note)
 
     # ------------------------------------------------------------------
     # Widget layout
@@ -237,14 +243,16 @@ class PoseApp:
                                      command=self.toggle_capture)
         self.btn_capture.pack(side=tk.LEFT, padx=pad)
 
-        self.plot = PlotWindow(self.root, self._feed_plots, self._plots_closed)
+        self.plot = PlotWindow(self.root, self._feed_plots, self._plots_closed, self.layouts,
+                               self._save_layouts)
+        self.plot.notice = self.layouts_note
         self.view = ViewCard(controls, self.plot.open)
         self.view.frame.pack(side=tk.LEFT, padx=pad)
         self.grey = self.view.chk_corrected.cget("disabledforeground")
         self.active_label = tk.Label(controls, text="")
         self.active_label.pack(side=tk.LEFT, padx=pad)
 
-        # Middle row: live video on the left, signal picker on the right.
+        # Middle row: live video.
         middle = tk.Frame(self.live)
         middle.pack(side=tk.TOP, fill=tk.X, padx=pad, pady=pad)
 
@@ -254,12 +262,6 @@ class PoseApp:
                               width=80, height=24)
         self.video.pack(side=tk.LEFT, anchor="n")
 
-        self.picker = SignalPicker(middle, settings.plot_signals(), self._signals_changed)
-        self.picker.frame.pack(side=tk.LEFT, anchor="n", fill=tk.BOTH, expand=True,
-                               padx=(3 * pad, pad))
-
-        self.plot.set_selection(self.picker.selection)
-
         # Bottom: two status lines, performance and recording.
         self.status_perf = tk.Label(self.live, text="", anchor="w", font=("monospace", 10))
         self.status_perf.pack(side=tk.TOP, fill=tk.X, padx=pad)
@@ -268,7 +270,7 @@ class PoseApp:
         self.status_rec.pack(side=tk.TOP, fill=tk.X, padx=pad, pady=(0, pad))
 
         self.replay = ReplayTab(self.notebook, self._replay_context, self._signals_changed,
-                                self.picker.selection, self.worker, self._save_correction,
+                                settings.plot_signals(), self.worker, self._save_correction,
                                 self.plot)
         self.notebook.add(self.replay.frame, text="Replay")
 
@@ -312,23 +314,42 @@ class PoseApp:
         self.view.chk_corrected.config(
             state=tk.NORMAL if self._can_correct else tk.DISABLED,
             disabledforeground=self.grey if self.body_model is not None else "red")
-        # A frozen plot can also show the corrected poses it holds.
-        self.picker.set_available(self._can_correct
-                                  or (self.plot_frozen and self.plot.has_corrected))
+
+    def _load_layouts(self):
+        """The layouts of the plots; at the first start there are none yet."""
+        first = not C.PLOTS_FILE.exists()
+        self.layouts, problems = layouts.load(C.PLOTS_FILE)
+        if first:
+            problem = self._save_layouts(self.layouts)
+            if problem:
+                problems.append(problem)
+            else:
+                # The ticks were the plots' before; those of the Signals window start anew.
+                self._keep_signals({})
+        self.layouts_note = "   ".join(problems)
+
+    @staticmethod
+    def _save_layouts(value) -> str:
+        """Store the layouts; a text if it cannot."""
+        try:
+            layouts.save(C.PLOTS_FILE, value)
+        except (OSError, ValueError) as err:
+            return f"Not saved: {err}"
+        return ""
 
     def _signals_changed(self, selection):
-        """Plot the signals ticked in one of the pickers, show them in both, remember them."""
-        self.picker.set_selection(selection)
-        self.plot.set_selection(selection)
-        self.plot.redraw()
-        self.replay.set_selection(selection)
+        """Remember the ticked signals."""
+        self._keep_signals(selection)
+        if self.save_note:
+            self.status_rec.config(text=self.save_note.strip())
+            self.replay.say(self.save_note.strip())
+
+    def _keep_signals(self, selection):
         try:
             settings.save_plot_signals(selection)
             self.save_note = ""
         except (OSError, ValueError) as err:
             self.save_note = f"   Could not save the ticked signals: {err}"
-            self.status_rec.config(text=self.save_note.strip())
-            self.replay.say(self.save_note.strip())
 
     @property
     def _on_live(self) -> bool:
@@ -764,6 +785,7 @@ class PoseApp:
             img = cv2.flip(img, 1)
         if self.view.show_skeleton.get():
             put_label(img, [C.POSE_MODELS[result.config.model_key]])
+        put_label(img, kinematics.yaw_lines(result.res, result.corrected), right=True)
         return img
 
     @staticmethod

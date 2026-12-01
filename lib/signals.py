@@ -5,6 +5,7 @@ What can be plotted over time, and its values:
 
     Signal   one thing that can be plotted
     SIGNALS  all of them, by id
+    axis_label  the text of an axis with some of them
     History  the poses of the frames so far, original and corrected
     Track    one version's poses over a stretch of frames
     margin_s how long before a curve's start the smoothing of a speed must begin
@@ -38,7 +39,7 @@ class Signal:
     label: str
     region: str          # key of constants.SIGNAL_REGIONS
     category: str        # key of constants.SIGNAL_CATEGORIES
-    quantity: str        # one of constants.SIGNAL_QUANTITIES: the plot it is in
+    quantity: str        # a key of _AXIS_LABELS
     has_original: bool   # False: only the body model has it
 
 
@@ -58,7 +59,7 @@ def _all_signals() -> dict[str, Signal]:
                               _region(point), "speed" if quantity == "speed" else "position",
                               quantity, True))
     for joint in C.SIGNAL_ANGLES:
-        out.append(Signal(f"{joint}.angle", joint.replace("_", " "),
+        out.append(Signal(f"{joint}.angle", f"{joint} angle".replace("_", " "),
                           _region(joint), "angle", "angle", True))
     for column in C.STATE_COLUMNS[7:]:       # without the root
         name = column.removeprefix("q_").removesuffix("_deg")
@@ -68,6 +69,25 @@ def _all_signals() -> dict[str, Signal]:
 
 
 SIGNALS = _all_signals()
+
+# quantity -> (text on an axis, its unit) with metres and, if it differs, with pixels.
+_AXIS_LABELS = {
+    "x": (("x (m)", "m"), ("x (px)", "px")),
+    "y": (("y (m, down)", "m"), ("y (px, down)", "px")),
+    "z": (("z (m)", "m"), ("z (none in 2D)", "")),
+    "speed": (("speed (m/s)", "m/s"), ("speed (px/s)", "px/s")),
+    "angle": (("angle (°)", "°"), ("angle (°, 2D)", "°")),
+    "state": (("model joint angle (°)", "°"),) * 2,
+}
+
+
+def axis_label(ids, unit: str) -> str:
+    """The text of an axis with these signals: their quantity, or the units of several."""
+    labels = [_AXIS_LABELS[SIGNALS[key].quantity][unit != "m"] for key in ids]
+    texts = list(dict.fromkeys(text for text, _ in labels))
+    if len(texts) == 1:
+        return texts[0]
+    return ", ".join(dict.fromkeys(u for _, u in labels if u))
 
 
 # ----------------------------------------------------------------------------
@@ -113,10 +133,6 @@ class History:
     @property
     def t(self) -> np.ndarray:
         return self._data["t"][self._start:self._end]
-
-    @property
-    def has_corrected(self) -> bool:
-        return bool((self._data["corrected", "score"][self._start:self._end] > 0).any())
 
     def append(self, t: float, original: PoseResult | None, corrected: PoseResult | None):
         if self._end == len(self._data["t"]):

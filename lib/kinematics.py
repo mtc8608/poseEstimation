@@ -13,6 +13,7 @@ The kinematic body model of a person and the fit of their body lengths:
     PoseSolver       corrects MediaPipe's poses with a person's fitted model
     correct_take     corrects a whole take, with what comes after each frame too
     body_relative    a corrected pose seen from the torso
+    body_yaw         how far the torso is turned from the camera; yaw_lines, its texts
     read_take        the calibration frames of a raw CSV
     fit              lengths of a person from calibration takes, at the typed height
     comparison       a fitted model next to the literature
@@ -1113,6 +1114,46 @@ def body_relative(pos, length: float):
     x -= (x @ y) * y
     x /= np.linalg.norm(x)
     return (np.asarray(pos, float) - origin) @ np.column_stack([x, y, np.cross(x, y)]) / length
+
+
+def body_yaw(res) -> float | None:
+    """
+    How far the torso of a PoseResult is turned about the vertical, degrees: 0 facing along
+    the camera's axis, positive towards the person's own left, 180 facing away. The mean
+    direction of the lines through the hips and through the shoulders. None without a
+    pose in metres or where one of these points is missing or unsure.
+    """
+    if res is None or not res.found or res.pos is None or res.unit != "m":
+        return None
+    line = np.zeros(2)
+    for part in ("hip", "shoulder"):
+        left, right = (C.POINT_NAMES.index(f"{side}_{part}") for side in ("left", "right"))
+        across = np.asarray(res.pos[left] - res.pos[right], float)[[0, 2]]      # x, z
+        size = np.linalg.norm(across)
+        if (min(res.score[left], res.score[right]) < np.float32(C.SIGNAL_SCORE_THRESHOLD)
+                or not size > 1e-6):      # also not a number
+            return None
+        line += across / size
+    if not np.linalg.norm(line) > 1e-6:
+        return None
+    return math.degrees(math.atan2(line[1], line[0]))
+
+
+def yaw_text(name: str, yaw: float | None) -> str:
+    """A body_yaw as text. OpenCV's font has no degree sign."""
+    if yaw is None:
+        return f"{name} -"
+    size = round(abs(yaw))
+    side = "" if size in (0, 180) else " left" if yaw > 0 else " right"
+    return f"{name} {size} deg{side}"
+
+
+def yaw_lines(original, corrected) -> list:
+    """The texts of a frame's poses; none for the corrected one if there is none."""
+    lines = [yaw_text("original", body_yaw(original))]
+    if corrected is not None:
+        lines.append(yaw_text("corrected", body_yaw(corrected)))
+    return lines
 
 
 # ----------------------------------------------------------------------------

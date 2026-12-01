@@ -21,6 +21,9 @@ paths:
   `correct_take` also uses the frames that follow, so its poses differ from the solver's.
 - **The 3D body** (`kinematics.body_relative`) has the neck point at 0, the trunk's axes and
   the body's length as unit; the original pose has its own axes. Only that view uses it; plots keep metres.
+- **Body angle** on the videos (`kinematics.body_yaw`): the torso's turn about the vertical
+  against the camera's axis (not the line of sight), from `PoseResult.pos`, positive to the
+  person's own left; none in 2D. Written after mirroring.
 - **YOLO** is 2D only, outputs `(x, y, score)` in pixels of the letterboxed
   640x640 input, and must be mapped back to the original frame.
 - **MoveNet** is 2D only (`z` and `world` are None), outputs `(y, x, score)`

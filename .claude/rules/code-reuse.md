@@ -19,9 +19,13 @@ expressed by parameterising something already here.
   `ScrollArea`, `RowList`, `ViewCard`, `TakeForm`, `radio_row`, `show_image`, `video_types`, `check_form`).
 - **Tree of folders and videos** (Replay): `interface/file_tree.py`; it only reads, the rest is the tab's.
 - **Number checks and JSON files**: `lib/values.py`; it must not import `constants`.
-- **Signal picker** of the Live and Replay tabs: `interface/signal_picker.py`; the plots
-  are in the one `PlotWindow` of `interface/playback.py`, drawn by the `SignalFigure` of
-  `interface/plot_process.py` in its own process. It only shows what it is given.
+- **Signal picker and table of numbers** of Replay: `interface/signals_window.py` with
+  `interface/signal_picker.py`. Its ticks are also those of the 3D trails, not of the plots.
+- **Plots**: what is plotted is a `Layout` of `lib/layouts.py` (checks, file); the one
+  `PlotWindow` of `interface/playback.py` arranges it, `interface/plot_editor.py` is the pop-up
+  of a plot, and the `SignalFigure` of `interface/plot_process.py` draws it in its own
+  process. It changes nothing in the tabs. How all plots look is the `Style` of
+  `lib/plot_style.py`, with a field per choice: the file and `interface/style_window.py` follow.
 - **Facts about a video** without opening it: `lib.replay.describe`.
 - **New model**: a wrapper in `lib/models.py` whose `process()` returns a
   `PoseResult` passed through `to_common` (the 18 points of `C.POINT_NAMES`),
@@ -47,6 +51,6 @@ expressed by parameterising something already here.
   Frames in the pipeline are never written to.
 - **Import of videos, and of clips**: `lib/importing.py`.
 - **UI button state**: set only in `_sync_buttons` (Replay, Cut and Individuals tab: `_sync`); the
-  picker's boxes through its `set_available`, called there.
+  picker's boxes through `set_available` of its window, called there.
 - **UI plots**: matplotlib `Figure`, not pyplot; drawn in a process. Keep redraws on Live
-  paced by `C.PLOT_REDRAW_EVERY`; the cursor of Replay is a line of Tk over the picture.
+  paced by `C.PLOT_REDRAW_EVERY`; the cursors of Replay (lines, dots) are drawn by Tk over the picture.

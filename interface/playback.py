@@ -1,27 +1,47 @@
 """
 interface/playback.py
 
-PlotWindow: the window with the plots of the ticked signals (SignalFigure of
-interface/plot_process.py), one for the Live and the Replay tab of
-interface/user_interface.py. Live's curves scroll; a take on Replay is shown whole, with a
-cursor at the frame shown. It only shows what it is given: nothing in it changes the tabs.
+PlotWindow: the window with the plots (SignalFigure of interface/plot_process.py), one for
+the Live and the Replay tab of interface/user_interface.py:
+
+    +---------------------------------------------------------------+
+    | Layout [Squat v] [New] [Rename] [Copy] [Delete]               |
+    | Rows [-] [+]  Columns [-] [+]  [Style]                        |
+    +-------------------------------+-------------------------------+
+    |        [Legend] [Edit] [x]    |                               |
+    |          Knee angles          |         [+ Add plot]          |
+    +-------------------------------+-------------------------------+
+
+The layouts (lib/layouts.py) are arranged here; a plot's own pop-up is in
+interface/plot_editor.py, and that of how all of them look in interface/style_window.py.
+Live's curves scroll; a take on Replay is shown whole, with the
+frame shown marked by a line on the plots over time and by dots on the others. Nothing in
+it changes the tabs.
 """
 
 import tkinter as tk
+from dataclasses import replace
+from tkinter import messagebox, simpledialog, ttk
+
+import numpy as np
 
 from PIL import Image, ImageTk
 
 import constants as C
 import settings
 from lib import worker
+from lib.layouts import Layout
+from interface.plot_editor import PlotEditor
 from interface.plot_process import Pose
+from interface.style_window import StyleWindow
 
 
 class PlotWindow:
     """
     An ordinary window, so the main one stays usable. on_opened() is called when it has
     opened, to fill it, and on_closed() when it has closed. While it is closed, only the
-    selection, and where Live's times count from, are kept.
+    layouts, and where Live's times count from, are kept. on_layouts(layouts) is called
+    after every change of them, and gives a text if they could not be saved.
 
     The figure is in another process, which runs while the window is open, so nothing here
     waits for a drawing: what is to be done is collected, and sent when the one before is
@@ -29,19 +49,20 @@ class PlotWindow:
     the next clear() or show_take() starts another.
     """
 
-    def __init__(self, parent, on_opened, on_closed):
+    def __init__(self, parent, on_opened, on_closed, layouts, on_layouts):
         self.parent, self.on_opened, self.on_closed = parent, on_opened, on_closed
-        self.win = self.canvas = None
+        self.layouts, self.on_layouts = layouts, on_layouts
+        self.win = self.canvas = self.style_window = None
         self.process = self._conn = None
         self.image = None          # last one drawn
+        self.notice = ""           # what was wrong with the stored layouts
         self.text = ""             # shown instead of the plots
-        self.selection = {}
         self.t_origin, self.unit = 0.0, "m"
         self.cursor_t = 0.0
-        self.has_corrected = False
         self._photo = None
-        self._boxes, self._span = [], None    # see plot_process.serve
-        self._lines = []           # canvas items of the cursor, one per box
+        self._marks, self._times = [], None    # of the image, see plot_process.serve
+        self._items = []           # canvas items of the cursor, one per mark
+        self._buttons = []         # of the cells
         self._size = tuple(round(inches * C.PLOT_DPI) for inches in C.PLOT_FIGSIZE_IN)
         self._commands = []        # not sent yet
         self._wanted = False       # a drawing is asked for
@@ -68,25 +89,56 @@ class PlotWindow:
             return
         self.win = tk.Toplevel(self.parent)
         self.win.title("Plots")
-        self.win.geometry("{}x{}".format(*self._size))
         self.win.protocol("WM_DELETE_WINDOW", self.close)
-        self.canvas = tk.Canvas(self.win, bg="white", highlightthickness=0)
+        self._toolbar()
+        self.canvas = tk.Canvas(self.win, highlightthickness=0,
+                                width=self._size[0], height=self._size[1])
         self.canvas.pack(fill=tk.BOTH, expand=True)
         self._picture = self.canvas.create_image(0, 0, anchor="nw")
         self._message = self.canvas.create_text(0, 0, justify=tk.CENTER)
         self.canvas.bind("<Configure>", self._resized)
         self._set_text("")
+        self._sync()
+        self._set_colours()
+        self.style_window = StyleWindow(self.win, self._style_changed)
         self.on_opened()
+
+    def _toolbar(self):
+        pad = C.UI_PADDING
+        row = tk.Frame(self.win)
+        row.pack(side=tk.TOP, fill=tk.X, padx=pad, pady=pad)
+        self.btn = {}
+
+        def button(key, text, command, width=None):
+            self.btn[key] = tk.Button(row, text=text, width=width, command=command)
+            self.btn[key].pack(side=tk.LEFT)
+        tk.Label(row, text="Layout").pack(side=tk.LEFT)
+        self.choice = ttk.Combobox(row, width=20, state="readonly")
+        self.choice.bind("<<ComboboxSelected>>", self._chosen)
+        self.choice.pack(side=tk.LEFT, padx=pad)
+        for text, command in (("New", self._new), ("Rename", self._rename),
+                              ("Copy", self._copy), ("Delete", self._delete)):
+            button(text, text, command)
+        for text, key, rows, columns in (("Rows", "row", 1, 0), ("Columns", "col", 0, 1)):
+            tk.Label(row, text=text).pack(side=tk.LEFT, padx=(3 * pad, 0))
+            for sign, step in (("-", -1), ("+", 1)):
+                button(key + sign, sign, width=2, command=lambda r=step * rows,
+                       c=step * columns: self._resize_grid(r, c))
+        button("Style", "Style", lambda: self.style_window.open(self.layouts.style))
+        self.btn["Style"].pack(padx=(3 * pad, 0))
+        # A long text must not widen the window.
+        self.note = tk.Label(self.win, fg="red", anchor="w", width=1, text=self.notice)
+        self.note.pack(side=tk.TOP, fill=tk.X, padx=pad)
 
     def close(self):
         if not self.is_open:
             return
         self._drop()
+        self.style_window.close()
         self.win.destroy()
         self.win = self.canvas = None
         self.image = self._photo = None
-        self._boxes, self._span, self._lines = [], None, []
-        self.has_corrected = False
+        self._marks, self._times, self._items, self._buttons = [], None, [], []
         self.on_closed()
 
     def _resized(self, event):
@@ -94,6 +146,7 @@ class PlotWindow:
         self.canvas.coords(self._message, event.width / 2, event.height / 2)
         self.canvas.itemconfig(self._message, width=max(event.width - 20, 1))
         self._command("resize", *self._size)
+        self._place_buttons()
         if not self.text and (self.image is None or self.image.size != self._size):
             self.redraw()
 
@@ -105,6 +158,139 @@ class PlotWindow:
             self.image = self._photo = None
             self.canvas.itemconfig(self._picture, image="")
             self._set_cursors([], None)
+        self._place_buttons()
+
+    # ------------------------------------------------------------------
+    # The layouts
+    # ------------------------------------------------------------------
+    def _sync(self):
+        """Set the toolbar and the cells' buttons from the layouts."""
+        shown = self.layouts.shown
+        self.choice.config(values=list(self.layouts.layouts))
+        self.choice.set(self.layouts.current)
+        for key, on in (("Delete", len(self.layouts.layouts) > 1), ("row-", shown.rows > 1),
+                        ("col-", shown.columns > 1)):
+            self.btn[key].config(state=tk.NORMAL if on else tk.DISABLED)
+        self._place_buttons()
+
+    def _place_buttons(self):
+        """Legend, Edit and x on every plot, Add plot in every free cell; none beside a text."""
+        for button in self._buttons:
+            button.destroy()
+        self.canvas.delete("button")
+        self._buttons = []
+        if self.text:
+            return
+        layout = self.layouts.shown
+        wide, high = self._size[0] / layout.columns, self._size[1] / layout.rows
+
+        def put(text, command, x, y, anchor):
+            button = tk.Button(self.canvas, text=text, command=command, padx=4, pady=0,
+                               font=("TkDefaultFont", 8))
+            self.canvas.create_window(x, y, window=button, anchor=anchor, tags="button")
+            self._buttons.append(button)
+            return button
+        for plot in layout.plots:
+            x, y = (plot.column - 1 + plot.width) * wide - 4, (plot.row - 1) * high + 2
+            remove = put("x", lambda p=plot: self._remove(p), x, y, "ne")
+            x -= remove.winfo_reqwidth() + 2
+            edit = put("Edit", lambda p=plot: self._edit(p, p.row, p.column), x, y, "ne")
+            legend = put("Legend", lambda p=plot: self._toggle_legend(p),
+                         x - edit.winfo_reqwidth() - 2, y, "ne")
+            legend.config(relief=tk.SUNKEN if plot.legend else tk.RAISED)
+        for row, column in layout.free_cells():
+            put("+ Add plot", lambda r=row, c=column: self._edit(None, r, c),
+                (column - 0.5) * wide, (row - 0.5) * high, "center")
+
+    def _change(self, change):
+        """Use and save what change() gives; a ValueError is shown and changes nothing."""
+        if not self.is_open:         # a dialog outlived it
+            return
+        try:
+            layouts = change()
+        except ValueError as err:
+            self.note.config(text=str(err))
+            return
+        self.layouts, self.notice = layouts, ""
+        self.note.config(text=self.on_layouts(layouts))
+        self._sync()
+        self._command("set_layout", layouts.shown)
+        self.redraw()
+
+    def _ask_name(self, title, start=""):
+        return simpledialog.askstring(title, "Name of the layout", initialvalue=start,
+                                      parent=self.win)
+
+    def _chosen(self, _event):
+        self.choice.selection_clear()
+        self._change(lambda: self.layouts.choose(self.choice.get()))
+
+    def _new(self):
+        name = self._ask_name("New layout")
+        if name is not None:
+            self._change(lambda: self.layouts.added(name, Layout(*C.LAYOUT_NEW_SIZE, ())))
+
+    def _rename(self):
+        name = self._ask_name("Rename layout", self.layouts.current)
+        if name is not None:
+            self._change(lambda: self.layouts.renamed(self.layouts.current, name))
+
+    def _copy(self):
+        name = self._ask_name("Copy layout", self.layouts.current)
+        if name is not None:
+            # What cannot be used stays with the one it came from.
+            shown = self.layouts.shown
+            self._change(lambda: self.layouts.added(
+                name, Layout(shown.rows, shown.columns, shown.plots)))
+
+    def _delete(self):
+        name = self.layouts.current
+        if messagebox.askyesno("Delete layout", f"Delete the layout {name}?",
+                               parent=self.win):
+            self._change(lambda: self.layouts.removed(name))
+
+    def _resize_grid(self, rows: int, columns: int):
+        """Add rows or columns, or take them off."""
+        shown = self.layouts.shown
+        size = shown.rows + rows, shown.columns + columns
+        lost = shown.lost(*size)
+        if lost:
+            names = ", ".join(plot.title or "without a title" for plot in lost)
+            if not messagebox.askyesno("Plots", f"This also removes these plots: {names}. "
+                                       "Continue?", parent=self.win):
+                return
+        self._change(lambda: self.layouts.changed(shown.resized(*size)))
+
+    def _edit(self, plot, row: int, column: int):
+        """Change a plot, or add one (None) in a cell."""
+        shown = self.layouts.shown
+        new = PlotEditor(self.win, shown, plot, row, column).result
+        if new is not None:
+            self._change(lambda: self.layouts.changed(shown.put(new, plot)))
+
+    def _toggle_legend(self, plot):
+        self._change(lambda: self.layouts.changed(
+            self.layouts.shown.put(replace(plot, legend=not plot.legend), plot)))
+
+    def _style_changed(self, style):
+        self.layouts = replace(self.layouts, style=style)
+        self.notice = ""
+        self.note.config(text=self.on_layouts(self.layouts))
+        self._set_colours()
+        self._set_cursors(self._marks, self._times)
+        self._command("set_style", style)
+        self.redraw()
+
+    def _set_colours(self):
+        """Of what is not in the picture."""
+        style = self.layouts.style
+        self.canvas.config(bg=style.background)
+        self.canvas.itemconfig(self._message, fill=style.text_colour)
+
+    def _remove(self, plot):
+        if messagebox.askyesno("Remove plot", f"Remove {plot.title or 'the plot'}?",
+                               parent=self.win):
+            self._change(lambda: self.layouts.changed(self.layouts.shown.without(plot)))
 
     # ------------------------------------------------------------------
     # What is shown
@@ -117,7 +303,6 @@ class PlotWindow:
     def clear(self, t_origin: float, unit: str):
         """Live's plots, empty; times are shown relative to t_origin, positions in unit."""
         self.t_origin, self.unit = t_origin, unit
-        self.has_corrected = False
         if self._plots("Plots: Live"):
             self._command("clear", t_origin, unit)
 
@@ -125,9 +310,7 @@ class PlotWindow:
         """Keep the poses of a frame (PoseResults; corrected may be None)."""
         if self.process is None:
             return
-        original, corrected = Pose.of(original), Pose.of(corrected)
-        self.has_corrected = self.has_corrected or corrected is not None
-        self._command("add", t_now, original, corrected, rolling)
+        self._command("add", t_now, Pose.of(original), Pose.of(corrected), rolling)
 
     def show_take(self, history, unit: str, name: str, t: float):
         """A whole take, its poses as a lib.signals.History, with the cursor at t."""
@@ -137,26 +320,35 @@ class PlotWindow:
             self.redraw()
 
     def set_cursor(self, t: float):
-        """Put the vertical line of a whole take at a time."""
+        """Mark a time of a whole take: lines over time, dots on the other plots."""
         self.cursor_t = t
-        if self._span is None:
+        if self._times is None:
             return
-        first, last = self._span
+        first, last = float(self._times[0]), float(self._times[-1])
         share = (t - first) / max(last - first, 1e-3)
-        for item, (left, top, right, bottom) in zip(self._lines, self._boxes):
-            x = left + share * (right - left)
-            self.canvas.coords(item, x, top, x, bottom)
+        frame = max(0, int(np.searchsorted(self._times, t, side="right")) - 1)
+        for item, (kind, where, *_) in zip(self._items, self._marks):
+            if kind == "line":
+                left, top, right, bottom = where
+                x = left + share * (right - left)
+                self.canvas.coords(item, x, top, x, bottom)
+                continue
+            x, y = where[frame].tolist()
+            known = x == x and y == y      # NaN is not itself
+            if known:
+                r = self.layouts.style.dot_px
+                self.canvas.coords(item, x - r, y - r, x + r, y + r)
+            self.canvas.itemconfig(item, state=tk.NORMAL if known else tk.HIDDEN)
 
-    def _set_cursors(self, boxes, span):
-        self.canvas.delete(*self._lines)
-        self._boxes, self._span = boxes, span
-        self._lines = [self.canvas.create_line(0, 0, 0, 0, fill=C.PLOT_CURSOR_COLOUR)
-                       for _ in boxes]
+    def _set_cursors(self, marks, times):
+        self.canvas.delete(*self._items)
+        self._marks, self._times = marks, times
+        colour = self.layouts.style.cursor_colour
+        self._items = [
+            self.canvas.create_line(0, 0, 0, 0, fill=colour) if mark[0] == "line"
+            else self.canvas.create_oval(0, 0, 0, 0, fill=mark[2], outline=colour)
+            for mark in marks]
         self.set_cursor(self.cursor_t)
-
-    def set_selection(self, selection: dict):
-        self.selection = selection
-        self._command("set_selection", selection)
 
     def settings_changed(self):
         self._command("settings", settings.snapshot())
@@ -182,7 +374,8 @@ class PlotWindow:
                 self._failed(str(err))
                 return False
             # A first, small drawing: what follows is not sent before the process reads.
-            self._commands = [("resize", self._size), ("set_selection", (self.selection,))]
+            self._commands = [("resize", self._size), ("set_style", (self.layouts.style,)),
+                              ("set_layout", (self.layouts.shown,))]
             self._set_text("")
             self._wanted = True
             self._poll()
@@ -206,11 +399,11 @@ class PlotWindow:
                 if isinstance(reply, str):
                     self._failed(reply)
                     return
-                size, boxes, span = reply
+                size, marks, times = reply
                 data = self._conn.recv_bytes()
                 self._busy = False
                 if not self.text:
-                    self._show(Image.frombytes("RGB", size, data), boxes, span)
+                    self._show(Image.frombytes("RGB", size, data), marks, times)
             if self._wanted and not self._busy:
                 self._conn.send(self._commands)
                 self._commands = []
@@ -221,11 +414,11 @@ class PlotWindow:
         if self._busy:
             self._job = self.win.after(C.UI_TICK_MS, self._poll)
 
-    def _show(self, image, boxes, span):
+    def _show(self, image, marks, times):
         self.image = image
         self._photo = ImageTk.PhotoImage(image)
         self.canvas.itemconfig(self._picture, image=self._photo)
-        self._set_cursors(boxes, span)
+        self._set_cursors(marks, times)
 
     def _failed(self, reason: str):
         self._drop()

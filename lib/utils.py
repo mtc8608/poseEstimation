@@ -147,11 +147,16 @@ def draw_poses(img: np.ndarray, original: PoseResult, corrected: PoseResult | No
                       C.CORRECTED_SCALE)
 
 
-def put_label(img: np.ndarray, lines, origin=(10, 25)):
-    """Write text lines with a dark backing box so they stay readable."""
+def put_label(img: np.ndarray, lines, origin=(10, 25), right=False):
+    """
+    Write text lines with a dark backing box so they stay readable. right: they end at the
+    right edge, as far from it as origin says.
+    """
     x, y = origin
     for line in lines:
         (tw, th), _ = cv2.getTextSize(line, cv2.FONT_HERSHEY_SIMPLEX, C.FONT_SCALE, 1)
+        if right:
+            x = img.shape[1] - origin[0] - tw
         cv2.rectangle(img, (x - 4, y - th - 6), (x + tw + 4, y + 6), C.COLOUR_TEXT_BG, -1)
         cv2.putText(img, line, (x, y), cv2.FONT_HERSHEY_SIMPLEX, C.FONT_SCALE,
                     C.COLOUR_TEXT, 1, cv2.LINE_AA)

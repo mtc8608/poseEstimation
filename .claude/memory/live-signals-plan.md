@@ -7,6 +7,8 @@ metadata:
 
 # Configurable signals on the Live tab
 
+Superseded in part (2026-12-01): what is plotted, and where the picker and the numbers table are, is in [[custom-plots-plan]].
+
 Status (2026-11-29): coded and tested without a webcam; the webcam check is pending. Work on `main` ([[always-use-main]]), no commits unless asked.
 
 ## Intent

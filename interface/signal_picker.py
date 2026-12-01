@@ -1,14 +1,14 @@
 """
 interface/signal_picker.py
 
-The picker of the Live and the Replay tab of interface/user_interface.py: which signals are plotted,
-as original, corrected or both, and in which colour. One tab per body region
+The picker in the window of interface/signals_window.py: which signals are in its table and
+have a trail, as original, corrected or both, and in which colour. One tab per body region
 (constants.SIGNAL_REGIONS), in it a section per category. The signals themselves are
 in lib/signals.py.
 
 A signal only the body model has shows "-" instead of the original's box. The
 corrected boxes are greyed, with their ticks kept, while there is nothing to correct
-with. Clicking a colour changes it; the original's curve has a lighter shade of it.
+with. Clicking a colour changes it; the original's trail has a lighter shade of it.
 """
 
 import tkinter as tk
@@ -16,7 +16,18 @@ from tkinter import colorchooser, ttk
 
 import constants as C
 from lib.signals import SIGNALS
-from interface.widgets import ScrollArea
+from interface.widgets import ScrollArea, free_colour
+
+
+def clean(selection: dict) -> dict:
+    """A picker's selection without signals that do not exist, or that have no tick."""
+    out = {}
+    for key, entry in selection.items():
+        if key in SIGNALS:
+            original = entry["original"] and SIGNALS[key].has_original
+            if original or entry["corrected"]:
+                out[key] = {**entry, "original": original}
+    return out
 
 
 class SignalRow:
@@ -59,12 +70,7 @@ class SignalPicker:
 
     def __init__(self, parent, selection: dict, on_change):
         self.on_change = on_change
-        self.selection = {}
-        for key, entry in selection.items():
-            if key in SIGNALS:
-                original = entry["original"] and SIGNALS[key].has_original
-                if original or entry["corrected"]:
-                    self.selection[key] = {**entry, "original": original}
+        self.selection = clean(selection)
         self.frame = tk.Frame(parent)
         self.notebook = ttk.Notebook(self.frame)
         self.notebook.pack(side=tk.TOP, fill=tk.BOTH, expand=True)
@@ -95,26 +101,16 @@ class SignalPicker:
                 row += 1
         area.add_wheel(*inside.winfo_children())
 
-    def set_selection(self, selection: dict):
-        """Show a selection made elsewhere; on_change is not called."""
-        self.selection = {k: dict(v) for k, v in selection.items()}
-        for key, row in self.rows.items():
-            row.show(self.selection.get(key))
-
     def _copy(self):
         return {k: dict(v) for k, v in self.selection.items()}
-
-    def _free_colour(self) -> str:
-        """The first palette colour that is least used."""
-        used = [entry["colour"] for entry in self.selection.values()]
-        return min(C.PLOT_PALETTE, key=used.count)
 
     def changed(self, key):
         """A box of the signal was clicked."""
         row = self.rows[key]
         original, corrected = row.original_var.get(), row.corrected_var.get()
         if original or corrected:
-            entry = self.selection.get(key) or {"colour": self._free_colour()}
+            entry = self.selection.get(key) or {
+                "colour": free_colour(e["colour"] for e in self.selection.values())}
             self.selection[key] = {"original": original, "corrected": corrected,
                                    "colour": entry["colour"]}
         else:

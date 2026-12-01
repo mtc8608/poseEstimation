@@ -5,6 +5,8 @@ metadata:
   type: project
 ---
 
+Superseded in part (2026-12-01): what is plotted, and where the picker and the numbers table are, is in [[custom-plots-plan]].
+
 Status (2026-11-29): coded and tested without a webcam; the user's check is pending. Related: [[replay-inertia-plan]], [[threaded-pipeline-plan]].
 
 ## Intent
