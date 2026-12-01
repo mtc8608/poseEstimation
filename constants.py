@@ -474,6 +474,17 @@ FIT_PROCESSES = 12         # that share the work, at most as many as there are C
 # length there: all together, and those of the worst frame. From three people.
 FIT_MAX_RMS_PERCENT = 3.0
 FIT_MAX_WORST_PERCENT = 6.0
+# A fit stalls if all of its steps are refused although this share of the cost was
+# expected to be gained. An assumption.
+FIT_STALL_GAIN = 1e-3
+# In a step of the lengths a frame whose cost would rise more than this many times takes
+# the share of its own step that costs least, or none. Assumptions.
+FIT_STEP_SHARES = (1.0, 0.25, 0.0)
+FIT_STEP_RISE = 1.5
+# The lengths are the literature's if none is further from it, in SDs. An assumption.
+FIT_LITERATURE_SD = 0.1
+FIT_ARM_DEG = (45, 120)    # an upper arm in the image is down below, overhead from this
+FIT_LOG_ROWS = 10          # of the fit's log on screen; more are scrolled
 # A frame whose points are further off than this gets other poses to start from: those of
 # the good frames nearest to it, and raised arms, spread over these ranges of elevation,
 # direction (0 forwards, 90 sideways) and twist, degrees.
@@ -537,7 +548,7 @@ INERTIA_MAX_GAP_S = 0.25       # no expectation across a longer time between fra
 SMOOTH_ITERATIONS = 25
 SMOOTH_TOLERANCE = 1e-4
 SMOOTH_TRIES = 10             # dampings tried per step, until one lowers the cost
-SMOOTH_SD_LIMIT_DEG = 1.0     # joint limits are this soft meanwhile, then exact
+SMOOTH_SD_LIMIT_DEG = 1.0     # joint limits are this soft meanwhile (the fit's too), then exact
 SMOOTH_LIMIT_MARGIN_DEG = 0.5    # a pose this close to a limit is held by it
 # endregion
 

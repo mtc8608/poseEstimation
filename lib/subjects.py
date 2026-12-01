@@ -282,9 +282,12 @@ def rename_take(subject: Subject, name: str, note: str) -> str:
 
 def fit_problem(model: dict) -> str:
     """
-    Why a kinematic_model block is not accepted, "" if it is: it must be close enough to
-    the video, or, if it does not say how close it is, its fit must have converged.
+    Why a kinematic_model block is not accepted, "" if it is: its fit must not have stalled,
+    and it must be close enough to the video, or, if it does not say how close it is, its
+    fit must have converged.
     """
+    if model.get("stalled") is True:
+        return "the fit stalled: the body lengths could not be improved"
     rms, worst = model.get("rms_percent"), model.get("worst_percent")
     if not all(isinstance(v, (int, float)) for v in (rms, worst)):
         return "" if model.get("converged") is True else "the fit did not converge"

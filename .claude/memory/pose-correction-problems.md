@@ -5,12 +5,12 @@ metadata:
   type: project
 ---
 
-Status (2026-12-01): investigated only, no code changed. Found on P001 with model version 8 (from calib_TShirt_001); numbers are from the frame-by-frame solver unless said. Related: [[calibration-plan]], [[replay-inertia-plan]], [[rom-anthropometry-references]].
+Status (2026-12-01): action 1 is coded, the others only investigated. Found on P001 with model version 8 (from calib_TShirt_001); numbers are from the frame-by-frame solver unless said. Related: [[calibration-plan]], [[replay-inertia-plan]], [[rom-anthropometry-references]].
 
 # Actions
 Order recommended by the assistant, not yet approved by the user, except that action 1 was asked for.
-1. **Shoulder ratio: the fit stalls.** Cause found (see "The fit stalls"), nothing changed. To decide with the user: (a) a step of the lengths that knows the limits, as `correct_take` has; (b) the cone for raised arms; (c) `converged` must not be true when no step was accepted, and the result window should say when the lengths are still the literature's; then refit P001.
-2. **Arm start and retry**: `_init_root` leaves the arms hanging; `PoseSolver` has no check or retry, the fit has.
+1. **Shoulder ratio: the fit stalls.** Fixed in code (2026-12-01, [[fit-stall-plan]]); P001 still has to be refitted and saved by the user. Left: the cone near 180 degrees (a frame can sit in a wrong minimum; needs its own plan, also changes Live and Replay).
+2. **Arm start and retry**: `_init_root` leaves the arms hanging; `PoseSolver` has no check or retry, the fit has. The fit is affected too: P004 frame 21 of 30, too close to be retried.
 3. **Joint limits**: finite, sourced limits for trunk (backwards, sideways), neck and shoulder adduction; tighter elbow (-22 now) and wrist; look at shoulder twist, which has one range for every arm position.
 4. **Arms through the body**: no shapes or collisions; angle limits cannot prevent it. mink has `CollisionAvoidanceLimit`.
 5. **Scale-free solving** (user's intent: ratios only, body = 1, so that absolute size does not matter): see below.
@@ -26,7 +26,7 @@ Order recommended by the assistant, not yet approved by the user, except that ac
 
 # The fit stalls (2026-12-01, action 1)
 - P001's model version 8 is the literature scaled to 175 cm: no length moved (cost of the lengths 0.00). It was still accepted, with `converged` true: rms 2.52% and worst frame 5.33%.
-- `_descend` clamps the poses after each step, which the step does not know about. Without the clamp the first step lowers the cost, with it the cost rises (TShirt, 300 frames, damping 1: -29 without, +123 with; nearly all of it from the right shoulder). Every step is refused, at up to 8 dampings, and that counts as converged. The damping is one for all frames, so a few frames stop them all.
+- (Before the fix.) `_descend` clamped the poses after each step, which the step did not know about. Without the clamp the first step lowers the cost, with it the cost rises (TShirt, 300 frames, damping 1: -29 without, +123 with; nearly all of it from the right shoulder). Every step is refused, at up to 8 dampings, and that counts as converged. The damping is one for all frames, so a few frames stop them all.
 - The clamp shrinks the swing towards zero by the cone's ratio. With the arm overhead (177 degrees) a small turn towards extension, where the limit is 60, makes it drop to about 106. Physically that turn is tiny, as all directions meet at 180. 26 of 300 frames of calib_TShirt_001. `PoseSolver` uses the same clamp.
 - It depends on which frames are picked (`FIT_FRAMES`; the setting is 300, the default 30): TShirt works at 30, 60, 80, stalls at 100, 150, 200, 300; Shirtless stalls at 30, 150, 300, works at 60, 80, 100, 200. Where it works the ratio is 0.242 to 0.248, the cost about 100 to 117 instead of 250 to 304.
 - Scratch test of (a) without the clamp in the step, limits as a penalty: TShirt 300 gives 0.247 (33.1 cm), cost 106 instead of 285; TShirt 100 0.254, cost 123; P003 and P004 unchanged (cost within 1). No start from another width was tried.

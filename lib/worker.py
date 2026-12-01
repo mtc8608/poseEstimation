@@ -123,10 +123,12 @@ class Worker:
         """
         Generator of (fraction done, text) that runs a generator function, given as
         "module:function", in the process, and returns what that returns. Closing it
-        cancels. WorkerError with the text of what went wrong.
+        cancels. WorkerError with the text of what went wrong. If the function also
+        yields the new lines of a log, third, all of them are handed on.
         """
         self._number += 1
         number, last, ended = self._number, (0.0, "Starting"), False
+        lines = []               # of the log, not handed on yet
         try:
             try:
                 self.start()
@@ -141,13 +143,20 @@ class Worker:
                                 self._tidying = None
                             continue
                         if kind == "progress":
-                            last = value
+                            last = value[:2]
+                            lines += value[2] if len(value) > 2 else ()
                             continue
                         ended = True
                         if kind == "error":
                             raise WorkerError(value)
+                        if lines:
+                            yield (*last, lines)
                         return value
-                    yield last
+                    if lines:
+                        new, lines = lines, []
+                        yield (*last, new)
+                    else:
+                        yield last
                 raise EOFError
             except (EOFError, OSError):
                 ended = True

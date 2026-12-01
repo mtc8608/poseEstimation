@@ -879,6 +879,28 @@ def _limits(body: Body, q, margin=0.0):
     return np.array(rows), np.array(jac).reshape(-1, body.nv)
 
 
+def _limit_cost(body: Body, q):
+    """What q costs for being beyond the joint limits, in SDs, squared."""
+    over = np.maximum(_limits(body, q)[0], 0) / math.radians(C.SMOOTH_SD_LIMIT_DEG)
+    return float(over @ over)
+
+
+def _limit_rows(body: Body, q, g):
+    """
+    Residual (n,) and d / dq (n, nv), in SDs, of the limits that count at q: those it is
+    beyond, and those it is at and the gradient pushes it through. g (nv,) is the
+    gradient of the rest; each limit that counts adds its own before the next is judged.
+    """
+    sd = math.radians(C.SMOOTH_SD_LIMIT_DEG)
+    excess, jac = _limits(body, q, math.radians(C.SMOOTH_LIMIT_MARGIN_DEG))
+    counts, g = [], g.copy()
+    for k, (value, row) in enumerate(zip(excess, jac)):
+        if value > 0 or row @ g < 0:
+            counts.append(k)
+            g += max(value, 0.0) * row / sd ** 2
+    return np.maximum(excess[counts], 0.0) / sd, jac[counts] / sd
+
+
 class _Run:
     """
     Consecutive frames without a gap, as one least-squares problem: the image points and
@@ -900,7 +922,6 @@ class _Run:
             for k, (a, b) in enumerate(zip(still, still[1:])):
                 for part in a & b:
                     self.held[k, solver.rest_dofs[part]] = True
-        self.limit_sd = math.radians(C.SMOOTH_SD_LIMIT_DEG)
 
     def _velocities(self, qs):
         """(n - 1, nv)"""
@@ -921,9 +942,8 @@ class _Run:
                       + ((v / self.rest_sd)[self.held] ** 2).sum())
         for q, frame in zip(qs, self.frames):
             p = self.body.points(q)
-            over = np.maximum(_limits(self.body, q)[0], 0) / self.limit_sd
             total += _data_cost(p, frame, self.camera, self.correction.sd_px,
-                                self.correction.sd_depth) + float(over @ over)
+                                self.correction.sd_depth) + _limit_cost(self.body, q)
         return total
 
     def system(self, qs):
@@ -956,11 +976,9 @@ class _Run:
                     bands[k + i, i - j][np.diag_indices(nv)] += c[i] * c[j]
         # A pose on a limit must not be pushed through it, so that limit counts too.
         for i, q in enumerate(qs):
-            excess, jac = _limits(self.body, q, math.radians(C.SMOOTH_LIMIT_MARGIN_DEG))
-            for value, row in zip(excess, jac):
-                if value > 0 or row @ g[i] < 0:
-                    bands[i, 0] += np.outer(row, row) / self.limit_sd ** 2
-                    g[i] += max(value, 0.0) * row / self.limit_sd ** 2
+            r, j = _limit_rows(self.body, q, g[i])
+            bands[i, 0] += j.T @ j
+            g[i] += j.T @ r
         return bands, g
 
     @staticmethod
@@ -1178,13 +1196,13 @@ def to_state(body: Body, q) -> dict:
 # ----------------------------------------------------------------------------
 class Take:
     """
-    The spread frames of a calibration take, the size of its image and the camera's
-    horizontal field of view, None to use the one for all takes (fit's hfov_deg).
+    The spread frames of a calibration take, out of total, the size of its image and the
+    camera's horizontal field of view, None to use the one for all takes (fit's hfov_deg).
     """
 
-    def __init__(self, name, frames, w, h, hfov_deg=None):
+    def __init__(self, name, frames, w, h, total, hfov_deg=None):
         self.name, self.frames, self.w, self.h = name, frames, w, h
-        self.hfov_deg = hfov_deg
+        self.total, self.hfov_deg = total, hfov_deg
 
 
 def read_take(path) -> Take:
@@ -1224,7 +1242,8 @@ def read_take(path) -> Take:
     picked = [good[i] for i in
               np.unique(np.linspace(0, len(good) - 1, min(C.FIT_FRAMES, len(good))).astype(int))]
     w, h = np.median(np.array(sizes), axis=0)
-    return Take(path.name, [_centred(*found[k]) for k in picked], round(float(w)), round(float(h)))
+    return Take(path.name, [_centred(*found[k]) for k in picked], round(float(w)), round(float(h)),
+                len(good))
 
 
 # ----------------------------------------------------------------------------
@@ -1327,6 +1346,18 @@ def _seen_body(takes):
     return float(np.median(lengths))
 
 
+def _arms(frames) -> list:
+    """Share of the upper arms that are down, sideways and overhead in the image."""
+    angles = []
+    for f in frames:
+        for side in SIDES:
+            x, y = f.px[SITES.index(f"{side}_elbow")] - f.px[SITES.index(f"{side}_shoulder")]
+            angles.append(math.degrees(math.atan2(abs(x), y)))
+    down, overhead = C.FIT_ARM_DEG
+    a = np.array(angles)
+    return [float(np.mean(v)) for v in (a < down, (a >= down) & (a < overhead), a >= overhead)]
+
+
 def comparison(model: dict) -> list[dict]:
     """
     One dict per length of a kinematic_model block: key, ratio and cm with their
@@ -1362,6 +1393,7 @@ class _Fit:
     """The least-squares problem: shared lengths x and one configuration per frame."""
 
     def __init__(self, takes, sex, hfov_deg):
+        self.lines = []         # of the log, not handed on yet
         self.items = []         # (frame, camera, weight of the data terms)
         self.torso_px = []      # of each: the median in its take
         for take in takes:
@@ -1412,6 +1444,22 @@ class _Fit:
             q[:3] *= k
         return x * k, out
 
+    def note(self, text: str):
+        """Add a line to the log."""
+        self.lines.append(text)
+
+    def note_lengths(self, x, sex):
+        """Log the ratios of the lengths, and those of the literature, where it has them."""
+        known, body = literature(sex), _BODY @ x
+        for k, key in enumerate(LENGTHS):
+            lit = f"   literature {known[key][0]:.3f}" if key in known else ""
+            self.note(f"   {key.replace('_', ' '):<16}{x[k] / body:.3f}{lit}")
+
+    def count_bad(self, x, qs) -> int:
+        """How many frames are badly off."""
+        self.body.set_lengths(x)
+        return sum(self.is_bad(q, i) for i, q in enumerate(qs))
+
     def length_terms(self, x):
         """Residual and Jacobian of everything that only involves the lengths."""
         r = [(x - self.prior) / self.prior_sd]
@@ -1424,7 +1472,8 @@ class _Fit:
     def frame_cost(self, q, item):
         frame, camera, weight = item
         prior = _pose_prior(self.body, q, self.pose_sd)
-        return weight ** 2 * (_data_cost(self.body.points(q), frame, camera) + prior @ prior)
+        return weight ** 2 * (_data_cost(self.body.points(q), frame, camera) + prior @ prior
+                              + _limit_cost(self.body, q))
 
     def errors(self, q, i):
         """How far off the points of frame i are in the image, pixels."""
@@ -1442,17 +1491,21 @@ class _Fit:
         nv = self.body.nv
         r, j = _image_residual(*self.body.points(q, True, True), frame, camera)
         prior, jprior = _pose_prior(self.body, q, self.pose_sd, True)
-        a = np.vstack([j[:, :nv], jprior])
-        b = np.vstack([j[:, nv:], np.zeros((len(prior), len(LENGTHS)))])
-        return np.concatenate([r, prior]) * weight, a * weight, b * weight
+        r, a = np.concatenate([r, prior]), np.vstack([j[:, :nv], jprior])
+        over, jlimit = _limit_rows(self.body, q, a.T @ r)
+        b = np.zeros((len(r) + len(over), len(LENGTHS)))
+        b[:len(j)] = j[:, nv:]
+        return (np.concatenate([r, over]) * weight, np.vstack([a, jlimit]) * weight,
+                b * weight)
 
     def eliminated(self, qs, items, damping):
         """
         What frames add to the lengths' normal matrix and right-hand side, the poses
-        eliminated (Schur complement), and the solved blocks that give the poses' steps.
+        eliminated (Schur complement), the solved blocks that give the poses' steps, and
+        by how much those of the poses alone are expected to lower the cost.
         """
         n = len(LENGTHS)
-        s, g, blocks = np.zeros((n, n)), np.zeros(n), []
+        s, g, blocks, gain = np.zeros((n, n)), np.zeros(n), [], 0.0
         for q, item in zip(qs, items):
             r, a, b = self.frame_system(q, item)
             aa = a.T @ a
@@ -1461,13 +1514,14 @@ class _Fit:
             solved = np.linalg.solve(aa, np.column_stack([ab, ar]))
             s += b.T @ b - ab.T @ solved[:, :-1]
             g += b.T @ r - ab.T @ solved[:, -1]
+            gain += float(ar @ solved[:, -1])
             blocks.append(solved)
-        return s, g, blocks
+        return s, g, blocks, gain
 
     def normal(self, x, parts):
-        """The lengths' normal matrix and right-hand side; parts: (s, g) of the frames."""
+        """The lengths' normal matrix and right-hand side; parts: (s, g, ...) of the frames."""
         r, j = self.length_terms(x)
-        return j.T @ j + sum(s for s, _ in parts), j.T @ r + sum(g for _, g in parts)
+        return j.T @ j + sum(p[0] for p in parts), j.T @ r + sum(p[1] for p in parts)
 
 
 class _Share:
@@ -1499,33 +1553,48 @@ class _Share:
             q = self._ik[camera].solve(frame, q, iterations)
         return q, self.problem.frame_cost(q, item), self.problem.is_bad(q, i)
 
-    def _cost(self, qs):
-        return sum(self.problem.frame_cost(q, item) for q, item in zip(qs, self.items))
-
     def start(self, x, indices, qs):
         """Take these frames at these poses; their cost."""
         self.items, self.qs = [self.problem.items[i] for i in indices], qs
         self.body.set_lengths(x)
-        return self._cost(qs)
+        self.costs = [self.problem.frame_cost(q, item) for q, item in zip(qs, self.items)]
+        return sum(self.costs)
 
     def system(self, x, damping):
         self.body.set_lengths(x)
-        s, g, self.blocks = self.problem.eliminated(self.qs, self.items, damping)
-        return s, g
+        s, g, self.blocks, gain = self.problem.eliminated(self.qs, self.items, damping)
+        return s, g, gain
 
     def attempt(self, x, step):
-        """Cost of the frames after the step of the lengths, x being the new ones."""
-        dqs = [-(solved[:, -1] + solved[:, :-1] @ step) for solved in self.blocks]
-        self.new = [clamp(self.body, self.body.integrate(q, np.clip(dq, -0.5, 0.5)))
-                    for q, dq in zip(self.qs, dqs)]
+        """
+        Cost of the frames after the step of the lengths, x being the new ones. A frame
+        whose own step raises its cost much takes less of it, or none, so that it cannot
+        stop the others; an arm that crosses the edge of its joint limits overhead does so.
+        """
         self.body.set_lengths(x)
-        return self._cost(self.new)
+        self.new = [self._moved(q, solved, item, cost, step) for q, solved, item, cost
+                    in zip(self.qs, self.blocks, self.items, self.costs)]
+        return sum(cost for _, cost in self.new)
+
+    def _moved(self, q, solved, item, cost, step):
+        """(pose, cost) of a frame after the step of the lengths; cost: the one before."""
+        dq = -(solved[:, -1] + solved[:, :-1] @ step)
+        best = None
+        for share in C.FIT_STEP_SHARES:
+            new = self.body.integrate(q, np.clip(share * dq, -0.5, 0.5))
+            new_cost = self.problem.frame_cost(new, item)
+            if best is None or new_cost < best[1]:
+                best = new, new_cost
+            if share == 1.0 and new_cost <= C.FIT_STEP_RISE * cost:
+                break
+        return best
 
     def accept(self):
-        self.qs = self.new
+        self.qs, self.costs = map(list, zip(*self.new))
 
     def poses(self):
-        return self.qs
+        """The poses, put inside the limits: during the steps these are only a penalty."""
+        return [clamp(self.body, q) for q in self.qs]
 
 
 def _each(helpers: Helpers, *args):
@@ -1535,8 +1604,9 @@ def _each(helpers: Helpers, *args):
 
 def _descend(problem: _Fit, helpers: Helpers, x, qs, steps: int, damping: float):
     """
-    Generator of the lengths, whether the cost stopped falling, and the damping, after
-    each step; returns the poses.
+    Generator of the lengths, whether the cost stopped falling, whether it did so
+    although there was still something to gain (a stall), and the damping, after each
+    step; returns the poses.
     """
     def length_cost(x):
         r, _ = problem.length_terms(x)
@@ -1546,24 +1616,38 @@ def _descend(problem: _Fit, helpers: Helpers, x, qs, steps: int, damping: float)
     shares = [range(k, len(qs), n) for k in range(n)]
     cost = length_cost(x) + sum(helpers.all(
         "start", [(x, share, [qs[i] for i in share]) for share in shares]))
-    for _ in range(steps):
-        improved = False
+    for number in range(1, steps + 1):
+        improved, refused, expected = False, 0, 0.0
         for _ in range(8):
-            s, g = problem.normal(x, helpers.all("system", _each(helpers, x, damping)))
+            parts = helpers.all("system", _each(helpers, x, damping))
+            s, g = problem.normal(x, parts)
             step = -np.linalg.solve(s + damping * np.diag(np.diag(s)), g)
+            if not refused:         # by the least damping: what a step could gain, as a share
+                expected = (sum(p[2] for p in parts) - float(g @ step)) / cost
             new_x = np.maximum(x + np.clip(step, -0.05, 0.05), 0.01)
             new_cost = length_cost(new_x) + sum(
                 helpers.all("attempt", _each(helpers, new_x, step)))
             if new_cost < cost:
                 improved, gain = True, (cost - new_cost) / cost
                 helpers.all("accept", _each(helpers))
+                change = np.abs(new_x - x)
+                most = int(change.argmax())
+                problem.note(f"   step {number}: cost {cost:.2f} -> {new_cost:.2f} "
+                             f"({-100 * gain:.3f}%)   damping {damping:.1g}   refused {refused}"
+                             f"   {LENGTHS[most].replace('_', ' ')} {100 * change[most]:.2f} cm")
                 x, cost = new_x, new_cost
                 damping = max(damping / 5, 1e-7)
                 break
+            refused += 1
             damping = min(damping * 5, 1e6)
-        converged = bool(not improved or gain < 1e-6)
-        yield x, converged, damping
-        if converged:
+        stalled = bool(not improved and expected >= C.FIT_STALL_GAIN)
+        converged = bool(not stalled and (not improved or gain < 1e-6))
+        if not improved:
+            problem.note(f"   step {number}: refused {refused} times, cost {cost:.2f}; "
+                         f"{100 * expected:.3g}% to gain was expected"
+                         + (": STALLED" if stalled else ""))
+        yield x, converged, stalled, damping
+        if converged or stalled:
             break
     out = [None] * len(qs)
     for share, poses in zip(shares, helpers.all("poses", _each(helpers))):
@@ -1630,11 +1714,14 @@ def _retry(problem: _Fit, helpers: Helpers, x, qs):
         beside = before[max(len(before) - n, 0):] + [k for k in good if k > i][:n]
         chains.append(_retry_pose(problem.body, x, i, qs[i], [qs[k] for k in beside]))
     found = yield from helpers.run("solve", chains)
-    out = list(qs)
+    out, replaced = list(qs), 0
     for i, q in zip(indices, found):
         if q is not None:
             out[i] = q
-    return out, any(q is not None for q in found)
+            replaced += 1
+    problem.note(f"   badly off: {len(indices)} of {len(qs)} frames; another pose for "
+                 f"{replaced}, left badly off: {problem.count_bad(x, out)}")
+    return out, replaced > 0
 
 
 def _halton(i: int, base: int) -> float:
@@ -1668,11 +1755,11 @@ def _stage(problem: _Fit, helpers: Helpers, x, qs, start: float, end: float,
            retries: int = 0):
     """
     Generator: yields (fraction done, text), from start to end, and finally returns the
-    lengths, the poses and whether the cost stopped falling, after C.FIT_ITERATIONS steps
-    at most. The bad frames get other poses to start from up to retries times, with half
-    of the steps that are left before each.
+    lengths, the poses, whether the cost stopped falling and whether that was a stall, see
+    _descend, after C.FIT_ITERATIONS steps at most. The bad frames get other poses to
+    start from up to retries times, with half of the steps that are left before each.
     """
-    done, damping, converged = 0, 1e-2, False
+    done, damping, converged, stalled = 0, 1e-2, False, False
 
     def progress():
         return start + (end - start) * done / C.FIT_ITERATIONS, f"Lengths, step {done}"
@@ -1683,7 +1770,7 @@ def _stage(problem: _Fit, helpers: Helpers, x, qs, start: float, end: float,
                          damping)
         while True:
             try:
-                x, converged, damping = next(steps)
+                x, converged, stalled, damping = next(steps)
             except StopIteration as stop:
                 qs = stop.value
                 break
@@ -1701,15 +1788,23 @@ def _stage(problem: _Fit, helpers: Helpers, x, qs, start: float, end: float,
                     break
                 yield progress()
         if changed:
-            converged, damping = False, 1e-2
-        elif converged:
+            converged, stalled, damping = False, False, 1e-2
+        elif converged or stalled:
             break
-    return x, qs, converged
+    problem.note(f"   badly off at the end: {problem.count_bad(x, qs)} of {len(qs)} frames")
+    return x, qs, converged, stalled
 
 
-def _fit_lengths(problem: _Fit, helpers: Helpers, takes, height_cm, sex):
-    """Generator of fit's progress that returns the lengths, the poses and converged."""
+def _fit_lengths(problem: _Fit, helpers: Helpers, takes, height_cm, sex, hfov):
+    """Generator of fit's progress that returns the lengths, the poses, converged, stalled."""
     x, n, done = problem.prior.copy(), len(problem.items), 0
+    for take in takes:
+        down, side, over = _arms(take.frames)
+        problem.note(f"{take.name}: {len(take.frames)} of {take.total} frames, "
+                     f"{take.w} x {take.h} px, field of view "
+                     f"{take.hfov_deg or hfov:g}°; arms down "
+                     f"{down:.0%}, sideways {side:.0%}, overhead {over:.0%}")
+    problem.note(f"Starting poses, {n} frames, {len(helpers)} processes")
 
     def count():
         nonlocal done
@@ -1730,23 +1825,43 @@ def _fit_lengths(problem: _Fit, helpers: Helpers, takes, height_cm, sex):
         yield 0.3 * min(solved / (2 * n), 1.0), f"Poses {done} / {n}"
 
     split = 0.65 if height_cm else 1.0       # of the progress bar
-    x, qs, converged = yield from _stage(problem, helpers, x, qs, 0.3, split,
-                                         C.FIT_RETRY_ROUNDS)
+    problem.note(f"   badly off: {problem.count_bad(x, qs)} of {n} frames")
+    problem.note("Stage 1: lengths at MediaPipe's scale")
+    x, qs, converged, stalled = yield from _stage(problem, helpers, x, qs, 0.3, split,
+                                                  C.FIT_RETRY_ROUNDS)
+    problem.note_lengths(x, sex)
     if height_cm:
         ears = _typed(height_cm, sex)[2]
         problem.to_height(height_cm, sex)
         helpers.all("to_height", _each(helpers, height_cm, sex))
         x, qs = problem.scaled(ears / (_TO_EARS @ x), x, qs)
-        x, qs, converged = yield from _stage(problem, helpers, x, qs, split, 1.0)
+        problem.note(f"Stage 2: at the typed height, {height_cm:g} cm")
+        x, qs, converged, stalled = yield from _stage(problem, helpers, x, qs, split, 1.0)
         x, qs = problem.scaled(ears / (_TO_EARS @ x), x, qs)      # what is left, exactly
-    return x, qs, converged
+        problem.note_lengths(x, sex)
+    return x, qs, converged, stalled
+
+
+def _with_lines(problem: _Fit, steps):
+    """The steps of a generator with the new lines of the log; returns what it returns."""
+    while True:
+        try:
+            done, text = next(steps)
+        except StopIteration as stop:
+            return stop.value
+        lines, problem.lines = problem.lines, []
+        try:
+            yield done, text, lines
+        except GeneratorExit:
+            steps.close()
+            raise
 
 
 def fit(takes, height_cm: float | None, sex, hfov_deg: float | None = None):
     """
-    Generator: yields (fraction done, text) and finally returns the kinematic
-    model as a dict of plain JSON values (the kinematic_model block of subject.json,
-    without its version). ValueError when it cannot be fitted.
+    Generator: yields (fraction done, text, new lines of the log) and finally returns the
+    kinematic model as a dict of plain JSON values (the kinematic_model block of
+    subject.json, without its version). ValueError when it cannot be fitted.
 
     With a height, the model is as tall as that, exactly, the literature adding what is
     above the ears: the lengths are fitted at MediaPipe's scale, scaled to the height,
@@ -1763,7 +1878,8 @@ def fit(takes, height_cm: float | None, sex, hfov_deg: float | None = None):
     count = min(C.FIT_PROCESSES, os.cpu_count() or 1, len(problem.items))
     helpers = Helpers(count, "lib.kinematics:_Share", (takes, sex, hfov))
     try:
-        x, qs, converged = yield from _fit_lengths(problem, helpers, takes, height_cm, sex)
+        x, qs, converged, stalled = yield from _with_lines(
+            problem, _fit_lengths(problem, helpers, takes, height_cm, sex, hfov))
     finally:
         helpers.stop()
 
@@ -1782,7 +1898,8 @@ def fit(takes, height_cm: float | None, sex, hfov_deg: float | None = None):
     # How far the pelvis is from upright, on average: camera tilt and lean together.
     down = np.mean([_rotate_y(q[3:7]) for q in qs], axis=0)
     tilt = math.degrees(math.atan2(down[2], down[1]))
-    return {
+    far = float((np.abs(x - problem.prior) / problem.prior_sd).max())
+    model = {
         "created": f"{datetime.now():%Y-%m-%dT%H:%M:%S}",
         "source_takes": [take.name for take in takes],
         "camera_hfov_deg": hfov,
@@ -1802,7 +1919,20 @@ def fit(takes, height_cm: float | None, sex, hfov_deg: float | None = None):
         "worst_percent": round(max(map(_rms, percent)), 2),
         "tilt_deg": round(tilt, 1),
         "converged": converged,
+        # The steps were refused although there was still something to gain.
+        "stalled": stalled,
+        # No length is far from the literature's.
+        "literature_only": far < C.FIT_LITERATURE_SD,
     }
+    problem.note(f"Result: {model['rms_percent']:.2f}% of the torso off, worst frame "
+                 f"{model['worst_percent']:.2f}%, {model['rms_px']:.2f} px; "
+                 + ("stalled" if stalled else "converged" if converged
+                    else "stopped at the step limit")
+                 + f"; furthest length {far:.2f} SD from the literature"
+                 + (" (the lengths are still the literature's)"
+                    if model["literature_only"] else ""))
+    yield 1.0, "Done", problem.lines
+    return model
 
 
 def _rotate_y(quat):

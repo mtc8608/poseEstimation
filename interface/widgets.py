@@ -130,7 +130,8 @@ class Modal:
 
 class ProgressWindow(Modal):
     """
-    Runs steps, a generator of (fraction done, text), and blocks until it closes; result
+    Runs steps, a generator of (fraction done, text), or (fraction done, text, new lines of
+    a log), and blocks until it closes; result
     is what that returned, None if it failed or was cancelled. It closes by itself when
     all went well; closing it earlier cancels.
     """
@@ -164,7 +165,7 @@ class ProgressWindow(Modal):
         """One step, then give the window time to react."""
         self.job = None
         try:
-            done, text = next(self.steps)
+            done, text, *lines = next(self.steps)
         except StopIteration as end:
             self.result = end.value
             self._done()
@@ -174,7 +175,12 @@ class ProgressWindow(Modal):
             return
         self.bar.config(value=done)
         self.status.config(text=text)
+        if lines:
+            self._log(lines[0])
         self.job = self.win.after(1, self._step)
+
+    def _log(self, lines):
+        """New lines of the job's log, for those that have one."""
 
     def _done(self):
         self.close()

@@ -51,7 +51,11 @@ def _fit_state(model) -> str:
     rms, worst = model.get("rms_percent"), model.get("worst_percent")
     if all(isinstance(v, (int, float)) for v in (rms, worst)):
         text += f": {rms:.1f}% of the torso off, worst frame {worst:.1f}%"
-    return text + ("" if model.get("converged", True) else "   (stopped at the step limit)")
+    if model.get("stalled"):
+        text += "   (stalled)"
+    elif not model.get("converged", True):
+        text += "   (stopped at the step limit)"
+    return text + ("   lengths are still the literature's" if model.get("literature_only") else "")
 
 
 class ModelTable:
@@ -702,8 +706,8 @@ class ExportPrompt(Modal):
 
 class FitWindow(ProgressWindow):
     """
-    Modal window that runs lib.kinematics.fit in the worker, shows the lengths and stores them
-    when Save is pressed; blocks until it closes. Closing it cancels the fit.
+    Modal window that runs lib.kinematics.fit in the worker, shows its log and the lengths,
+    and stores these when Save is pressed; blocks until it closes. Closing it cancels the fit.
     """
 
     def __init__(self, parent, person, takes, height, worker):
@@ -716,9 +720,25 @@ class FitWindow(ProgressWindow):
             .pack(side=tk.TOP, fill=tk.X, padx=C.UI_PADDING, pady=C.UI_PADDING)
 
     def _below(self):
+        row = tk.Frame(self.win)
+        row.pack(side=tk.TOP, fill=tk.X, padx=C.UI_PADDING)
+        self.log = tk.Text(row, height=C.FIT_LOG_ROWS, width=1, state=tk.DISABLED, wrap=tk.NONE,
+                           font=("monospace", 9))
+        bar = tk.Scrollbar(row, command=self.log.yview)
+        self.log.config(yscrollcommand=bar.set)
+        bar.pack(side=tk.RIGHT, fill=tk.Y)
+        self.log.pack(side=tk.LEFT, fill=tk.X, expand=True)
         self.table = ModelTable(self.win)
         self.table.frame.pack(side=tk.TOP, padx=C.UI_PADDING)
         self.btn_save = self.buttons("Save", self.save, "Discard", tk.DISABLED)
+
+    def _log(self, lines):
+        at_end = self.log.yview()[1] >= 1.0      # else the user is reading further up
+        self.log.config(state=tk.NORMAL)
+        self.log.insert(tk.END, "".join(f"{line}\n" for line in lines))
+        self.log.config(state=tk.DISABLED)
+        if at_end:
+            self.log.see(tk.END)
 
     def _done(self):
         model = self.result

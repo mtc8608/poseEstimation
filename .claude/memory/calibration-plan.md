@@ -16,6 +16,8 @@ Replaces what the text below says about knuckles, ears, forearm and neck twist a
 - Cost: the wrist takes up the forearm's rotation, so wrist angles are not true wrist movement; P003's left wrist reaches its ulnar limit.
 - Saved models still work, their two widths are ignored. They have not been refitted; refitting and saving is the user's (P001's is after the rework below, P003's and P004's before it).
 
+Since 2026-12-01 joint limits are a penalty in the length steps and a stalled fit is refused: [[fit-stall-plan]].
+
 ## Rework of the fit (2026-11-30)
 Replaces what the text below says about height, start poses and the gate.
 - **Height** (user: the model must have the typed height). Two stages: at MediaPipe's scale as before, then everything scaled to the height and fitted on with ankle + body + neck + ear-to-crown held at it. Ear-to-crown is ANSUR's average share. `body` varies around the literature's (SD of body/stature); fixing it pushed the gap into neck and ankle, and starting at the height got stuck (P004 9.5 px). The z column compares with the literature at the typed height. `sd_cm` then has the scale in it.
