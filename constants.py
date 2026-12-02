@@ -502,8 +502,8 @@ GENERATED_SEX_CHOICES = ("male", "female", "pooled")
 #   delay_s          each joint shifted in time by up to -+ this many seconds
 #   wobble           the amplitude's factor drifts within 1 -+ this ...
 #   wobble_period_s  ... this slowly (seconds)
-#   start_deg        each joint angle starts off by up to -+ this many degrees ...
-#   start_fade_s     ... and comes back to the take's over this many seconds
+#   y0_deg           each joint angle shifted by up to -+ this many degrees, the whole take:
+#                    a different starting pose that the take's changes then move
 GENERATED_VARIATIONS = {
     "amplitude": ("Amplitude \u00b1", 0.05, 0.0, 1.0, "fraction, 1 = 100%",
                   "each joint moves more or less than in the take"),
@@ -517,10 +517,8 @@ GENERATED_VARIATIONS = {
                "the amplitude drifts slowly during the take"),
     "wobble_period_s": ("Wobble period", 2.0, 0.2, 10.0, "s, absolute",
                         "how long one drift of the wobble takes"),
-    "start_deg": ("Start pose \u00b1", 0.0, 0.0, 45.0, "deg, absolute",
-                  "each joint starts a bit off and settles into the take"),
-    "start_fade_s": ("Start fade", 1.0, 0.1, 10.0, "s, absolute",
-                     "how long the start pose takes to settle"),
+    "y0_deg": ("Y0 noise \u00b1", 0.0, 0.0, 45.0, "deg, absolute",
+               "each joint starts from a different angle, kept the whole take"),
 }
 GENERATED_CURVE_TERMS = 3      # sines in a random smooth curve (tempo warp, wobble)
 GENERATED_PERIOD_SPREAD = (0.5, 1.5)    # wobble sines' periods: these times the period

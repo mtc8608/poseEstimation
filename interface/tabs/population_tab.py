@@ -22,7 +22,7 @@ model the same way. There is no Correction panel.
 Generate draws a subject (lib.modeling.kinematics.draw_subject, around the take's person) and puts
 the take's corrected poses on it (kinematics.retarget): the same joint angles, other bones.
 Add noise varies the movement on that subject (kinematics.vary_movement) as its boxes say
-(C.GENERATED_VARIATIONS: amplitude, offset, tempo, delay, wobble, start pose; 0 is off), new noise on
+(C.GENERATED_VARIATIONS: amplitude, offset, tempo, delay, wobble, y0; 0 is off), new noise on
 each press; a new subject keeps it. It is
 shown by a second View area, ViewGenerated (the same component as View), with its own plots window, Signals window and 3D
 bodies; there the take's corrected pose is called "original model" and the generated one

@@ -1175,8 +1175,7 @@ class Variation:
     delay_s: float = 0.0
     wobble: float = 0.0
     wobble_period_s: float = 1.0
-    start_deg: float = 0.0
-    start_fade_s: float = 1.0
+    y0_deg: float = 0.0
 
     @classmethod
     def defaults(cls) -> "Variation":
@@ -1184,7 +1183,7 @@ class Variation:
 
     def text(self) -> str:
         """The kinds that are on, for the status line."""
-        settings = {"wobble_period_s": "wobble", "start_fade_s": "start_deg"}
+        settings = {"wobble_period_s": "wobble"}
         on = [f"{k} {v:g}" for k, v in vars(self).items()
               if v and getattr(self, settings.get(k, k))]
         return ", ".join(on) or "none"
@@ -1261,8 +1260,7 @@ def vary_movement(body: Body, qs, times, seed: int, variation: Variation):
     """
     The configurations qs (None where there is none) of frames at times, with the movement
     varied as variation says, from seed. Each run of frames without a gap is varied on its
-    own, but the start pose fades from the take's first frame; the root is only retimed
-    (tempo); the joint limits are kept.
+    own; the root is only retimed (tempo); the joint limits are kept, frame by frame.
     """
     rng = np.random.default_rng(seed)
     out = [None if q is None else np.array(q, float) for q in qs]
@@ -1287,10 +1285,8 @@ def vary_movement(body: Body, qs, times, seed: int, variation: Variation):
                                                                   C.GENERATED_CURVE_TERMS))
         for _ in range(n)]) * v.wobble
     mean = angles.mean(axis=0)
-    start = rng.uniform(-1, 1, n) * math.radians(v.start_deg)
-    # 1 at the first frame, down to 0 at start_fade_s, smoothly.
-    since = np.clip((t[at] - t[at[0]]) / v.start_fade_s, 0, 1)
-    fade = (1 + np.cos(math.pi * since)) / 2
+    # Another starting pose moved by the take's changes: the same shift on every frame.
+    y0 = rng.uniform(-1, 1, n) * math.radians(v.y0_deg)
 
     # Runs: frames next to each other, without too long a time between them.
     breaks = [k for k in range(1, len(at))
@@ -1303,7 +1299,7 @@ def vary_movement(body: Body, qs, times, seed: int, variation: Variation):
         for group, delay in zip(groups, delays):
             varied[first:end, group] = _sample(run_t, angles[first:end][:, group],
                                                when - delay)
-    varied = mean + (varied - mean) * factors * (1 + wobble) + offsets + np.outer(fade, start)
+    varied = mean + (varied - mean) * factors * (1 + wobble) + offsets + y0
     for k, i in enumerate(at):
         q = _with_joint_angles(body, out[i], varied[k])
         q[:7] = new_roots[k]
