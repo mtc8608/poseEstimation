@@ -161,14 +161,14 @@ class ModelTable:
         body = rows[0]["body_cm"] if rows else 0.0
         self._put("body", "fit", f"{body:.1f}" if self.absolute else "1")
         sex = {"male": "men", "female": "women"}.get(model.get("sex"), "both sexes")
-        source = {"height": "the height", "mediapipe": "MediaPipe's scale"}.get(
-            model.get("body_source"), "the old fit")
+        by_height = model.get("body_source") == "height"
+        source = "the height" if by_height else "MediaPipe's scale"
         state = _fit_state(model)
         self.note.config(text=(
             f"body = torso + thigh + shank, {body:.1f} cm from {source}   "
             f"rms {model.get('rms_px', float('nan')):.2f} px\n{state}\n"
             f"Literature: ANSUR II, {sex}"
-            + (f" of {model['height_cm']:g} cm" if model.get("body_source") == "height" else "")
+            + (f" of {model['height_cm']:g} cm" if by_height else "")
             + ", with the shoulder moved to the joint centre "
             f"(an assumption). Red: |z| > {C.Z_WARN:g}"))
 
@@ -332,10 +332,7 @@ class SubjectsTab:
     def _show(self):
         """Put the active individual in the form and the model table."""
         data = self.active.data if self.active else {}
-        # Lengths copied from a fit by older versions are not tape measurements.
-        typed = subjects.typed_lengths(data)
-        self._fill({key: typed.get(key) if key in self.model_table.inputs else value
-                    for key, value in data.items()})
+        self._fill(data)
         self.model_table.show(data.get("kinematic_model"))
         self._clear_errors()
         names, problem = [], ""

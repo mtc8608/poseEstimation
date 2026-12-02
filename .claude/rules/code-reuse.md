@@ -54,6 +54,8 @@ expressed by parameterising something already here.
 - **Saved video of a take's plots, camera video and 3D bodies**: `interface/processes/plot_video.py`, a job of the
   worker, started by `ReplayTab.save_video`. The 3D bodies are drawn by `BodyScene` of
   `lib/ui/body_scene.py`, on Replay too; where a cursor is, by `cursor_at` of `interface/processes/plot_process.py`.
+- **Regression script** of the pose correction: `tools/regression.py`, run from the command line; outside the app, it only
+  reads recordings. A change of the correction, the model or the fit is compared with its baseline.
 - **Import of videos, and of clips**: `lib/recordings/importing.py`.
 - **UI button state**: set only in `_sync_buttons` (Replay, Cut and Individuals tab: `_sync`); the
   picker's boxes through `set_available` of its window, called there.

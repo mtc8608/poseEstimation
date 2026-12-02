@@ -90,8 +90,8 @@ Work stays on `main` ([[always-use-main]]); no commits unless asked. Each stage 
 
 **Known limits:** camera tilt and body lean are inseparable from images alone. The fit assumes the person is upright on average in the first calibration take, so tilt is only as good as that. Trunk flexion and pelvic tilt stay inseparable. From P001 alone, depth, joint axes and twist rest on priors.
 
-**`subject.json`:** nested `kinematic_model`: `version`, `created`, `source_takes`, `camera_hfov_deg`, `height_cm` and `sex` used, `lengths_cm` and `sd_cm` (the ten fields plus torso, neck, head, hand and foot), `limits_deg`, `rms_px`. Older files also have `filled_fields`, see below. `version` increases by one at each Save. Joint limits are stored so that the model can be rebuilt from this file alone.
-- `lib/recordings/subjects.py`: `save_model(subject, model)`, through the existing `save`. Since 2026-11-29 (user decision) it no longer copies lengths into the `*_cm` fields: those hold tape measurements only. Copies made before, listed in `filled_fields` and unchanged since, are not shown and are cleared at the next model save.
+**`subject.json`:** nested `kinematic_model`: `version`, `created`, `source_takes`, `camera_hfov_deg`, `height_cm` and `sex` used, `lengths_cm` and `sd_cm` (the ten fields plus torso, neck, head, hand and foot), `limits_deg`, `rms_px`. `version` increases by one at each Save. Joint limits are stored so that the model can be rebuilt from this file alone.
+- `lib/recordings/subjects.py`: `save_model(subject, model)`, through the existing `save`. Since 2026-11-29 (user decision) it no longer copies lengths into the `*_cm` fields: those hold tape measurements only.
 
 **`interface/tabs/subjects_tab.py`:** "Fit model" button, enabled in view mode with an active person; state set in `_sync`. File dialog (multi-select, starts in the person's folder, filtered to `calib_*.csv`, raw files excluded). Result window: each length, SD, typed tape value and difference, rms in pixels; Save and Discard. Leaving the tab, or closing the window, cancels the fit.
 

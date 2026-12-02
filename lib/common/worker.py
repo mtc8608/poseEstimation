@@ -6,6 +6,7 @@ Work in other processes, so that it does not hold up the window:
     spawn        starts a process that runs a function, with this process's settings
     Worker       a process that runs generators of (fraction done, text), one at a time
     Helpers      processes that answer calls, for the parallel parts of a job
+    relayed      the steps of a generator, shown in another way
     scaled       the steps of a generator as a part of a longer job
     WorkerError  a job failed, or its process ended
 
@@ -204,18 +205,23 @@ class Worker:
                 process.join()
 
 
-def scaled(steps, start, end):
-    """The steps of a generator between two fractions; returns what it returns."""
+def relayed(steps, show):
+    """Generator of show(step) of a generator's steps; returns what that returns."""
     while True:
         try:
-            done, text = next(steps)
+            step = next(steps)
         except StopIteration as stop:
             return stop.value
         try:
-            yield start + (end - start) * done, text
+            yield show(step)
         except GeneratorExit:
             steps.close()
             raise
+
+
+def scaled(steps, start, end):
+    """The steps of a generator between two fractions; returns what it returns."""
+    return relayed(steps, lambda step: (start + (end - start) * step[0], step[1]))
 
 
 # ----------------------------------------------------------------------------

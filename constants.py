@@ -439,11 +439,17 @@ CAMERA_HFOV_DEG = 60.0
 # They are loose on purpose: the observed or textbook maximum, or mean + 3 SD. The
 # numbers in brackets are the pack's row_ids.
 KIN_LIMITS_DEG = {
-    "trunk_swing_x": (None, 110),       # flexion: lumbar 60 [550] + thoracic 50 [554]
-    "trunk_swing_y": (None, None),      # lateral flexion: lumbar norms only
+    # Extension: mean with the hips, n = 87 women [563]; flexion: lumbar 60 [550] + thoracic
+    # 50 [554]. Lateral flexion: largest group mean, with the sacrum, n = 40 aged 51 to 82 (Rezaei
+    # 2025, doi:10.3390/jcm14051610). Means, so a person can exceed them.
+    "trunk_swing_x": (-47, 110),
+    "trunk_swing_y": (-47, 47),
     "trunk_twist": (-37, 37),           # lumbar 7 [548] + thoracic 30 [555]
-    "neck_swing_x": (None, None),
-    "neck_swing_y": (None, None),
+    # Observed maxima, active, CROM: extension 83.3, flexion 69.3, n = 122 (Zárate-Tejero 2023,
+    # doi:10.3390/life13020461); lateral flexion 130 for both sides together, read as 65 each,
+    # n = 100 (Reynolds 2009, doi:10.1007/s00586-009-0894-z). Not in the reference pack.
+    "neck_swing_x": (-83, 69),
+    "neck_swing_y": (-65, 65),
     "neck_twist": (0, 0),               # held: the centre of the head does not show it
     "shoulder_swing_x": (-60, 180),     # extension [114], flexion [113]
     "shoulder_swing_y": (None, 180),    # abduction [115]
@@ -521,6 +527,21 @@ FIT_SD_POSE_DEFAULT_DEG = 60.0
 # and from the torso's place when there is none (first frame, person lost).
 IK_ITERATIONS = 5
 IK_START_ITERATIONS = 40
+# The pose is solved with the body scaled to this shoulder-to-ankle length, metres, so that
+# only the ratios of the lengths count: what is in metres below (depth, inertia, rest, arms)
+# is for a body of this size. P001's, for whom the values were tuned; an assumption.
+IK_BODY_M = 1.35
+# An arm is tried again in other poses when elbow, wrist and hand are off by more than this,
+# in the image (percent of the torso's length) or in depth against MediaPipe's (metres).
+# The poses are in front of the body: shoulder flexion and elbow flexion, degrees. The
+# best is taken if its cost is below this share of the present one, at a start if it is
+# any lower. At most this often per arm, seconds. All are assumptions, from P001's takes.
+IK_ARM_OFF_PERCENT = 6.0
+IK_ARM_OFF_M = 0.3
+IK_FORWARD_ARMS_DEG = ((30, 60), (60, 90), (90, 0), (90, 90), (150, 60))
+IK_RETRY_SHARE = 0.5
+IK_RETRY_ITERATIONS = 10
+IK_RETRY_S = 0.2
 
 # The parameters of the correction, of kinematics.Correction: on the Replay tab they can
 # be tried on a take; the saved ones also count on the Live tab, but for the two that
@@ -565,6 +586,32 @@ SMOOTH_LIMIT_MARGIN_DEG = 0.5    # a pose this close to a limit is held by it
 # endregion
 
 
+# region Regression script (tools/regression.py)
+# Whose takes are measured. Those held out are measured only on request, so that changes
+# are not tuned on them.
+REGRESSION_SUBJECT = "P001"
+REGRESSION_HELD_OUT = ("pose_Squat_010", "pose_Squat_015", "pose_Lunges_005", "pose_Curl_002",
+                       "pose_PullDown_001", "pose_Swing_002")
+REGRESSION_BASELINE = PROJECT_DIR / "tools" / "regression_baseline.json"
+# All of these are assumptions. A wrist is behind the body this far behind the torso's
+# plane, body lengths; a joint is at a limit this close to it, degrees, or from this
+# share of the swing cone; an upper arm jumps when it turns this much faster than the
+# original one, degrees/s.
+REGRESSION_BEHIND = 0.05
+REGRESSION_LIMIT_DEG = 0.5
+REGRESSION_LIMIT_RATIO = 0.99
+REGRESSION_JUMP_DEG_S = 600.0
+# A measure is worse when it rose by more than this: pixels, percent of the frames,
+# degrees; those of the fit are percent of the torso.
+# The body lengths are also multiplied by these, which must change no measure by more.
+REGRESSION_SCALES = (0.8, 1.25)
+REGRESSION_SCALE_TOLERANCE = 0.01
+REGRESSION_TOLERANCE = {"px": 0.3, "behind_left": 1.0, "behind_right": 1.0, "yaw_mean": 1.0,
+                        "yaw_p95": 1.0, "jumps_left": 0.2, "jumps_right": 0.2,
+                        "rms_percent": 0.05, "worst_percent": 0.5}
+# endregion
+
+
 # region CSV layout
 # Each take has two files. The one with this ending holds the model's own full
 # output in "long" format: one row per joint, per frame.
@@ -590,9 +637,9 @@ RAW_CSV_HEADER = [
 # frame. Its point columns are "<point>_<field>"; fields as in RAW_CSV_HEADER.
 POINT_FIELDS = ("x_norm", "y_norm", "x_px", "y_px", "z_rel", "score",
                 "world_x_m", "world_y_m", "world_z_m")
-# State of the future kinematic model, blank until it exists: metres, unit
-# quaternion (w, x, y, z) and degrees. Axes, signs and the neutral pose belong to
-# that model's design. 38 degrees of freedom: the quaternion has a spare value.
+# State of the kinematic model (lib/modeling/kinematics.py), not written to the CSV yet:
+# metres, unit quaternion (w, x, y, z) and degrees. 38 degrees of freedom: the quaternion
+# has a spare value. Forearm and neck twist are held at 0.
 STATE_COLUMNS = [
     "q_root_x_m", "q_root_y_m", "q_root_z_m",
     "q_root_qw", "q_root_qx", "q_root_qy", "q_root_qz",

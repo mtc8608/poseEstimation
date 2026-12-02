@@ -17,3 +17,8 @@
 - [Pose correction problems](pose-correction-problems.md): arms behind, torso turned, arms through the body; causes found and action list, 2026-12-01
 - [Custom plots plan](custom-plots-plan.md): approved plan for plot layouts edited in pop-ups, a Signals window and the body angle on the video; coded, user check pending
 - [Fit stall plan](fit-stall-plan.md): limits as a penalty in the length fit, mark for stalled fits, log of the fit; coded 2026-12-01, user check pending
+- [Calibration and model update plan](calibration-model-update-plan.md): proposed 2026-12-01; literature recommendations against the action list, collisions and order of work
+- [Regression script plan](regression-script-plan.md): approved 2026-12-01; measures of the pose correction on P001's takes against a baseline
+- [Arm start plan](arm-start-plan.md): retry of arms that are far off; coded 2026-12-01, results and what was not taken
+- [Joint limits plan](joint-limits-plan.md): sourced trunk and neck ranges taken; overhead cone, twist, elbow, wrist tried and not taken; coded 2026-12-01
+- [Scale-free plan](scale-free-plan.md): solver works at one body size, only ratios count; --scale check in the regression script; coded 2026-12-01

@@ -10,10 +10,10 @@ Status (2026-12-01): action 1 is coded, the others only investigated. Found on P
 # Actions
 Order recommended by the assistant, not yet approved by the user, except that action 1 was asked for.
 1. **Shoulder ratio: the fit stalls.** Fixed in code (2026-12-01, [[fit-stall-plan]]); P001 still has to be refitted and saved by the user. Left: the cone near 180 degrees (a frame can sit in a wrong minimum; needs its own plan, also changes Live and Replay).
-2. **Arm start and retry**: `_init_root` leaves the arms hanging; `PoseSolver` has no check or retry, the fit has. The fit is affected too: P004 frame 21 of 30, too close to be retried.
-3. **Joint limits**: finite, sourced limits for trunk (backwards, sideways), neck and shoulder adduction; tighter elbow (-22 now) and wrist; look at shoulder twist, which has one range for every arm position.
+2. **Arm start and retry** (coded for Live and Replay 2026-12-01, [[arm-start-plan]]; the fit is not): `_init_root` leaves the arms hanging; `PoseSolver` has no check or retry, the fit has. The fit is affected too: P004 frame 21 of 30, too close to be retried.
+3. **Joint limits** (trunk and neck done 2026-12-01, the rest tried and not taken, [[joint-limits-plan]]): finite, sourced limits for trunk (backwards, sideways), neck and shoulder adduction; tighter elbow (-22 now) and wrist; look at shoulder twist, which has one range for every arm position.
 4. **Arms through the body**: no shapes or collisions; angle limits cannot prevent it. mink has `CollisionAvoidanceLimit`.
-5. **Scale-free solving** (user's intent: ratios only, body = 1, so that absolute size does not matter): see below.
+5. **Scale-free solving** (coded 2026-12-01, [[scale-free-plan]]; user's intent: ratios only, body = 1, so that absolute size does not matter): see below.
 6. **Doubtful angles in takes that look right**: Squat_005, Squat_009 (shoulder twist at -107, elbow at -22), SquatHalf_001 (12 px).
 7. **Stored `limits_deg` are never read**: the solver uses `constants.py`. Decide whether it should read them.
 8. **Leftovers after a better arm start**: Squat_002 left elbow behind in 52% of frames, Squat_004 right in 37%; not checked whether wrong.

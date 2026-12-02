@@ -149,8 +149,7 @@ class MediaPipePose:
     increasing.
 
     (LIVE_STREAM mode does the same tracking but returns results through an
-    asynchronous callback and may drop frames; VIDEO mode is simpler to read
-    and keeps the two models in lockstep on the same frame.)
+    asynchronous callback and may drop frames; VIDEO mode is simpler to read.)
     """
 
     unit = "m"    # unit of PoseResult.pos

@@ -45,7 +45,7 @@ import numpy as np
 
 import constants as C
 from lib.common.take_csv import raw_rows
-from lib.common.worker import Helpers
+from lib.common.worker import Helpers, relayed
 from lib.modeling.models import PoseResult, to_common
 
 SIDES = ("left", "right")
@@ -709,6 +709,41 @@ def _init_root(body: Body, frame: Frame, camera: Camera):
 
 
 # ----------------------------------------------------------------------------
+# Other poses of an arm, to start from
+# ----------------------------------------------------------------------------
+_ARM_SITES = {side: [SITES.index(f"{side}_{part}") for part in ("elbow", "wrist", "hand")]
+              for side in SIDES}
+
+
+def _with_arm(body: Body, q, side, shoulder, elbow=0.0):
+    """
+    q with an arm at these angles, radians, of the shoulder (Ball.angles) and the elbow; the
+    wrist is straight.
+    """
+    out = q.copy()
+    ball = next(b for b in body.balls if b.name == f"{side}_shoulder")
+    out[ball.qadr:ball.qadr + 4] = ball.quat(np.asarray(shoulder))
+    for h, adr in zip(body.hinges, body.hinge_q):
+        name = body.model.joint(h).name
+        if name.startswith((f"{side}_elbow", f"{side}_wrist")):
+            out[adr] = elbow if name.endswith("elbow_flexion") else 0.0
+    return clamp(body, out)
+
+
+def _arm_off(body: Body, q, frame: Frame, camera: Camera, side) -> bool:
+    """Is an arm of q far from where it is seen, in the image or against MediaPipe's depth?"""
+    seen = [i for i in _ARM_SITES[side] if frame.weight[i] > 0]
+    if not seen:
+        return False
+    p = body.points(q)
+    uv, _ = camera.project(p)
+    depth = (p[:, 2] - p[_HIPS, 2].mean()) - (frame.world[:, 2] - frame.world[_HIPS, 2].mean())
+    off = _rms(np.linalg.norm(uv[seen] - frame.px[seen], axis=1))
+    return bool(off > C.IK_ARM_OFF_PERCENT / 100 * _torso_px(frame)
+                or np.abs(depth[seen]).max() > C.IK_ARM_OFF_M)
+
+
+# ----------------------------------------------------------------------------
 # Pose of a frame, the lengths fixed
 # ----------------------------------------------------------------------------
 class _Ik:
@@ -735,13 +770,32 @@ class _Ik:
             config.update(clamp(self.body, self.body.integrate(config.q, v)))
         return config.q.copy()
 
+    def other_arm(self, frame, q, side, share: float):
+        """
+        The best pose reached from q with an arm in front of the body, None if its cost is
+        not below this share of q's.
+        """
+        def cost(q):
+            return _data_cost(self.body.points(q), frame, self.image.camera,
+                              self.image.sd_px, self.image.sd_depth)
+
+        self.inertia.set_target(None)        # it would hold the arm where it is
+        best, least = None, share * cost(q)
+        for raised, flexion in np.radians(C.IK_FORWARD_ARMS_DEG):
+            guess = _with_arm(self.body, q, side, (raised, 0.0, 0.0), flexion)
+            found = self.solve(frame, guess, C.IK_RETRY_ITERATIONS)
+            if np.isfinite(found).all() and cost(found) < least:
+                best, least = found, cost(found)
+        return best
+
 
 class PoseSolver:
     """
     Corrects MediaPipe's poses with a person's fitted model: each is replaced by the
     pose of the model that fits it best, so bone lengths are constant and joints stay
     within their limits. Frames must come in order; each starts from the one before and
-    is drawn to where the movement so far leads.
+    is drawn to where the movement so far leads. The poses (q) are those of body, the
+    person at C.IK_BODY_M, scale times smaller; results are at the person's own size.
     """
 
     def __init__(self, model: dict, w: int, h: int, hfov_deg: float,
@@ -750,7 +804,10 @@ class PoseSolver:
         self.correction = correction or Correction.defaults()
         self.size = np.array([w, h])
         self.camera = Camera(w, h, hfov_deg)
-        self.body = Body({k: model["lengths_cm"][k] / 100 for k in LENGTHS})
+        # Solved at one size for everybody; rounded, so that scaled lengths give the same.
+        x = np.array([model["lengths_cm"][k] / 100 for k in LENGTHS])
+        self.scale = float(_BODY @ x) / C.IK_BODY_M
+        self.body = Body(dict(zip(LENGTHS, np.round(x / self.scale, 9))))
         self._ik = _Ik(self.body, self.camera, self.correction.sd_px, self.correction.sd_depth)
         self.acceleration_sd = _acceleration_sd(self.body, self.correction)
         self.rest_sd, self.rest_dofs = _rest_sd(self.body), _rest_dofs(self.body)
@@ -761,6 +818,7 @@ class PoseSolver:
         self.t = None            # and its time
         self.velocity = None     # (nv,) between the two previous frames, None unknown
         self._recent = []        # (time, Frame) of the last C.REST_WINDOW_S
+        self._tried = dict.fromkeys(SIDES, -math.inf)    # when an arm was last tried again
 
     def observed(self, res: PoseResult) -> Frame | None:
         """What a MediaPipe result says, None if there is nothing to correct."""
@@ -795,6 +853,18 @@ class PoseSolver:
             target = clamp(self.body, self.body.integrate(self.q, step))
             self._ik.inertia.set_target(target, sd)
 
+    def _arms(self, frame: Frame, q, t: float):
+        """(q, whether an arm was changed): arms that are far off are tried in other poses."""
+        switched, share = False, 1.0 if self.q is None else C.IK_RETRY_SHARE
+        for side in SIDES:
+            if t - self._tried[side] >= C.IK_RETRY_S and _arm_off(
+                    self.body, q, frame, self.camera, side):
+                self._tried[side] = t
+                other = self._ik.other_arm(frame, q, side, share)
+                if other is not None:
+                    q, switched = other, True
+        return q, switched
+
     def solve(self, res: PoseResult, t: float) -> PoseResult | None:
         """
         The corrected pose of a MediaPipe result at t seconds, None if there is nothing
@@ -812,6 +882,7 @@ class PoseSolver:
         if dt is not None and not 0 < dt <= C.INERTIA_MAX_GAP_S:
             self.velocity, dt = None, None       # nothing can be said about the movement
             self._recent = []
+            self._tried = dict.fromkeys(SIDES, -math.inf)
         still = self._still(frame, t) if self.correction.rest else set()
         self._predict(dt, still)
         if self.q is None:
@@ -822,7 +893,10 @@ class PoseSolver:
         if not np.isfinite(q).all():
             self.reset()
             return None
-        if dt is not None:
+        q, switched = self._arms(frame, q, t)
+        if switched:
+            self.velocity = None         # the arm did not move there
+        elif dt is not None:
             velocity = np.empty(self.body.nv)
             mujoco.mj_differentiatePos(self.body.model, velocity, dt, self.q, q)
             self.velocity = velocity
@@ -836,7 +910,8 @@ class PoseSolver:
         angles = to_state(self.body, q)
         ms = (time.perf_counter() - start) * 1000
         out = to_common(PoseResult(uv / self.size, np.ones(len(SITES)), infer_ms=ms,
-                                   world=p - p[_HIPS].mean(axis=0)), SITES, *self.size)
+                                   world=(p - p[_HIPS].mean(axis=0)) * self.scale),
+                        SITES, *self.size)
         out.state = np.array([angles[c] for c in C.STATE_COLUMNS[7:]])
         return out
 
@@ -1067,14 +1142,8 @@ def correct_take(solver: PoseSolver, results, times):
         cost = run.cost(x)
         for step in range(C.SMOOTH_ITERATIONS):
             done = 0.4 + 0.6 * (number + step / C.SMOOTH_ITERATIONS) / len(runs)
-            system = run.system(x)
-            while True:
-                try:
-                    next(system)
-                except StopIteration as stop:
-                    bands, g = stop.value
-                    break
-                yield done, f"Smoothing {number + 1} / {len(runs)}, step {step + 1}"
+            text = f"Smoothing {number + 1} / {len(runs)}, step {step + 1}"
+            bands, g = yield from relayed(run.system(x), lambda _: (done, text))
             gain = 0.0
             for _ in range(C.SMOOTH_TRIES):
                 dx = run.solve(bands, g, damping)
@@ -1085,7 +1154,7 @@ def correct_take(solver: PoseSolver, results, times):
                     x, cost, damping = new, new_cost, max(damping / 5, 1e-7)
                     break
                 damping *= 5
-                yield done, f"Smoothing {number + 1} / {len(runs)}, step {step + 1}"
+                yield done, text
             if gain < C.SMOOTH_TOLERANCE:
                 break
         qs[first:end] = [clamp(body, q) for q in x]
@@ -1362,25 +1431,20 @@ def comparison(model: dict) -> list[dict]:
     """
     One dict per length of a kinematic_model block: key, ratio and cm with their
     SDs, the literature's ratio (lit, lit_sd; None if it has none) and z, the
-    difference in SDs of the two together. Models without ratios are converted.
-    With a typed height, the literature is that of a person of this height: its
+    difference in SDs of the two together. With a typed height, the literature is that of a person of this height: its
     centimetres, divided by this person's body.
     """
-    cm = model["lengths_cm"]
-    keys = [k for k in LENGTHS if k in cm]
-    body = model.get("body_cm") or float(_BODY @ [cm[k] for k in LENGTHS])
-    ratios = model.get("ratios") or {k: cm[k] / body for k in keys}
-    sds = model.get("ratio_sd") or {k: model["sd_cm"][k] / body for k in keys}
+    cm, body, ratios, sds = (model[k] for k in ("lengths_cm", "body_cm", "ratios", "ratio_sd"))
     try:
         known = literature(model.get("sex"))
     except (OSError, KeyError, ValueError):
         known = {}
-    sd_cm, scale = {k: sds[k] * body for k in keys}, 1.0
+    sd_cm, scale = {k: sds[k] * body for k in LENGTHS}, 1.0
     if known and model.get("body_source") == "height":
         sd_cm = model["sd_cm"]
         scale = 100 * _typed(model["height_cm"], model.get("sex"))[0] / body
     rows = []
-    for k in keys:
+    for k in LENGTHS:
         lit, lit_sd = (v if v is None else v * scale for v in known.get(k, (None, None)))
         z = None if lit is None else (cm[k] / body - lit) / math.hypot(lit_sd, sd_cm[k] / body)
         rows.append({"key": k, "ratio": ratios[k], "ratio_sd": sds[k], "cm": cm[k],
@@ -1736,19 +1800,12 @@ def _halton(i: int, base: int) -> float:
 
 def _raised(body: Body, q, side):
     """q with the arm of a side raised, in C.FIT_START_RAISED ways."""
-    ball = next(b for b in body.balls if b.name == f"{side}_shoulder")
-    arm = tuple(f"{side}_{joint}" for joint in ("elbow", "forearm", "wrist"))
     ranges = (C.FIT_RAISED_DEG, C.FIT_RAISED_DIRECTIONS_DEG, C.FIT_RAISED_TWISTS_DEG)
     for i in range(1, C.FIT_START_RAISED + 1):
         elevation, direction, twist = (math.radians(lo + (hi - lo) * _halton(i, base))
                                        for (lo, hi), base in zip(ranges, (2, 3, 5)))
-        out = q.copy()
-        out[ball.qadr:ball.qadr + 4] = ball.quat(np.array(
-            [elevation * math.cos(direction), elevation * math.sin(direction), twist]))
-        for h, adr in zip(body.hinges, body.hinge_q):
-            if body.model.joint(h).name.startswith(arm):
-                out[adr] = 0.0
-        yield clamp(body, out)
+        yield _with_arm(body, q, side, (
+            elevation * math.cos(direction), elevation * math.sin(direction), twist))
 
 
 def _stage(problem: _Fit, helpers: Helpers, x, qs, start: float, end: float,
@@ -1761,32 +1818,24 @@ def _stage(problem: _Fit, helpers: Helpers, x, qs, start: float, end: float,
     """
     done, damping, converged, stalled = 0, 1e-2, False, False
 
-    def progress():
+    def progress(_=None):
         return start + (end - start) * done / C.FIT_ITERATIONS, f"Lengths, step {done}"
+
+    def stepped(step):
+        nonlocal x, converged, stalled, damping, done
+        x, converged, stalled, damping = step
+        done += 1
+        return progress()
 
     while done < C.FIT_ITERATIONS:
         left = C.FIT_ITERATIONS - done
-        steps = _descend(problem, helpers, x, qs, math.ceil(left / 2) if retries else left,
-                         damping)
-        while True:
-            try:
-                x, converged, stalled, damping = next(steps)
-            except StopIteration as stop:
-                qs = stop.value
-                break
-            done += 1
-            yield progress()
+        qs = yield from relayed(
+            _descend(problem, helpers, x, qs, math.ceil(left / 2) if retries else left, damping),
+            stepped)
         changed = False
         if retries:
             retries -= 1
-            again = _retry(problem, helpers, x, qs)
-            while True:
-                try:
-                    next(again)
-                except StopIteration as stop:
-                    qs, changed = stop.value
-                    break
-                yield progress()
+            qs, changed = yield from relayed(_retry(problem, helpers, x, qs), progress)
         if changed:
             converged, stalled, damping = False, False, 1e-2
         elif converged or stalled:
@@ -1815,14 +1864,9 @@ def _fit_lengths(problem: _Fit, helpers: Helpers, takes, height_cm, sex, hfov):
         indices = range(first, first + len(take.frames))
         chains.append(_take_poses(problem.body, x, indices, count))
         first = indices.stop
-    run = helpers.run("solve", chains)
-    while True:
-        try:
-            solved = next(run)
-        except StopIteration as stop:
-            qs = [q for poses in stop.value for q in poses]
-            break
-        yield 0.3 * min(solved / (2 * n), 1.0), f"Poses {done} / {n}"
+    found = yield from relayed(helpers.run("solve", chains), lambda solved: (
+        0.3 * min(solved / (2 * n), 1.0), f"Poses {done} / {n}"))
+    qs = [q for poses in found for q in poses]
 
     split = 0.65 if height_cm else 1.0       # of the progress bar
     problem.note(f"   badly off: {problem.count_bad(x, qs)} of {n} frames")
@@ -1844,17 +1888,10 @@ def _fit_lengths(problem: _Fit, helpers: Helpers, takes, height_cm, sex, hfov):
 
 def _with_lines(problem: _Fit, steps):
     """The steps of a generator with the new lines of the log; returns what it returns."""
-    while True:
-        try:
-            done, text = next(steps)
-        except StopIteration as stop:
-            return stop.value
+    def show(step):
         lines, problem.lines = problem.lines, []
-        try:
-            yield done, text, lines
-        except GeneratorExit:
-            steps.close()
-            raise
+        return *step, lines
+    return relayed(steps, show)
 
 
 def fit(takes, height_cm: float | None, sex, hfov_deg: float | None = None):

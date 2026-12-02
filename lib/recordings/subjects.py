@@ -283,14 +283,13 @@ def rename_take(subject: Subject, name: str, note: str) -> str:
 def fit_problem(model: dict) -> str:
     """
     Why a kinematic_model block is not accepted, "" if it is: its fit must not have stalled,
-    and it must be close enough to the video, or, if it does not say how close it is, its
-    fit must have converged.
+    and must say that it is close enough to the video.
     """
     if model.get("stalled") is True:
         return "the fit stalled: the body lengths could not be improved"
     rms, worst = model.get("rms_percent"), model.get("worst_percent")
     if not all(isinstance(v, (int, float)) for v in (rms, worst)):
-        return "" if model.get("converged") is True else "the fit did not converge"
+        return "the fit does not say how close it is to the video"
     if rms <= C.FIT_MAX_RMS_PERCENT and worst <= C.FIT_MAX_WORST_PERCENT:
         return ""
     return f"the fit misses the video by {rms:.1f}% (worst frame {worst:.1f}%)"
@@ -367,40 +366,19 @@ def _model(data: dict) -> dict:
     return model if isinstance(model, dict) else {}
 
 
-def _filled(model: dict) -> list:
-    """Fields an older version of save_model copied fitted lengths into."""
-    filled = model.get("filled_fields")
-    return filled if isinstance(filled, list) else []
-
-
 def typed_lengths(data: dict) -> dict:
-    """The lengths in a subject's data, by field, that were not put there by a fit."""
-    model = _model(data)
-    filled, lengths = _filled(model), model.get("lengths_cm")
-    if not isinstance(lengths, dict):
-        lengths = {}
-    typed = {}
-    for field in FIELDS:
-        value = data.get(field.key)
-        if field.key == "height_cm" or not field.key.endswith("_cm") or value is None:
-            continue
-        if field.key not in filled or value != lengths.get(field.key.removesuffix("_cm")):
-            typed[field.key] = value
-    return typed
+    """The tape measurements in a subject's data, by field."""
+    return {f.key: data[f.key] for f in FIELDS
+            if f.key.endswith("_cm") and f.key != "height_cm" and data.get(f.key) is not None}
 
 
 def save_model(subject: Subject, model: dict) -> Subject:
     """
-    Store a fitted model as the next version. The length fields hold typed values
-    only: copies of a fit, which older versions put there, are cleared.
-    ValueError or OSError, with the file untouched, as in save.
+    Store a fitted model as the next version. The length fields, which are the tape
+    measurements, stay. ValueError or OSError, with the file untouched, as in save.
     """
-    data = _read(subject.folder)
-    typed = typed_lengths(data)
-    old = _model(data)
-    values = {f.key: None for f in FIELDS if f.key in _filled(old) and f.key not in typed}
-    values["kinematic_model"] = {"version": old.get("version", 0) + 1, **model}
-    return save(subject, values)
+    version = _model(_read(subject.folder)).get("version", 0) + 1
+    return save(subject, {"kinematic_model": {"version": version, **model}})
 
 
 def save(subject: Subject, values: dict) -> Subject:
@@ -410,12 +388,7 @@ def save(subject: Subject, values: dict) -> Subject:
     it cannot be read or written.
     """
     blank = {f.key: None for f in FIELDS}
-    data = _read(subject.folder)
-    model = _model(data)
-    if _filled(model):      # a length stored here is typed, even if it equals the fit
-        filled = [key for key in _filled(model) if key not in values]
-        data["kinematic_model"] = {**model, "filled_fields": filled}
-    write_json(subject.folder / C.SUBJECT_FILE, {**blank, **data, **values})
+    write_json(subject.folder / C.SUBJECT_FILE, {**blank, **_read(subject.folder), **values})
     return load(subject.folder)
 
 
