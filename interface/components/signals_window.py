@@ -22,8 +22,10 @@ class SignalsWindow:
     on_opened() when the window has opened, to fill it.
     """
 
-    def __init__(self, parent, selection: dict, on_change, on_opened):
+    def __init__(self, parent, selection: dict, on_change, on_opened, names=None):
+        """names: version -> what it is called here, None: the version's own name."""
         self.parent, self.on_change, self.on_opened = parent, on_change, on_opened
+        self.names = {v: (names or {}).get(v, v) for v in History.VERSIONS}
         self.selection = clean(selection)
         self.available = False      # there is a body model to correct with
         self.win = self.picker = self.table = None
@@ -43,7 +45,7 @@ class SignalsWindow:
         self.win = tk.Toplevel(self.parent)
         self.win.title("Signals")
         self.win.protocol("WM_DELETE_WINDOW", self.close)
-        self.picker = SignalPicker(self.win, self.selection, self._changed)
+        self.picker = SignalPicker(self.win, self.selection, self._changed, self.names)
         self.picker.frame.pack(side=tk.TOP, fill=tk.X, padx=pad, pady=pad)
         self.picker.set_available(self.available)
         below = tk.Frame(self.win)
@@ -85,7 +87,8 @@ class SignalsWindow:
         if rows:
             head = " | ".join(f"{n:^23}" for n in ("jitter", "at rest", "range"))
             lines = [f"{'':{wide}}{head}", f"{'':{wide}}" + " | ".join(
-                f"{'original':>11} {'corrected':>11}" for _ in names)]
+                f"{self.names['original'][:11]:>11} {self.names['corrected'][:11]:>11}"
+                for _ in names)]
         for label, values in rows:
             cells = []
             for name in names:

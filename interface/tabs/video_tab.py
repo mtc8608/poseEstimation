@@ -19,6 +19,8 @@ import cv2
 import numpy as np
 
 import constants as C
+from interface.components.file_tree import FileTree
+from interface.components.playback_card import PlaybackCard
 from interface.components.widgets import ProgressWindow, show_image, video_types
 
 
@@ -136,10 +138,14 @@ class Timeline:
 class VideoTab:
     """
     The base of the tabs. They place video and timeline, and fill in what follows
-    "Hooks". worker: the lib.common.worker.Worker that opens videos.
+    "Hooks". worker: the lib.common.worker.Worker that opens videos. With tree, the
+    videos are picked in a tree of the recordings folder (interface/components/file_tree.py) on the
+    left, instead of with a Load button; with playback, the controls are in a Playback card
+    (interface/components/playback_card.py), with Loop and the speed.
     """
 
-    def __init__(self, parent, worker, on_range=None, on_pick=None):
+    def __init__(self, parent, worker, on_range=None, on_pick=None, tree=False,
+                 playback=False):
         self.worker = worker
         self.take = None          # ReplayTake, or None before the first
         self.index = 0            # frame shown
@@ -151,13 +157,20 @@ class VideoTab:
         self._last = None         # frame at which to stop playing, None: the end
         self._steps = None        # generator of a job that is running
         self._photo = None        # keeps the image shown alive
+        self.files = None         # the FileTree, with tree
+        self.playback = None      # the PlaybackCard, with playback
 
         pad = C.UI_PADDING
         self.frame = tk.Frame(parent)
-        self.main = self._main_frame()
-        self.controls = tk.Frame(self._controls_parent())
+        self.main = self._main_frame(tree)
+        controls_parent = self.main
+        if playback:
+            self.playback = PlaybackCard(self.main, self.set_speed)
+            controls_parent = self.playback.frame
+        self.controls = tk.Frame(controls_parent)
         self.controls.pack(side=tk.TOP, fill=tk.X, padx=pad, pady=pad)
-        self._load_button()
+        if not tree:
+            self._load_button()
         self.transport = []       # the buttons that need a take
         for text, command in (("|<", lambda: self.go(0)), ("<", lambda: self.step(-1)),
                               ("Play", self.toggle_play), (">", lambda: self.step(1)),
@@ -171,14 +184,20 @@ class VideoTab:
         self.time_label = tk.Label(self.controls, width=18, font=("monospace", 10))
         self.time_label.pack(side=tk.RIGHT, padx=pad)
         self.timeline = Timeline(self.main, self._sought, self.step, on_range, on_pick)
+        if playback:
+            self.playback.finish(self.timeline)
 
-    def _main_frame(self):
-        """The frame that everything but what is beside it is in."""
-        return self.frame
-
-    def _controls_parent(self):
-        """The frame that the controls are in."""
-        return self.main
+    def _main_frame(self, tree: bool):
+        """The frame that everything but the tree is in; the tree is left of a divider."""
+        if not tree:
+            return self.frame
+        panes = tk.PanedWindow(self.frame, orient=tk.HORIZONTAL, sashwidth=C.UI_PADDING)
+        panes.pack(side=tk.TOP, fill=tk.BOTH, expand=True)
+        self.files = FileTree(panes, self.open, self.load_file, self.say)
+        main = tk.Frame(panes)
+        panes.add(self.files.frame, width=C.REPLAY_TREE_WIDTH_PX, stretch="never")
+        panes.add(main, stretch="always")
+        return main
 
     def _load_button(self):
         tk.Button(self.controls, text="Load", width=14, command=self.load_file) \
@@ -228,8 +247,16 @@ class VideoTab:
         """A frame has been shown."""
 
     def _at_end(self, now: float):
-        """Playing is at its last frame, now seconds into the take; called until it stops."""
-        self.pause()
+        """
+        Playing is at its last frame, now seconds into the take; called until it stops.
+        With Loop, it starts again once the last frame was shown for a frame's time.
+        """
+        times = self.take.times
+        if self.playback is None or not self.playback.loop.get() or len(times) < 2:
+            self.pause()
+        elif now - times[-1] >= np.median(np.diff(times)):
+            self._start = time.perf_counter() - times[0] / self.speed
+            self._show(0)
 
     # ------------------------------------------------------------------
     # Opening
@@ -268,6 +295,19 @@ class VideoTab:
         self.timeline.set_length(len(take.times))
         self._opened()
         self.go(0)
+
+    def job(self, title, function, *args):
+        """
+        (result, note) of a job of the worker, run in a progress window; result is None if it
+        failed or was cancelled. None if it was not run, or the tab was closed meanwhile.
+        """
+        if self._steps is not None or self.closed:
+            return None
+        self.pause()
+        result = self._run(title, self.worker.run(function, *args))
+        if self.closed:
+            return None
+        return result, self.worker.note
 
     def _run(self, title, steps):
         """What steps return, None if they failed or were cancelled."""

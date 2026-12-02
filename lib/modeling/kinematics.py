@@ -913,6 +913,7 @@ class PoseSolver:
                                    world=(p - p[_HIPS].mean(axis=0)) * self.scale),
                         SITES, *self.size)
         out.state = np.array([angles[c] for c in C.STATE_COLUMNS[7:]])
+        out.q = np.array(q, float)
         return out
 
 
@@ -1164,6 +1165,168 @@ def correct_take(solver: PoseSolver, results, times):
     return [None if q is None else solver.result(q, start) for q in qs]
 
 
+@dataclass(frozen=True)
+class Variation:
+    """How a generated subject's movement is varied; see C.GENERATED_VARIATIONS. 0: not at all."""
+
+    amplitude: float = 0.0
+    offset: float = 0.0
+    tempo: float = 0.0
+    delay_s: float = 0.0
+    wobble: float = 0.0
+    wobble_period_s: float = 1.0
+    start_deg: float = 0.0
+    start_fade_s: float = 1.0
+
+    @classmethod
+    def defaults(cls) -> "Variation":
+        return cls(**{k: start for k, (_, start, *_) in C.GENERATED_VARIATIONS.items()})
+
+    def text(self) -> str:
+        """The kinds that are on, for the status line."""
+        settings = {"wobble_period_s": "wobble", "start_fade_s": "start_deg"}
+        on = [f"{k} {v:g}" for k, v in vars(self).items()
+              if v and getattr(self, settings.get(k, k))]
+        return ", ".join(on) or "none"
+
+
+def _joint_groups(body: Body) -> list:
+    """Per joint, the indices of its angles in _joint_angles: 3 of a ball joint, 1 of a hinge."""
+    groups, at = [], 0
+    for _ in body.balls:
+        groups.append(np.arange(at, at + 3))
+        at += 3
+    for _ in body.hinge_q:
+        groups.append(np.array([at]))
+        at += 1
+    return groups
+
+
+def _joint_angles(body: Body, q):
+    """The joint angles of q, radians: each ball's (swing x, swing z, twist), then the hinges."""
+    return np.concatenate([ball.angles(q[ball.qadr:ball.qadr + 4]) for ball in body.balls]
+                          + [q[body.hinge_q]])
+
+
+def _with_joint_angles(body: Body, q, angles):
+    """q with these joint angles; the root stays."""
+    q = np.array(q, float)
+    for k, ball in enumerate(body.balls):
+        q[ball.qadr:ball.qadr + 4] = ball.quat(angles[3 * k:3 * k + 3])
+    q[body.hinge_q] = angles[3 * len(body.balls):]
+    return q
+
+
+def _smooth_curve(rng, s, periods):
+    """A random sum of sines of these periods (in the units of s), at s; its peak at most 1."""
+    weights = rng.normal(size=len(periods))
+    phases = rng.uniform(0, 2 * math.pi, len(periods))
+    curve = sum(w * np.sin(2 * math.pi * s / p + f) for w, p, f in zip(weights, periods, phases))
+    return curve / max(np.abs(weights).sum(), 1e-12)
+
+
+def _warped(rng, t, tempo: float):
+    """
+    The times (n,) that frames at t show when the take is retimed inside: first and last
+    stay, and in between the local speed is within about 1 -+ tempo.
+    """
+    if not tempo or len(t) < 2 or t[-1] <= t[0]:
+        return np.array(t, float)
+    k = np.arange(1, C.GENERATED_CURVE_TERMS + 1)
+    c = rng.normal(size=len(k))
+    s = (t - t[0]) / (t[-1] - t[0])
+    grid = np.linspace(0, 1, 1001)
+    slope = np.abs((c * math.pi * k * np.cos(math.pi * np.outer(grid, k))).sum(axis=1)).max()
+    g = (c * np.sin(math.pi * np.outer(s, k))).sum(axis=1) * tempo / max(slope, 1e-12)
+    return t[0] + (s + g) * (t[-1] - t[0])
+
+
+def _sample(t, values, at):
+    """values (n, k) at times t, linearly between them, at the times at; held past the ends."""
+    return np.column_stack([np.interp(at, t, values[:, j]) for j in range(values.shape[1])])
+
+
+def _sample_root(t, roots, at):
+    """The root (position, quaternion) at the times at, as _sample; the quaternion normalised."""
+    roots = np.array(roots, float)
+    for k in range(1, len(roots)):          # the same sign throughout, so that it blends
+        if roots[k, 3:] @ roots[k - 1, 3:] < 0:
+            roots[k, 3:] *= -1
+    out = _sample(t, roots, at)
+    out[:, 3:] /= np.linalg.norm(out[:, 3:], axis=1, keepdims=True)
+    return out
+
+
+def vary_movement(body: Body, qs, times, seed: int, variation: Variation):
+    """
+    The configurations qs (None where there is none) of frames at times, with the movement
+    varied as variation says, from seed. Each run of frames without a gap is varied on its
+    own, but the start pose fades from the take's first frame; the root is only retimed
+    (tempo); the joint limits are kept.
+    """
+    rng = np.random.default_rng(seed)
+    out = [None if q is None else np.array(q, float) for q in qs]
+    at = [i for i, q in enumerate(out) if q is not None]
+    if not at:
+        return out
+    v = variation
+    t = np.asarray(times, float)
+    angles = np.array([_joint_angles(body, out[i]) for i in at])
+    roots = np.array([out[i][:7] for i in at])
+    groups = _joint_groups(body)
+    n = angles.shape[1]
+
+    # Drawn once for the whole take, in a fixed order.
+    shown = _warped(rng, t[at], v.tempo)
+    delays = rng.uniform(-v.delay_s, v.delay_s, len(groups))
+    factors = rng.uniform(1 - v.amplitude, 1 + v.amplitude, n)
+    offsets = rng.uniform(-v.offset, v.offset, n) * np.ptp(angles, axis=0)
+    low, high = C.GENERATED_PERIOD_SPREAD
+    wobble = np.column_stack([
+        _smooth_curve(rng, t[at], v.wobble_period_s * rng.uniform(low, high,
+                                                                  C.GENERATED_CURVE_TERMS))
+        for _ in range(n)]) * v.wobble
+    mean = angles.mean(axis=0)
+    start = rng.uniform(-1, 1, n) * math.radians(v.start_deg)
+    # 1 at the first frame, down to 0 at start_fade_s, smoothly.
+    since = np.clip((t[at] - t[at[0]]) / v.start_fade_s, 0, 1)
+    fade = (1 + np.cos(math.pi * since)) / 2
+
+    # Runs: frames next to each other, without too long a time between them.
+    breaks = [k for k in range(1, len(at))
+              if at[k] != at[k - 1] + 1 or not 0 < t[at[k]] - t[at[k - 1]] <= C.INERTIA_MAX_GAP_S]
+    varied, new_roots = np.empty_like(angles), np.empty_like(roots)
+    for first, end in zip([0, *breaks], [*breaks, len(at)]):
+        run_t = t[at[first:end]]
+        when = shown[first:end]
+        new_roots[first:end] = _sample_root(run_t, roots[first:end], when)
+        for group, delay in zip(groups, delays):
+            varied[first:end, group] = _sample(run_t, angles[first:end][:, group],
+                                               when - delay)
+    varied = mean + (varied - mean) * factors * (1 + wobble) + offsets + np.outer(fade, start)
+    for k, i in enumerate(at):
+        q = _with_joint_angles(body, out[i], varied[k])
+        q[:7] = new_roots[k]
+        out[i] = clamp(body, q)
+    return out
+
+
+def retarget(model: dict, corrected, w: int, h: int, hfov_deg: float, times=None,
+             noise_seed=None, variation: Variation | None = None):
+    """
+    The corrected poses of a take (PoseResults with q, or None) on the body of another
+    kinematic_model block: the same joint angles and root, other lengths. Both are posed at
+    C.IK_BODY_M, so the root of q fits any body. No solving: forward kinematics only. With
+    noise_seed, the movement is varied first (vary_movement, at the frames' times).
+    """
+    solver = PoseSolver(model, w, h, hfov_deg)
+    start = time.perf_counter()
+    qs = [None if c is None else c.q for c in corrected]
+    if noise_seed is not None:
+        qs = vary_movement(solver.body, qs, times, noise_seed, variation or Variation.defaults())
+    return [None if q is None else solver.result(q, start) for q in qs]
+
+
 # ----------------------------------------------------------------------------
 # A pose seen from the torso
 # ----------------------------------------------------------------------------
@@ -1351,6 +1514,70 @@ def literature(sex) -> dict:
         mean, sd = _reference(part, "body", sex)
         out[key] = ((mean + shift.get(part, 0.0)) / (1 - off), sd / (1 - off))
     return out
+
+
+def _percentiles(path):
+    """(measure, reference, sex) -> (p5, p95) of the ratio file, where it has them."""
+    with open(path, newline="", encoding="utf-8") as f:
+        return {(r["measure"], r["reference"], r["sex"]): (float(r["p5"]), float(r["p95"]))
+                for r in csv.DictReader(f) if r["p5"] and r["p95"]}
+
+
+def _reference_range(measure, reference, sex):
+    """(p5, p95) of a ratio for a sex; pooled: the pooled mean -+ C.GENERATED_PERCENTILE_Z SDs."""
+    if sex in ("male", "female"):
+        return _percentiles(C.RATIO_REFERENCES)[measure, reference, "M" if sex == "male" else "F"]
+    mean, sd = _reference(measure, reference, sex)
+    z = C.GENERATED_PERCENTILE_Z
+    return mean - z * sd, mean + z * sd
+
+
+def literature_range(sex) -> dict:
+    """(p5, p95) of the ratio to body of each part that the literature has, shifted as in literature."""
+    off = C.ACROMION_OFFSET_RATIO
+    shift = {"torso": -off, "upper_arm": -off, "shoulder_width": -off, "neck": off}
+    out = {}
+    for part in dict.fromkeys(_part(key) for key in LENGTHS):
+        if part not in C.GUESSED_RATIOS:
+            out[part] = tuple((v + shift.get(part, 0.0)) / (1 - off)
+                              for v in _reference_range(part, "body", sex))
+    return out
+
+
+def _stature(sex) -> tuple[float, float]:
+    """(mean, SD) of stature in cm; pooled as in _reference."""
+    if sex in C.GENERATED_STATURE_CM:
+        return C.GENERATED_STATURE_CM[sex]
+    (m, ms), (f, fs) = (C.GENERATED_STATURE_CM[s] for s in ("male", "female"))
+    return (m + f) / 2, math.sqrt((ms ** 2 + fs ** 2) / 2 + (m - f) ** 2 / 4)
+
+
+def draw_subject(model: dict, sex, seed: int) -> dict:
+    """
+    A generated subject: a block like kinematic_model with lengths_cm, body_cm, height_cm,
+    sex and seed, which PoseSolver and body_length take. sex: "male", "female", or anything
+    else for both pooled. The stature and every length the literature has are drawn on
+    their own, uniformly between p5 and p95; the others between C.GENERATED_GUESSED_RANGE
+    times those of model, the base person's kinematic_model. Left and right are the same.
+    """
+    rng = np.random.default_rng(seed)
+    mean, sd = _stature(sex)
+    z = C.GENERATED_PERCENTILE_Z
+    height = float(rng.uniform(mean - z * sd, mean + z * sd))
+    body = _typed(height, sex)[0] * 100
+    ranges = literature_range(sex)
+    low, high = C.GENERATED_GUESSED_RANGE
+    cm = {}
+    for part in dict.fromkeys(_part(key) for key in LENGTHS):
+        keys = [key for key in LENGTHS if _part(key) == part]
+        if part in ranges:
+            value = rng.uniform(*ranges[part]) * body
+        else:
+            base = np.mean([model["lengths_cm"][key] for key in keys])
+            value = base * rng.uniform(low, high)
+        cm.update(dict.fromkeys(keys, float(value)))
+    return {"lengths_cm": cm, "body_cm": float(_BODY @ [cm[k] for k in LENGTHS]),
+            "height_cm": height, "sex": sex, "seed": seed}
 
 
 def length_priors(sex) -> dict:

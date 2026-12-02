@@ -19,14 +19,16 @@ model, and below it four tabs. Live:
     +-----------------------------------------------------------+
 
 Replay: plays a video file back and forth, see interface/tabs/replay_tab.py.
+Population: plays a take as Replay does, and beside it a generated subject that makes the
+same movement with other body lengths, see interface/tabs/population_tab.py.
 Cut: breaks a long video down into takes, see interface/tabs/cut_tab.py.
 Individuals: the people who are recorded, their data and their takes, see
 interface/tabs/subjects_tab.py. Play there opens a take on the Replay tab, as its tree of videos does.
 Import there makes a take of a video file (lib/recordings/importing.py), with constants.CALIB_MODEL
 for a calibration and the selected model for a pose take. Export there writes copies
 of takes' videos to constants.EXPORTS_DIR.
-Leaving the Live tab releases the camera, returning opens it again; leaving the Replay
-or the Cut tab pauses it. The other tabs are locked during the Capture prompt, the countdown and the
+Leaving the Live tab releases the camera, returning opens it again; leaving the Replay,
+Population or Cut tab pauses it. The other tabs are locked during the Capture prompt, the countdown and the
 take, and while the Settings window is open.
 
 Run it from the project folder with the project venv:
@@ -101,8 +103,9 @@ Signals and plots
     on the take until Capture is used again.
 
 All the pose work lives in the lib/ folder, all fixed values in constants.py, the
-Settings window in interface/components/settings_window.py, the Replay, Cut and Individuals tabs in
-interface/tabs/replay_tab.py, interface/tabs/cut_tab.py and interface/tabs/subjects_tab.py; this file only builds the main
+Settings window in interface/components/settings_window.py, the Replay, Population, Cut and Individuals
+tabs in interface/tabs/replay_tab.py, interface/tabs/population_tab.py, interface/tabs/cut_tab.py and
+interface/tabs/subjects_tab.py; this file only builds the main
 window and calls them.
 
 How the work is shared out
@@ -138,6 +141,7 @@ from lib.common.smoothing import Ema
 from lib.common.worker import Worker
 from interface.tabs.cut_tab import CutTab
 from interface.components.playback import PlotWindow
+from interface.tabs.population_tab import PopulationTab
 from interface.tabs.replay_tab import ReplayTab
 from interface.components.settings_window import SettingsWindow
 from interface.tabs.subjects_tab import CapturePrompt, SubjectsTab
@@ -248,8 +252,14 @@ class PoseApp:
         self.btn_capture.pack(side=tk.LEFT, padx=pad)
 
         self.plot = PlotWindow(self.root, self._feed_plots, self._plots_closed, self.layouts,
-                               self._save_layouts, lambda: self.replay.save_video())
+                               lambda value: self._layouts_changed(self.plot, value),
+                               self._save_video)
         self.plot.notice = self.layouts_note
+        # The generated subject's of the Population tab; the same layouts.
+        self.plot_generated = PlotWindow(
+            self.root, lambda: self.population.show_generated_plots(), lambda: None,
+            self.layouts, lambda value: self._layouts_changed(self.plot_generated, value),
+            lambda: self.population.save_generated_video())
         self.view = ViewCard(controls, self.plot.open)
         self.view.frame.pack(side=tk.LEFT, padx=pad)
         self.grey = self.view.chk_corrected.cget("disabledforeground")
@@ -277,6 +287,10 @@ class PoseApp:
                                 settings.plot_signals(), self.worker, self._save_correction,
                                 self.plot)
         self.notebook.add(self.replay.frame, text="Replay")
+        self.population = PopulationTab(self.notebook, self._replay_context,
+                                        self._signals_changed, settings.plot_signals(),
+                                        self.worker, self.plot, self.plot_generated)
+        self.notebook.add(self.population.frame, text="Population")
 
         self.subjects_tab = None     # not there yet when it first reports
         self.subjects_tab = SubjectsTab(self.notebook, self._active_changed, self._play_take,
@@ -332,6 +346,20 @@ class PoseApp:
                 self._keep_signals({})
         self.layouts_note = "   ".join(problems)
 
+    def _layouts_changed(self, window, value) -> str:
+        """A plots window changed the layouts: store them, and the other window takes them."""
+        for other in (self.plot, self.plot_generated):
+            if other is not window:
+                other.use_layouts(value)
+        return self._save_layouts(value)
+
+    def _save_video(self):
+        """Save video of the shared plots window: of the tab that shows a take."""
+        if self.current_tab == str(self.population.frame):
+            self.population.save_video()
+        else:
+            self.replay.save_video()
+
     @staticmethod
     def _save_layouts(value) -> str:
         """Store the layouts; a text if it cannot."""
@@ -347,6 +375,7 @@ class PoseApp:
         if self.save_note:
             self.status_rec.config(text=self.save_note.strip())
             self.replay.say(self.save_note.strip())
+            self.population.say(self.save_note.strip())
 
     def _keep_signals(self, selection):
         try:
@@ -372,8 +401,10 @@ class PoseApp:
             self.plot.redraw()
         elif self.current_tab == str(self.replay.frame):
             self.replay.show_plots()
+        elif self.current_tab == str(self.population.frame):
+            self.population.show_plots()
         else:
-            self.plot.show_text("The Live and the Replay tab have plots")
+            self.plot.show_text("The Live, Replay and Population tabs have plots")
 
     def _plots_closed(self):
         self.plot_frozen = False
@@ -500,6 +531,8 @@ class PoseApp:
             self.status_rec.config(text="Not recording")
         elif old == str(self.replay.frame):
             self.replay.pause()
+        elif old == str(self.population.frame):
+            self.population.pause()
         elif old == str(self.cut.frame):
             self.cut.pause()
         self._feed_plots()
@@ -507,6 +540,8 @@ class PoseApp:
             self.start_camera()
         elif new == str(self.replay.frame):
             self.replay.files.reload()
+        elif new == str(self.population.frame):
+            self.population.files.reload()
         elif new == str(self.subjects_tab.frame):
             self.subjects_tab.reload()
         elif new == str(self.cut.frame):
@@ -603,6 +638,7 @@ class PoseApp:
         self._settings_applied()
         self.replay.correction.reset()
         self.replay.files.reload()               # it shows that folder
+        self.population.files.reload()
         text = "Settings saved"
         if waiting:
             text += f"; {waiting} change{'s' if waiting > 1 else ''} at next launch"
@@ -620,6 +656,7 @@ class PoseApp:
     def _settings_applied(self):
         """Values that count at once have changed."""
         self.plot.settings_changed()
+        self.plot_generated.settings_changed()
         self._configure()
 
     def _settings_closed(self):
@@ -816,8 +853,10 @@ class PoseApp:
         self.closing = True
         self.close_source()         # also stops and saves a running capture
         self.replay.close()
+        self.population.close()
         self.cut.close()
         self.plot.close()
+        self.plot_generated.close()
         self.worker.stop()
         for model in self.models.values():
             model.close()

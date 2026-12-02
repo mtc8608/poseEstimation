@@ -24,7 +24,8 @@ class BodyView:
     show_reason a text instead; close() frees the graphics.
     """
 
-    def __init__(self, parent):
+    def __init__(self, parent, names: dict | None = None):
+        """names: version -> what its box says, None: the version's own name."""
         w, h = C.BODY_VIEW_SIZE
         pad = C.UI_PADDING
         self.frame = tk.Frame(parent)
@@ -44,10 +45,11 @@ class BodyView:
         row = tk.Frame(self.frame)
         row.pack(side=tk.TOP, fill=tk.X, pady=(pad, 0))
         self.visible, self.colours, self.swatches = {}, {}, {}
+        self.names = {v: (names or {}).get(v, v).capitalize() for v in VERSIONS}
         for version, colour in zip(VERSIONS, (C.BODY_VIEW_ORIGINAL, C.BODY_VIEW_CORRECTED)):
             self.visible[version] = tk.BooleanVar(self.frame, value=version == "corrected")
             self.colours[version] = colour
-            tk.Checkbutton(row, text=version.capitalize(), variable=self.visible[version],
+            tk.Checkbutton(row, text=self.names[version], variable=self.visible[version],
                            command=self.redraw).pack(side=tk.LEFT)
             self.swatches[version] = tk.Button(
                 row, width=2, pady=0, bg=colour, activebackground=colour,
@@ -212,7 +214,7 @@ class BodyView:
     def _missing(self) -> str:
         """Why nothing is drawn."""
         if not any(v.get() for v in self.visible.values()):
-            return "Tick Original or Corrected"
+            return f"Tick {self.names['original']} or {self.names['corrected']}"
         if self.visible["corrected"].get() and self.reason:
             return f"No corrected pose: {self.reason}"
         if not self.visible["corrected"].get() and "original" not in self.bodies:

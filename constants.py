@@ -484,6 +484,50 @@ SD_LEFT_RIGHT_RATIO = 0.0075
 SD_HEIGHT_RATIO = 1e-4     # of the height, where one is typed: as good as fixed
 Z_WARN = 2.0     # a length further than this from the literature, in SDs, is marked
 
+# Generated subjects (Population tab, kinematics.draw_subject): every length is drawn on its
+# own, uniformly between the 5th and 95th percentile of the literature's ratio for the sex,
+# times the body length of a drawn stature; left and right the same.
+# Stature (mean, SD) in cm, ANSUR II (Gordon et al. 2014, p.194): ids 635-636 (men) and
+# 631-632 (women) of artifacts/posesandbox_anthropometry_rom_references.csv.
+GENERATED_STATURE_CM = {"male": (175.62, 6.86), "female": (162.85, 6.42)}
+GENERATED_PERCENTILE_Z = 1.645     # p5, p95 = mean -+ this many SDs, where none are given
+GENERATED_GUESSED_RANGE = (0.8, 1.2)    # lengths without a reference: times the base's
+GENERATED_SEX_CHOICES = ("male", "female", "pooled")
+# Noise of a generated subject's movement (kinematics.Variation, vary_movement), the boxes
+# of the Population tab: key -> (label, start value, least, most, unit, what it does); 0 is off.
+# The unit says whether it is relative (a fraction: 1 = 100%) or absolute (seconds).
+#   amplitude        each joint angle's distance from its mean times 1 -+ this
+#   offset           each joint angle shifted by up to -+ this times its range in the take
+#   tempo            the take retimed inside, its ends kept: local speed 1 -+ this
+#   delay_s          each joint shifted in time by up to -+ this many seconds
+#   wobble           the amplitude's factor drifts within 1 -+ this ...
+#   wobble_period_s  ... this slowly (seconds)
+#   start_deg        each joint angle starts off by up to -+ this many degrees ...
+#   start_fade_s     ... and comes back to the take's over this many seconds
+GENERATED_VARIATIONS = {
+    "amplitude": ("Amplitude \u00b1", 0.05, 0.0, 1.0, "fraction, 1 = 100%",
+                  "each joint moves more or less than in the take"),
+    "offset": ("Offset \u00b1", 0.0, 0.0, 1.0, "fraction of range",
+               "each joint held a bit more bent or straight throughout"),
+    "tempo": ("Tempo \u00b1", 0.0, 0.0, 0.5, "fraction, 1 = 100%",
+              "faster in some parts, slower in others; start and end kept"),
+    "delay_s": ("Delay \u00b1", 0.0, 0.0, 1.0, "s, absolute",
+                "each joint moves a little earlier or later"),
+    "wobble": ("Wobble \u00b1", 0.0, 0.0, 1.0, "fraction, 1 = 100%",
+               "the amplitude drifts slowly during the take"),
+    "wobble_period_s": ("Wobble period", 2.0, 0.2, 10.0, "s, absolute",
+                        "how long one drift of the wobble takes"),
+    "start_deg": ("Start pose \u00b1", 0.0, 0.0, 45.0, "deg, absolute",
+                  "each joint starts a bit off and settles into the take"),
+    "start_fade_s": ("Start fade", 1.0, 0.1, 10.0, "s, absolute",
+                     "how long the start pose takes to settle"),
+}
+GENERATED_CURVE_TERMS = 3      # sines in a random smooth curve (tempo warp, wobble)
+GENERATED_PERIOD_SPREAD = (0.5, 1.5)    # wobble sines' periods: these times the period
+# Names of the two versions where the generated subject is shown: "original" is the take's
+# person's model, "corrected" the generated one (plots, 3D view, Signals window).
+GENERATED_VERSION_NAMES = {"original": "original model", "corrected": "generated model"}
+
 FIT_FRAMES = 30            # spread frames used per take
 FIT_EFFECTIVE_FRAMES = 5   # independent frames that they are worth, per take
 FIT_ITERATIONS = 150       # at most, per stage

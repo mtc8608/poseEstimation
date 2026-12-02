@@ -82,6 +82,7 @@ class SignalFigure:
         self.axes = []        # (Plot, {"left" or "right": its Axes}); the first holds x
         self.lines = []       # Drawn
         self.span = None      # (first, last) time of a whole take, None: a rolling window
+        self.names = None     # version -> name in the legends, None: the usual ones
         self.clear(0.0, "m")
 
     def show_take(self, history, unit: str):
@@ -98,6 +99,11 @@ class SignalFigure:
         for drawn in self.lines:
             drawn.line.set_data([], [])
         self._set_labels()
+
+    def set_names(self, names: dict | None):
+        """The names of the versions in the legends; None: none for the original."""
+        self.names = names
+        self.set_layout(self.layout)
 
     def set_style(self, style: plot_style.Style):
         self.style = style
@@ -172,6 +178,8 @@ class SignalFigure:
                  "corrected": (curve.colour, self.style.corrected_width, 3, " corrected")}
         for version in layouts.versions(curve):
             colour, width, z, note = looks[version]
+            if self.names is not None:
+                note = f" {self.names[version]}"
             line = ax.plot([], [], color=colour, lw=width, zorder=z,
                            label=signals.SIGNALS[curve.y].label + note)[0]
             self.lines.append(Drawn(curve, version, line))

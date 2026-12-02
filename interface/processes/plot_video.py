@@ -34,10 +34,11 @@ def _bgr(colour: str) -> tuple:
     return tuple(round(255 * v) for v in to_rgb(colour)[::-1])
 
 
-def _picture(history, unit, layout, style, size):
+def _picture(history, unit, layout, style, size, names=None):
     """The plots without cursors, at a size (BGR), and the marks and times of them."""
     large = tuple(round(n * C.PLOT_VIDEO_OVERSAMPLE) for n in size)
     figure = SignalFigure()
+    figure.names = names
     figure.set_style(style)
     figure.set_layout(layout)
     figure.resize(*large)
@@ -99,13 +100,14 @@ def _images(plots, style, take, bodies, look, show, camera_size, scene):
         yield t - times[0], np.hstack([left, frame]), (i + 1) / len(times)
 
 
-def save(dst: Path, take, history, bodies: dict, layout, style, look, show):
+def save(dst: Path, take, history, bodies: dict, layout, style, look, show, names=None):
     """
     Generator of (fraction done, text) that writes the video of a lib.recordings.replay
     ReplayTake and returns dst. history: its poses as a lib.ui.signals.History; bodies:
     version -> (n, 18, 3) of kinematics.body_relative; look: the lib.ui.body_scene.BodyLook it
     starts with; show: whether the original and the corrected skeleton are on the camera's
-    video. Without a body to show, that has the whole left side. ValueError if it cannot
+    video; names: of the versions in the legends, None: the usual ones. Without a body to
+    show, the camera's video has the whole left side. ValueError if it cannot
     be made. The take is this process's own: its file is closed.
     """
     scene = None
@@ -113,7 +115,7 @@ def save(dst: Path, take, history, bodies: dict, layout, style, look, show):
         yield 0.0, "Drawing the plots"
         width, height = C.PLOT_VIDEO_SIZE
         left = round(width * C.PLOT_VIDEO_LEFT_SHARE)
-        plots = _picture(history, take.unit, layout, style, (width - left, height))
+        plots = _picture(history, take.unit, layout, style, (width - left, height), names)
         camera_height = height
         if any(v in bodies for v in look.visible):
             camera_height = round(height * C.PLOT_VIDEO_CAMERA_SHARE)

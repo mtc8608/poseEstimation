@@ -1,8 +1,9 @@
 """
 interface/components/playback.py
 
-PlotWindow: the window with the plots (SignalFigure of interface/processes/plot_process.py), one for
-the Live and the Replay tab of interface/user_interface.py:
+PlotWindow: the window with the plots (SignalFigure of interface/processes/plot_process.py), one shared by
+the Live, Replay and Population tabs of interface/user_interface.py, and one more for the
+Population tab's generated subject; both show the same layouts:
 
     +---------------------------------------------------------------+
     | Layout [Squat v] [New] [Rename] [Copy] [Delete]               |
@@ -69,6 +70,7 @@ class PlotWindow:
         self._wanted = False       # a drawing is asked for
         self._busy = False         # one is being made
         self._job = None           # scheduled _poll
+        self.names = None          # version -> name in the legends, None: the usual ones
 
     @property
     def is_open(self) -> bool:
@@ -281,6 +283,24 @@ class PlotWindow:
         self._change(lambda: self.layouts.changed(
             self.layouts.shown.put(replace(plot, legend=not plot.legend), plot)))
 
+    def set_names(self, names: dict | None):
+        """The names of the versions in the legends; None: the usual ones."""
+        self.names = names
+        self._command("set_names", names)
+        self.redraw()
+
+    def use_layouts(self, layouts):
+        """Layouts that were changed elsewhere, already stored: another window's."""
+        self.layouts = layouts
+        if not self.is_open:
+            return
+        self._sync()
+        self._set_colours()
+        self._set_cursors(self._marks, self._times)
+        self._command("set_style", layouts.style)
+        self._command("set_layout", layouts.shown)
+        self.redraw()
+
     def _style_changed(self, style):
         self.layouts = replace(self.layouts, style=style)
         self.notice = ""
@@ -380,7 +400,8 @@ class PlotWindow:
                 self._failed(str(err))
                 return False
             # A first, small drawing: what follows is not sent before the process reads.
-            self._commands = [("resize", self._size), ("set_style", (self.layouts.style,)),
+            self._commands = [("resize", self._size), ("set_names", (self.names,)),
+                              ("set_style", (self.layouts.style,)),
                               ("set_layout", (self.layouts.shown,))]
             self._set_text("")
             self._wanted = True

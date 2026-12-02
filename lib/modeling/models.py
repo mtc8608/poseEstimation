@@ -55,12 +55,14 @@ class PoseResult:
     state   : (32,) float array or None. Joint angles of the body model, degrees, in
               the order of constants.STATE_COLUMNS without the root; only of a
               corrected pose.
+    q       : the body model's configuration (MuJoCo qpos) or None; only of a corrected
+              pose. Other lengths in the same q give the same pose on another body.
     raw     : PoseResult with the model's own joints (its joint_names), or None.
     infer_ms: time spent in this model for this frame, milliseconds.
     """
 
     def __init__(self, xy_norm=None, score=None, z=None, world=None, infer_ms=0.0,
-                 pos=None, unit="m", raw=None, state=None):
+                 pos=None, unit="m", raw=None, state=None, q=None):
         self.xy_norm = xy_norm
         self.score = score
         self.z = z
@@ -70,6 +72,7 @@ class PoseResult:
         self.unit = unit
         self.raw = raw
         self.state = state
+        self.q = q
 
     @property
     def found(self):

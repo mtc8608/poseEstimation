@@ -40,7 +40,11 @@ expressed by parameterising something already here.
 - **Signals**: an entry in `SIGNALS` (a new angle: `C.SIGNAL_ANGLES`), values from `curve`.
 - **Playback**: `lib/recordings/replay.py` (poses of a video, `FileClock`, `FrameReader`); a tab
   that plays a video extends `VideoTab` (`interface/tabs/video_tab.py`, with its `Timeline`):
-  `interface/tabs/replay_tab.py` and `interface/tabs/cut_tab.py`. Replay's 3D bodies are in `interface/components/body_view.py`, the parameters `interface/components/correction_panel.py`. Get frames by number from `FrameReader`: OpenCV's seeking is
+  `interface/tabs/replay_tab.py`, `interface/tabs/population_tab.py` and `interface/tabs/cut_tab.py`. Its `tree` and
+  `playback` options give the tree of videos and the Playback card (`interface/components/playback_card.py`, Loop and speed).
+  A View card with its plots window, Signals window, 3D bodies (`interface/components/body_view.py`) and Save video is a
+  `ViewArea` (`interface/components/view_area.py`): Replay has one, Population two. Never copy code between these tabs:
+  make it a component. The parameters are `interface/components/correction_panel.py`. Get frames by number from `FrameReader`: OpenCV's seeking is
   not exact on phone videos.
 - **Threads and processes**: only Tk's thread touches widgets; `_tick`, rescheduled with
   `root.after`, shows what the others did. The Live work is in the threads of
@@ -52,8 +56,11 @@ expressed by parameterising something already here.
   Frames in the pipeline are never written to.
 - **Writing videos**: `lib.recordings.video.write`; `convert` (copies) and the saved videos of plots use it.
 - **Saved video of a take's plots, camera video and 3D bodies**: `interface/processes/plot_video.py`, a job of the
-  worker, started by `ReplayTab.save_video`. The 3D bodies are drawn by `BodyScene` of
+  worker, started by `ViewArea.save_video`. The 3D bodies are drawn by `BodyScene` of
   `lib/ui/body_scene.py`, on Replay too; where a cursor is, by `cursor_at` of `interface/processes/plot_process.py`.
+- **Generated subjects**: `kinematics.draw_subject` (lengths) and `kinematics.retarget` (a take's corrected
+  poses, by their `PoseResult.q`, on another body); the movement's noise is `kinematics.Variation` and
+  `vary_movement`, a kind of noise a field there and an entry in `C.GENERATED_VARIATIONS`.
 - **Regression script** of the pose correction: `tools/regression.py`, run from the command line; outside the app, it only
   reads recordings. A change of the correction, the model or the fit is compared with its baseline.
 - **Import of videos, and of clips**: `lib/recordings/importing.py`.

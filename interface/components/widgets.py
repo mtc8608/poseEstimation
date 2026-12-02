@@ -272,20 +272,24 @@ class RowList(ScrollArea):
 class ViewCard:
     """
     A card for the choices of what is seen. command() is called when a box is clicked;
-    without on_signals there is no Signals button.
+    without on_signals there is no Signals button; without video there are no boxes for
+    the skeletons on the video.
     """
 
-    def __init__(self, parent, on_plots, command=None, on_signals=None):
+    def __init__(self, parent, on_plots, command=None, on_signals=None, title="View",
+                 video=True):
         pad = C.UI_PADDING
-        self.frame = tk.LabelFrame(parent, text="View", padx=pad, pady=pad)
+        self.frame = tk.LabelFrame(parent, text=title, padx=pad, pady=pad)
         # BooleanVar holds a checkbox's state; it is read when a frame is drawn.
         self.show_skeleton = tk.BooleanVar(self.frame, value=True)
-        tk.Checkbutton(self.frame, text="Show skeleton", variable=self.show_skeleton,
-                       command=command).pack(side=tk.TOP, anchor="w")
         self.show_corrected = tk.BooleanVar(self.frame, value=False)
-        self.chk_corrected = tk.Checkbutton(self.frame, text="Show corrected",
-                                            variable=self.show_corrected, command=command)
-        self.chk_corrected.pack(side=tk.TOP, anchor="w")
+        self.chk_corrected = None
+        if video:
+            tk.Checkbutton(self.frame, text="Show skeleton", variable=self.show_skeleton,
+                           command=command).pack(side=tk.TOP, anchor="w")
+            self.chk_corrected = tk.Checkbutton(self.frame, text="Show corrected",
+                                                variable=self.show_corrected, command=command)
+            self.chk_corrected.pack(side=tk.TOP, anchor="w")
         tk.Button(self.frame, text="Plots", width=10, command=on_plots) \
             .pack(side=tk.TOP, anchor="w", pady=(pad, 0))
         if on_signals is not None:

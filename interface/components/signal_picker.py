@@ -68,8 +68,10 @@ class SignalPicker:
     is called with a copy after every change.
     """
 
-    def __init__(self, parent, selection: dict, on_change):
+    def __init__(self, parent, selection: dict, on_change, names: dict | None = None):
+        """names: version -> its column's title, None: the version's own name."""
         self.on_change = on_change
+        self.names = {v: (names or {}).get(v, v) for v in ("original", "corrected")}
         self.selection = clean(selection)
         self.frame = tk.Frame(parent)
         self.notebook = ttk.Notebook(self.frame)
@@ -92,7 +94,8 @@ class SignalPicker:
                        if s.region == region and s.category == category]
             if not signals:
                 continue
-            for column, text in enumerate((title, "original", "corrected", "colour")):
+            for column, text in enumerate((title, self.names["original"],
+                                           self.names["corrected"], "colour")):
                 tk.Label(inside, text=text, anchor="w", font=bold if column == 0 else None) \
                     .grid(row=row, column=column, sticky="w", pady=(C.UI_PADDING, 0))
             row += 1
