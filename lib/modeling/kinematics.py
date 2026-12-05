@@ -8,6 +8,9 @@ The kinematic body model of a person and the fit of their body lengths:
     ImageTask        mink task: image points, and MediaPipe depth relative to the hips
     InertiaTask      mink task: the pose that the movement so far leads to
     clamp            put a configuration inside the joint limits
+    vary_movement    noise on a movement (Variation)
+    retarget         a corrected movement on another body, varied or not
+    splice           pieces of movements joined into one, blended at the joins
     to_state         configuration -> the values of constants.STATE_COLUMNS
     Correction       the parameters of correcting poses
     PoseSolver       corrects MediaPipe's poses with a person's fitted model
@@ -1258,15 +1261,18 @@ def _sample_root(t, roots, at):
 
 def vary_movement(body: Body, qs, times, seed: int, variation: Variation):
     """
-    The configurations qs (None where there is none) of frames at times, with the movement
+    (configurations, shown) of qs (None where there is none) at times, with the movement
     varied as variation says, from seed. Each run of frames without a gap is varied on its
-    own; the root is only retimed (tempo); the joint limits are kept, frame by frame.
+    own; the root is only retimed (tempo); the joint limits are kept, frame by frame. shown:
+    per frame, the time of the original movement that it shows (the tempo; NaN without a
+    pose), so that what is known of each original frame can follow it.
     """
     rng = np.random.default_rng(seed)
     out = [None if q is None else np.array(q, float) for q in qs]
     at = [i for i, q in enumerate(out) if q is not None]
+    shown_all = np.full(len(out), np.nan)
     if not at:
-        return out
+        return out, shown_all
     v = variation
     t = np.asarray(times, float)
     angles = np.array([_joint_angles(body, out[i]) for i in at])
@@ -1304,23 +1310,104 @@ def vary_movement(body: Body, qs, times, seed: int, variation: Variation):
         q = _with_joint_angles(body, out[i], varied[k])
         q[:7] = new_roots[k]
         out[i] = clamp(body, q)
-    return out
+    shown_all[at] = shown
+    return out, shown_all
 
 
 def retarget(model: dict, corrected, w: int, h: int, hfov_deg: float, times=None,
-             noise_seed=None, variation: Variation | None = None):
+             noise_seed=None, variation: Variation | None = None, with_times=False):
     """
-    The corrected poses of a take (PoseResults with q, or None) on the body of another
-    kinematic_model block: the same joint angles and root, other lengths. Both are posed at
-    C.IK_BODY_M, so the root of q fits any body. No solving: forward kinematics only. With
-    noise_seed, the movement is varied first (vary_movement, at the frames' times).
+    The corrected poses of a take (PoseResults with q, configurations, or None) on the body
+    of another kinematic_model block: the same joint angles and root, other lengths. Both are
+    posed at C.IK_BODY_M, so the root of q fits any body. No solving: forward kinematics only.
+    With noise_seed, the movement is varied first (vary_movement, at the frames' times).
+    with_times: (poses, shown), shown as vary_movement's (times itself without noise).
     """
     solver = PoseSolver(model, w, h, hfov_deg)
     start = time.perf_counter()
-    qs = [None if c is None else c.q for c in corrected]
+    qs = [None if c is None else getattr(c, "q", c) for c in corrected]
     if noise_seed is not None:
-        qs = vary_movement(solver.body, qs, times, noise_seed, variation or Variation.defaults())
-    return [None if q is None else solver.result(q, start) for q in qs]
+        qs, shown = vary_movement(solver.body, qs, times, noise_seed,
+                                  variation or Variation.defaults())
+    else:
+        shown = np.where([q is None for q in qs], np.nan, np.asarray(
+            times if times is not None else np.arange(len(qs)), float))
+    poses = [None if q is None else solver.result(q, start) for q in qs]
+    return (poses, shown) if with_times else poses
+
+
+@lru_cache(maxsize=1)
+def _angles_body() -> Body:
+    """A body to read and set joint angles and limits with; these do not depend on lengths."""
+    return Body(dict.fromkeys(LENGTHS, C.IK_BODY_M / 4))
+
+
+def _slerp(a, b, w: float):
+    """The unit quaternion w of the way from a to b, along the shorter arc."""
+    a, b = np.asarray(a, float), np.asarray(b, float)
+    dot = float(a @ b)
+    if dot < 0:
+        b, dot = -b, -dot
+    if dot > 1 - 1e-9:
+        out = a + w * (b - a)
+    else:
+        angle = math.acos(dot)
+        out = (math.sin((1 - w) * angle) * a + math.sin(w * angle) * b) / math.sin(angle)
+    return out / np.linalg.norm(out)
+
+
+def splice(pieces, blend_s: float):
+    """
+    One movement made of pieces, each (configurations (None where there is none), times) of
+    corrected poses (PoseResult.q, at C.IK_BODY_M). Each piece goes on where the last one
+    ends: its root moved there, its times following on at its own frame step. At each join,
+    the last frames of a piece and the first of the next, blend_s long, are blended into
+    one another (ball joints and the root's turn along the shorter arc, hinges and position
+    linearly) and kept in the limits. Returns (configurations, times, source): source[k] is
+    the ((piece, frame), ...) that frame k is made of, two inside a blend.
+    """
+    body = _angles_body()
+    qs, times, source = [], [], []
+    for p, (piece_qs, piece_t) in enumerate(pieces):
+        piece_qs = [None if q is None else np.array(q, float) for q in piece_qs]
+        piece_t = np.asarray(piece_t, float)
+        if not len(piece_qs):
+            continue
+        step = float(np.median(np.diff(piece_t))) if len(piece_t) > 1 else 1 / C.VIDEO_FPS
+        rel = piece_t - piece_t[0]
+        if not qs:
+            qs, times = piece_qs, list(rel)
+            source = [((p, i),) for i in range(len(piece_qs))]
+            continue
+        b = min(int(round(blend_s / step)), len(qs) - 1, len(piece_qs) - 1) if blend_s > 0 else 0
+        b = max(b, 0)
+        # The next piece starts where the blend starts: its root moved to that place.
+        at = len(qs) - b if b else len(qs) - 1
+        here = next((q for q in qs[at::-1] if q is not None), None)
+        first = next((q for q in piece_qs if q is not None), None)
+        if here is not None and first is not None:
+            shift = here[:3] - first[:3]
+            piece_qs = [None if q is None else np.concatenate([q[:3] + shift, q[3:]])
+                        for q in piece_qs]
+        start = len(qs) - b
+        for i in range(b):
+            k, w = start + i, (i + 1) / (b + 1)
+            old, new = qs[k], piece_qs[i]
+            if old is None or new is None:
+                qs[k] = new if old is None else old
+            else:
+                q = old + w * (new - old)                   # position and hinges
+                q[3:7] = _slerp(old[3:7], new[3:7], w)
+                for ball in body.balls:
+                    s = slice(ball.qadr, ball.qadr + 4)
+                    q[s] = _slerp(old[s], new[s], w)
+                qs[k] = clamp(body, q)
+            source[k] = source[k] + ((p, i),)
+        t0 = times[-1] + step - (rel[b] if b < len(rel) else 0.0)
+        times += list(t0 + rel[b:])
+        qs += piece_qs[b:]
+        source += [((p, i),) for i in range(b, len(piece_qs))]
+    return qs, np.array(times, float), source
 
 
 # ----------------------------------------------------------------------------

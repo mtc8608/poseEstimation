@@ -3,11 +3,14 @@ interface/tabs/video_tab.py
 
 What the tabs that play a video share:
 
-    Timeline  a bar that says which frame is shown; it can also show a chosen range and chunks
-    VideoTab  opens a video (lib.recordings.replay.open_take, in another process), plays it and shows any frame
+    Timeline  a bar that says which frame is shown; it can also show a chosen range and chunks,
+              these in one or more lanes
+    VideoTab  opens a video (lib.recordings.replay.open_take, in another process), plays it and shows any frame;
+              with marks, a row of buttons that set the range (Cut and Annotate tabs)
 
 Playing follows the video's own time and skips frames when the display cannot keep up.
-The video is not mirrored.
+The video is not mirrored. It takes the height of its row and the width that height needs, as far
+as the other widgets of the row leave room, and is scaled to fit, up or down.
 """
 
 import time
@@ -19,7 +22,7 @@ import cv2
 import numpy as np
 
 import constants as C
-from interface.components.file_tree import FileTree
+from interface.components.file_tree import with_tree
 from interface.components.playback_card import PlaybackCard
 from interface.components.widgets import ProgressWindow, show_image, video_types
 
@@ -28,18 +31,18 @@ class Timeline:
     """
     on_seek(frame) is called by a click or drag, on_step(frames) by the wheel. With
     on_range(first, last) there are handles at the ends of the range; with on_pick(key)
-    a strip below shows the chunks, and a click on one picks it.
+    a strip of lanes below shows the chunks, and a click on one picks it.
     """
 
-    def __init__(self, parent, on_seek, on_step, on_range=None, on_pick=None):
+    def __init__(self, parent, on_seek, on_step, on_range=None, on_pick=None, lanes=1):
         self.on_seek, self.on_range, self.on_pick = on_seek, on_range, on_pick
         self.length = 0           # frames; 0: nothing is open
         self.index = 0            # frame shown
         self.range = None         # (first, last), or None
-        self.chunks = {}          # key -> (first, last, colour)
+        self.chunks = {}          # key -> (first, last, colour[, lane]); lane 0 without
         self._drag = None         # what the mouse holds: "seek", 0 or 1 (an end of the range)
         self._cursor = None       # its canvas item
-        height = C.TIMELINE_HEIGHT_PX + (C.TIMELINE_CHUNKS_PX if on_pick else 0)
+        height = C.TIMELINE_HEIGHT_PX + (lanes * C.TIMELINE_CHUNKS_PX if on_pick else 0)
         self.canvas = tk.Canvas(parent, height=height, highlightthickness=0)
         self.canvas.bind("<Configure>", lambda _e: self.redraw())
         self.canvas.bind("<Button-1>", self._pressed)
@@ -89,9 +92,10 @@ class Timeline:
                            middle, width=C.TIMELINE_BAR_PX, fill=C.TIMELINE_BAR_COLOUR)
         if not self.length:
             return
-        for first, last, colour in self.chunks.values():
-            canvas.create_rectangle(self._x(first), h + 1, self._x(last),
-                                    h + C.TIMELINE_CHUNKS_PX - 1, fill=colour)
+        for first, last, colour, *lane in self.chunks.values():
+            top = h + (lane[0] if lane else 0) * C.TIMELINE_CHUNKS_PX
+            canvas.create_rectangle(self._x(first), top + 1, self._x(last),
+                                    top + C.TIMELINE_CHUNKS_PX - 1, fill=colour)
         if self.range is not None:
             first, last = map(self._x, self.range)
             canvas.create_rectangle(first, middle - C.TIMELINE_BAR_PX, last,
@@ -108,8 +112,10 @@ class Timeline:
         if not self.length:
             return
         if event.y > C.TIMELINE_HEIGHT_PX:
-            hits = [key for key, (first, last, _) in self.chunks.items()
-                    if self._x(first) <= event.x <= self._x(last)]
+            at = int((event.y - C.TIMELINE_HEIGHT_PX) // C.TIMELINE_CHUNKS_PX)
+            hits = [key for key, (first, last, _, *lane) in self.chunks.items()
+                    if (lane[0] if lane else 0) == at
+                    and self._x(first) <= event.x <= self._x(last)]
             if hits:
                 self.on_pick(hits[-1])      # the one on top
             return
@@ -141,11 +147,12 @@ class VideoTab:
     "Hooks". worker: the lib.common.worker.Worker that opens videos. With tree, the
     videos are picked in a tree of the recordings folder (interface/components/file_tree.py) on the
     left, instead of with a Load button; with playback, the controls are in a Playback card
-    (interface/components/playback_card.py), with Loop and the speed.
+    (interface/components/playback_card.py), with Loop and the speed. lanes: of the timeline's
+    chunks.
     """
 
     def __init__(self, parent, worker, on_range=None, on_pick=None, tree=False,
-                 playback=False):
+                 playback=False, lanes=1):
         self.worker = worker
         self.take = None          # ReplayTake, or None before the first
         self.index = 0            # frame shown
@@ -157,8 +164,13 @@ class VideoTab:
         self._last = None         # frame at which to stop playing, None: the end
         self._steps = None        # generator of a job that is running
         self._photo = None        # keeps the image shown alive
+        self.video_box = None     # the frame the video is in, from _video_label
+        self._reserve = None      # px of its row that the other widgets need
+        self._row = None          # that row
+        self._resize_job = None   # scheduled redraw after a change of size
         self.files = None         # the FileTree, with tree
         self.playback = None      # the PlaybackCard, with playback
+        self.btn_start = None     # the buttons of _marks, if there are
 
         pad = C.UI_PADDING
         self.frame = tk.Frame(parent)
@@ -183,7 +195,7 @@ class VideoTab:
                 self.btn_play = button
         self.time_label = tk.Label(self.controls, width=18, font=("monospace", 10))
         self.time_label.pack(side=tk.RIGHT, padx=pad)
-        self.timeline = Timeline(self.main, self._sought, self.step, on_range, on_pick)
+        self.timeline = Timeline(self.main, self._sought, self.step, on_range, on_pick, lanes)
         if playback:
             self.playback.finish(self.timeline)
 
@@ -191,34 +203,87 @@ class VideoTab:
         """The frame that everything but the tree is in; the tree is left of a divider."""
         if not tree:
             return self.frame
-        panes = tk.PanedWindow(self.frame, orient=tk.HORIZONTAL, sashwidth=C.UI_PADDING)
-        panes.pack(side=tk.TOP, fill=tk.BOTH, expand=True)
-        self.files = FileTree(panes, self.open, self.load_file, self.say)
-        main = tk.Frame(panes)
-        panes.add(self.files.frame, width=C.REPLAY_TREE_WIDTH_PX, stretch="never")
-        panes.add(main, stretch="always")
+        self.files, main = with_tree(self.frame, self.open, self.load_file, self.say)
         return main
 
     def _load_button(self):
         tk.Button(self.controls, text="Load", width=14, command=self.load_file) \
             .pack(side=tk.LEFT, padx=C.UI_PADDING)
 
-    def _video_label(self, parent):
-        """The label the video is shown in."""
-        self.video = tk.Label(parent, text="No video", bg="black", fg="white",
-                              width=80, height=24)
-        return self.video
+    def _video_label(self, parent, reserve=lambda: 0):
+        """
+        The frame the video is shown in, to be packed in parent with fill=tk.Y. It is as high
+        as parent and as wide as the video needs at that height, leaving reserve() px of
+        parent's width to the rest.
+        """
+        w, h = C.REPLAY_VIDEO_SIZE
+        self.video_box = tk.Frame(parent, bg="black", width=w, height=h)
+        self.video_box.pack_propagate(False)     # its size never follows the image's
+        self.video = tk.Label(self.video_box, text="No video", bg="black", fg="white",
+                              borderwidth=0, highlightthickness=0, padx=0, pady=0)
+        self.video.pack(fill=tk.BOTH, expand=True)
+        self._row, self._reserve = parent, reserve
+        parent.bind("<Configure>", lambda _e: self._fit_video(), add="+")
+        self.video_box.bind("<Configure>", lambda _e: self._resized())
+        return self.video_box
+
+    def _fit_video(self):
+        """Give the video the width its row's height needs, as far as there is room."""
+        if self.video_box is None:
+            return
+        width, height = self._row.winfo_width(), self._row.winfo_height()
+        if width <= 1 or height <= 1:          # not placed yet
+            return
+        w, h = ((self.take.w, self.take.h) if self.take is not None
+                else C.REPLAY_VIDEO_SIZE)
+        fits = min(round(height * w / h), width - self._reserve())
+        fits = max(C.VIDEO_MIN_WIDTH_PX, fits)
+        if int(self.video_box.cget("width")) != fits:
+            self.video_box.config(width=fits)
+
+    def _resized(self):
+        """The video's room changed: show the frame again once it stops changing."""
+        if self._resize_job is not None:
+            self.frame.after_cancel(self._resize_job)
+        self._resize_job = self.frame.after(C.RESIZE_DELAY_MS, self._redraw_resized)
+
+    def _redraw_resized(self):
+        self._resize_job = None
+        if not self.playing and not self.closed:
+            self.refresh()
 
     def _status_label(self):
         pad = C.UI_PADDING
         self.status = tk.Label(self.main, anchor="w", font=("monospace", 10))
         self.status.pack(side=tk.TOP, fill=tk.X, padx=pad, pady=(0, pad))
 
+    def _marks(self, parent, play_text: str):
+        """A row: Set start, Set end, the range in seconds, and play_text, which plays it."""
+        row = tk.Frame(parent)
+        self.btn_start = tk.Button(row, text="Set start", width=10, command=self.set_start)
+        self.btn_end = tk.Button(row, text="Set end", width=10, command=self.set_end)
+        self.range_label = tk.Label(row, width=22, font=("monospace", 10))
+        self.btn_play_range = tk.Button(row, text=play_text, width=12, command=self.play_range)
+        for widget in (self.btn_start, self.btn_end, self.range_label, self.btn_play_range):
+            widget.pack(side=tk.LEFT, padx=(0, C.UI_PADDING))
+        return row
+
     def _sync(self):
         """Set the widgets from the current state, in one place."""
         for button in self.transport:
             button.config(state=tk.NORMAL if self.take else tk.DISABLED)
         self.btn_play.config(text="Pause" if self.playing else "Play")
+        if self.btn_start is not None:
+            span = self.timeline.range
+            for button in (self.btn_start, self.btn_end):
+                button.config(state=tk.NORMAL if self.take else tk.DISABLED)
+            self.btn_play_range.config(state=tk.NORMAL if span else tk.DISABLED)
+            self.range_label.config(text=self._seconds(span) if span else "")
+
+    def _seconds(self, span) -> str:
+        """A range of frames, as the times it is between."""
+        first, last = (self.take.times[k] for k in span)
+        return f"{first:.2f} - {last:.2f} s"
 
     def say(self, text: str):
         self.status.config(text=text)
@@ -293,6 +358,7 @@ class VideoTab:
             self.take.close()
         self.take, self.index = take, 0
         self.timeline.set_length(len(take.times))
+        self._fit_video()                      # another shape
         self._opened()
         self.go(0)
 
@@ -321,6 +387,34 @@ class VideoTab:
         finally:
             steps.close()
             self._steps = None
+
+    # ------------------------------------------------------------------
+    # Marking a range
+    # ------------------------------------------------------------------
+    def set_start(self):
+        """The range starts at the frame shown."""
+        end = len(self.take.times) - 1
+        if self.index >= end:
+            self.say("A range has at least two frames")
+            return
+        span = self.timeline.range
+        self.timeline.set_range((self.index, span[1] if span and span[1] > self.index else end))
+        self._sync()
+
+    def set_end(self):
+        """The range ends with the frame shown."""
+        span = self.timeline.range
+        first = span[0] if span else 0
+        if self.index <= first:
+            self.say("The end must be after the start")
+            return
+        self.timeline.set_range((first, self.index))
+        self._sync()
+
+    def play_range(self):
+        first, last = self.timeline.range
+        self.go(first)
+        self._play(last)
 
     # ------------------------------------------------------------------
     # Playing
@@ -400,9 +494,13 @@ class VideoTab:
             return
         self.index = index
         self._draw(img, index)
-        scale = min(1.0, C.REPLAY_VIDEO_SIZE[0] / take.w, C.REPLAY_VIDEO_SIZE[1] / take.h)
-        if scale < 1:
-            img = cv2.resize(img, None, fx=scale, fy=scale, interpolation=cv2.INTER_AREA)
+        room_w, room_h = self.video_box.winfo_width(), self.video_box.winfo_height()
+        if room_w <= 1 or room_h <= 1:          # not placed yet
+            room_w, room_h = C.REPLAY_VIDEO_SIZE
+        scale = min(room_w / take.w, room_h / take.h)
+        if scale != 1:
+            img = cv2.resize(img, None, fx=scale, fy=scale,
+                             interpolation=cv2.INTER_AREA if scale < 1 else cv2.INTER_LINEAR)
         self._draw_text(img)
         self._photo = show_image(self.video, img)
         self.timeline.set_cursor(index)

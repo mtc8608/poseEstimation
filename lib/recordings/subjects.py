@@ -175,6 +175,7 @@ def take_files(subject: Subject, name: str) -> list[Path]:
     if not f"{name}.csv".endswith(C.RAW_CSV_SUFFIX):    # that is another take's raw file
         paths.append(subject.folder / f"{name}.csv")
     paths.append(info_path(subject.folder, name))
+    paths.append(subject.folder / f"{name}{C.ANNOTATION_SUFFIX}")     # its labelled segments
     paths.append(subject.folder / f"{name}{C.VIDEO_EXT}")
     return [p for p in paths if p.is_file()]
 
@@ -232,7 +233,8 @@ def _name_note(note: str) -> str:
 def take_name(folder: Path, kind: str, note: str = "") -> str:
     """The name of the next take in folder of that kind and note; numbers start at 1."""
     start = f"{kind}_{_name_note(note)}_"
-    ends = "|".join(map(re.escape, (C.RAW_CSV_SUFFIX, C.INFO_SUFFIX, ".csv", C.VIDEO_EXT)))
+    ends = "|".join(map(re.escape, (C.RAW_CSV_SUFFIX, C.INFO_SUFFIX, ".csv", C.VIDEO_EXT,
+                                         C.ANNOTATION_SUFFIX)))
     found = (re.fullmatch(f"{re.escape(start)}([0-9]+)(?:{ends})", p.name)
              for p in folder.iterdir())
     number = max((int(m[1]) for m in found if m), default=0) + 1

@@ -1,0 +1,83 @@
+{
+  "labels": {
+    "Squat": {
+      "ArmsStraight": {
+        "Setup": {},
+        "Eccentric": {},
+        "Isometric": {},
+        "Concentric": {}
+      },
+      "ArmsCross": {
+        "Setup": {},
+        "Eccentric": {},
+        "Isometric": {},
+        "Concentric": {}
+      },
+      "ArmsBar": {
+        "Setup": {},
+        "Eccentric": {},
+        "Isometric": {},
+        "Concentric": {}
+      },
+      "ArmsFree": {
+        "Setup": {},
+        "Eccentric": {},
+        "Isometric": {},
+        "Concentric": {}
+      },
+      "KneesAppart": {
+        "Setup": {},
+        "Eccentric": {},
+        "Isometric": {},
+        "Concentric": {}
+      },
+      "KneesClosed": {
+        "Setup": {},
+        "Eccentric": {},
+        "Isometric": {},
+        "Concentric": {}
+      }
+    },
+    "Swing": {
+      "Left": {},
+      "Right": {}
+    },
+    "Curl": {
+      "Both": {
+        "Eccentric": {},
+        "Concentric": {}
+      },
+      "Left": {
+        "Eccentric": {},
+        "Concentric": {}
+      },
+      "Right": {
+        "Eccentric": {},
+        "Concentric": {}
+      }
+    },
+    "Lunge": {
+      "Left": {
+        "Setup": {},
+        "Eccentric": {},
+        "Isometric": {},
+        "Concentric": {}
+      },
+      "Right": {
+        "Setup": {},
+        "Eccentric": {},
+        "Isometric": {},
+        "Concentric": {}
+      }
+    },
+    "Nothing": {},
+    "Row": {
+      "Concentric": {},
+      "Eccentric": {}
+    },
+    "PullDown": {
+      "Concentric": {},
+      "Eccentric": {}
+    }
+  }
+}

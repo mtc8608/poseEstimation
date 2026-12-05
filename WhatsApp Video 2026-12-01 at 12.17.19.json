@@ -1,0 +1,386 @@
+{
+  "frames": 3007,
+  "segments": [
+    {
+      "first": 1398,
+      "last": 1413,
+      "t_first": 46.6133,
+      "t_last": 47.12,
+      "labels": [
+        "Squat",
+        "ArmsBar",
+        "Setup"
+      ]
+    },
+    {
+      "first": 1413,
+      "last": 1439,
+      "t_first": 47.12,
+      "t_last": 47.975,
+      "labels": [
+        "Squat",
+        "ArmsBar",
+        "Eccentric"
+      ]
+    },
+    {
+      "first": 1439,
+      "last": 1457,
+      "t_first": 47.975,
+      "t_last": 48.5767,
+      "labels": [
+        "Squat",
+        "ArmsBar",
+        "Concentric"
+      ]
+    },
+    {
+      "first": 1457,
+      "last": 1489,
+      "t_first": 48.5767,
+      "t_last": 49.6533,
+      "labels": [
+        "Squat",
+        "ArmsBar",
+        "Setup"
+      ]
+    },
+    {
+      "first": 1489,
+      "last": 1515,
+      "t_first": 49.6533,
+      "t_last": 50.5083,
+      "labels": [
+        "Squat",
+        "ArmsBar",
+        "Eccentric"
+      ]
+    },
+    {
+      "first": 1515,
+      "last": 1532,
+      "t_first": 50.5083,
+      "t_last": 51.0783,
+      "labels": [
+        "Squat",
+        "ArmsBar",
+        "Concentric"
+      ]
+    },
+    {
+      "first": 1532,
+      "last": 1565,
+      "t_first": 51.0783,
+      "t_last": 52.1867,
+      "labels": [
+        "Squat",
+        "ArmsBar",
+        "Setup"
+      ]
+    },
+    {
+      "first": 1565,
+      "last": 1589,
+      "t_first": 52.1867,
+      "t_last": 52.9783,
+      "labels": [
+        "Squat",
+        "ArmsBar",
+        "Eccentric"
+      ]
+    },
+    {
+      "first": 1589,
+      "last": 1613,
+      "t_first": 52.9783,
+      "t_last": 53.77,
+      "labels": [
+        "Squat",
+        "ArmsBar",
+        "Concentric"
+      ]
+    },
+    {
+      "first": 1613,
+      "last": 1667,
+      "t_first": 53.77,
+      "t_last": 55.575,
+      "labels": [
+        "Nothing"
+      ]
+    },
+    {
+      "first": 1667,
+      "last": 1682,
+      "t_first": 55.575,
+      "t_last": 56.0817,
+      "labels": [
+        "Squat",
+        "ArmsCross",
+        "Setup"
+      ]
+    },
+    {
+      "first": 1682,
+      "last": 1703,
+      "t_first": 56.0817,
+      "t_last": 56.7783,
+      "labels": [
+        "Squat",
+        "ArmsCross",
+        "Eccentric"
+      ]
+    },
+    {
+      "first": 1703,
+      "last": 1725,
+      "t_first": 56.7783,
+      "t_last": 57.5067,
+      "labels": [
+        "Squat",
+        "ArmsCross",
+        "Concentric"
+      ]
+    },
+    {
+      "first": 1725,
+      "last": 1759,
+      "t_first": 57.5067,
+      "t_last": 58.6467,
+      "labels": [
+        "Squat",
+        "ArmsCross",
+        "Setup"
+      ]
+    },
+    {
+      "first": 1759,
+      "last": 1781,
+      "t_first": 58.6467,
+      "t_last": 59.375,
+      "labels": [
+        "Squat",
+        "ArmsCross",
+        "Eccentric"
+      ]
+    },
+    {
+      "first": 1781,
+      "last": 1808,
+      "t_first": 59.375,
+      "t_last": 60.2933,
+      "labels": [
+        "Squat",
+        "ArmsCross",
+        "Concentric"
+      ]
+    },
+    {
+      "first": 1808,
+      "last": 1937,
+      "t_first": 60.2933,
+      "t_last": 64.5683,
+      "labels": [
+        "Nothing"
+      ]
+    },
+    {
+      "first": 1937,
+      "last": 1952,
+      "t_first": 64.5683,
+      "t_last": 65.075,
+      "labels": [
+        "Squat",
+        "ArmsFree",
+        "Setup"
+      ]
+    },
+    {
+      "first": 1952,
+      "last": 1977,
+      "t_first": 65.075,
+      "t_last": 65.93,
+      "labels": [
+        "Squat",
+        "ArmsFree",
+        "Eccentric"
+      ]
+    },
+    {
+      "first": 1977,
+      "last": 1995,
+      "t_first": 65.93,
+      "t_last": 66.5317,
+      "labels": [
+        "Squat",
+        "ArmsFree",
+        "Concentric"
+      ]
+    },
+    {
+      "first": 1995,
+      "last": 2029,
+      "t_first": 66.5317,
+      "t_last": 67.64,
+      "labels": [
+        "Squat",
+        "ArmsFree",
+        "Setup"
+      ]
+    },
+    {
+      "first": 2029,
+      "last": 2052,
+      "t_first": 67.64,
+      "t_last": 68.4317,
+      "labels": [
+        "Squat",
+        "ArmsFree",
+        "Eccentric"
+      ]
+    },
+    {
+      "first": 2052,
+      "last": 2072,
+      "t_first": 68.4317,
+      "t_last": 69.0967,
+      "labels": [
+        "Squat",
+        "ArmsFree",
+        "Concentric"
+      ]
+    },
+    {
+      "first": 2220,
+      "last": 2235,
+      "t_first": 74.005,
+      "t_last": 74.5117,
+      "labels": [
+        "Lunge",
+        "Right",
+        "Setup"
+      ]
+    },
+    {
+      "first": 2235,
+      "last": 2255,
+      "t_first": 74.5117,
+      "t_last": 75.1767,
+      "labels": [
+        "Lunge",
+        "Right",
+        "Eccentric"
+      ]
+    },
+    {
+      "first": 2255,
+      "last": 2271,
+      "t_first": 75.1767,
+      "t_last": 75.715,
+      "labels": [
+        "Lunge",
+        "Right",
+        "Concentric"
+      ]
+    },
+    {
+      "first": 2271,
+      "last": 2321,
+      "t_first": 75.715,
+      "t_last": 77.3933,
+      "labels": [
+        "Lunge",
+        "Left",
+        "Setup"
+      ]
+    },
+    {
+      "first": 2321,
+      "last": 2349,
+      "t_first": 77.3933,
+      "t_last": 78.3117,
+      "labels": [
+        "Lunge",
+        "Left",
+        "Eccentric"
+      ]
+    },
+    {
+      "first": 2349,
+      "last": 2372,
+      "t_first": 78.3117,
+      "t_last": 79.0717,
+      "labels": [
+        "Lunge",
+        "Left",
+        "Concentric"
+      ]
+    },
+    {
+      "first": 2372,
+      "last": 2415,
+      "t_first": 79.0717,
+      "t_last": 80.5283,
+      "labels": [
+        "Lunge",
+        "Right",
+        "Setup"
+      ]
+    },
+    {
+      "first": 2415,
+      "last": 2438,
+      "t_first": 80.5283,
+      "t_last": 81.2883,
+      "labels": [
+        "Lunge",
+        "Right",
+        "Eccentric"
+      ]
+    },
+    {
+      "first": 2438,
+      "last": 2468,
+      "t_first": 81.2883,
+      "t_last": 82.27,
+      "labels": [
+        "Lunge",
+        "Right",
+        "Concentric"
+      ]
+    },
+    {
+      "first": 2468,
+      "last": 2506,
+      "t_first": 82.27,
+      "t_last": 83.5367,
+      "labels": [
+        "Lunge",
+        "Left",
+        "Setup"
+      ]
+    },
+    {
+      "first": 2506,
+      "last": 2536,
+      "t_first": 83.5367,
+      "t_last": 84.55,
+      "labels": [
+        "Lunge",
+        "Left",
+        "Eccentric"
+      ]
+    },
+    {
+      "first": 2536,
+      "last": 2559,
+      "t_first": 84.55,
+      "t_last": 85.31,
+      "labels": [
+        "Lunge",
+        "Left",
+        "Concentric"
+      ]
+    }
+  ]
+}

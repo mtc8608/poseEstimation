@@ -195,13 +195,16 @@ class ViewArea:
         take = self.take
         draw_poses(img, take.results[index], take.corrected[index], *self.on_video())
 
-    def draw_text(self, img, index: int):
-        """The model's name and the body angles, on a frame at the size it is shown."""
+    def draw_text(self, img, index: int, yaw: bool = True):
+        """
+        The model's name and, with yaw, the body angles, on a frame at the size it is shown.
+        """
         take = self.take
         if self.card.show_skeleton.get():
             put_label(img, [C.POSE_MODELS[take.model_key]])
-        put_label(img, kinematics.yaw_lines(take.results[index], take.corrected[index]),
-                  right=True)
+        if yaw:
+            put_label(img, kinematics.yaw_lines(take.results[index], take.corrected[index]),
+                      right=True)
 
     def save_video(self, show=None):
         """

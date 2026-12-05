@@ -9,4 +9,6 @@
 - [Threaded pipeline plan](threaded-pipeline-plan.md): Live threads, plot process and background worker, with measurements; coded, webcam check pending
 - [Cut tab plan](cut-tab-plan.md): code-reuse sweep of the app, then a tab that cuts long videos into takes; coded, user check pending
 - [Plots window plan](plots-window-plan.md): one plots window for Live and Replay, file description, Playback and View cards; coded, user check pending
+- [Movement model plan](movement-model-plan.md): approved plan for 1 s annotated windows, a causal TCN/GCN, a Train tab and predictions on Replay; coded, torch parts untested
+- [Idea ledger](idea-ledger.md): adopted, parked and rejected ideas; movement datasets of 1 s windows and the causal TCN model adopted 2026-12-05
 - [Custom plots plan](custom-plots-plan.md): approved plan for plot layouts edited in pop-ups, a Signals window and the body angle on the video; coded, user check pending

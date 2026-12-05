@@ -1,0 +1,336 @@
+"""
+interface/tabs/dataset_tab.py
+
+The Dataset tab of interface/user_interface.py: writes datasets of generated subjects that
+make the movements of chosen takes, to train models that tell movements apart
+(lib/recordings/dataset.py):
+
+    +-----------+----------------------------------------------------------------------+
+    |  tree of  |  Splits                                                              |
+    |  folders  |   Train (n takes)       Validation (n takes)    Test (n takes)       |
+    |  and      |   take  n segments [Remove] ...                 ...                  |
+    |  videos,  |   Labels: ...           Labels: ...             Labels: ...          |
+    |  several  |   [Add to Train]        [Add to Validation]     [Add to Test]        |
+    |  selected +--------------------------------+-------------------------------------+
+    |           |  Generate                      |  Windows                            |
+    |           |  Sex [mixed v]                 |  Total [1000]                       |
+    |           |  a box per kind of noise       |  Train % [70]  Validation % [15] .. |
+    +-----------+                                |  Seed [...] [New seed]              |
+    | facts     |                                |  Window s, Step min s, Step max s   |
+    |           |                                |  Spliced %, Pieces, Blend s         |
+    |           |                                |  Name [dataset_001]                 |
+    |           |                                |  [Generate dataset]                 |
+    +-----------+--------------------------------+-------------------------------------+
+    |  status                                                                          |
+    +----------------------------------------------------------------------------------+
+
+The tree is that of Replay (interface/components/file_tree.py), with several rows selectable:
+"Add to ..." puts the selected videos, and those in the selected folders, in a split. A take
+can be in one split only; adding it to another moves it. Only takes that can be generated
+are added: MediaPipe's, in an individual's folder whose model is accepted, with annotated
+segments (Annotate tab); a row shows how many, the line below a split the labels found. The
+Generate card is that of the Population tab (interface/components/generation_card.py);
+"mixed" draws each sample's sex. The Windows card sets how many 1 s windows (Window s) are
+cut, how far apart, and how many movements are spliced from pieces of several takes. The
+splits are kept until the program closes, not saved.
+
+Generate dataset runs lib.recordings.dataset.build in the worker, into
+constants.DATASETS_DIR/<name>; an existing dataset is never overwritten.
+"""
+
+import csv
+import secrets
+import tkinter as tk
+from dataclasses import asdict
+from pathlib import Path
+from types import SimpleNamespace
+
+import constants as C
+from lib.common.values import parse_number
+from lib.recordings import annotations, dataset, replay, subjects
+from interface.components.file_tree import with_tree
+from interface.components.generation_card import GenerationCard
+from interface.components.widgets import ProgressWindow, RowList, check_form, mark
+
+SPLITS = dataset.SPLITS
+SEED_MAX = 2 ** 32 - 1
+
+
+class DatasetTab:
+    """
+    context(path): (kinematic_model block or None, field of view, reason why none) of a video,
+    UserInterface._body_model. worker: the lib.common.worker.Worker that writes datasets.
+    """
+
+    def __init__(self, parent, context, worker):
+        self.context, self.worker = context, worker
+        self.takes = {split: {} for split in SPLITS}   # split -> {path: TakeSource}
+        self.closed = False
+        self._busy = False        # a dataset is being written
+
+        pad = C.UI_PADDING
+        self.frame = tk.Frame(parent)
+        self.files, main = with_tree(self.frame, None, None, self.say, multiple=True)
+
+        card = tk.LabelFrame(main, text="Splits", padx=pad, pady=pad)
+        card.pack(side=tk.TOP, fill=tk.X, padx=pad, pady=pad)
+        self.titles, self.lists, self.label_lines, self.btn_add = {}, {}, {}, {}
+        for col, (split, (name, _)) in enumerate(C.DATASET_SPLITS.items()):
+            card.columnconfigure(col, weight=1, uniform="split")
+            column = tk.Frame(card)
+            column.grid(row=0, column=col, sticky="nsew", padx=(0 if col == 0 else pad, 0))
+            self.titles[split] = tk.Label(column, anchor="w")
+            self.titles[split].pack(side=tk.TOP, fill=tk.X)
+            box = tk.Frame(column, relief=tk.SUNKEN, borderwidth=1)
+            box.pack(side=tk.TOP, fill=tk.X)
+            self.lists[split] = RowList(box, C.DATASET_LIST_ROWS)
+            self.label_lines[split] = tk.Label(column, anchor="w", justify=tk.LEFT,
+                                               wraplength=C.REPLAY_TREE_WIDTH_PX)
+            self.label_lines[split].pack(side=tk.TOP, fill=tk.X)
+            self.btn_add[split] = tk.Button(column, text=f"Add to {name}",
+                                            command=lambda s=split: self.add(s))
+            self.btn_add[split].pack(side=tk.TOP, anchor="w", pady=(pad, 0))
+
+        cards = tk.Frame(main)
+        cards.pack(side=tk.TOP, fill=tk.X, padx=pad)
+        self.card = GenerationCard(cards, sex_choices=C.DATASET_SEX_CHOICES)
+        self.card.set_sex(C.DATASET_SEX_START)
+        self.card.frame.pack(side=tk.LEFT, fill=tk.Y)
+        self._samples_card(cards).pack(side=tk.LEFT, fill=tk.Y, padx=(pad, 0))
+
+        self.status = tk.Label(main, anchor="w", font=("monospace", 10))
+        self.status.pack(side=tk.BOTTOM, fill=tk.X, padx=pad, pady=(0, pad))
+        self.files.reload()
+        self._show()
+
+    def _samples_card(self, parent):
+        """The card of how many windows, the seed, the windows, splicing, the name and Generate."""
+        pad = C.UI_PADDING
+        card = tk.LabelFrame(parent, text="Windows", padx=pad, pady=pad)
+        grid = tk.Frame(card)
+        grid.pack(side=tk.TOP, anchor="w")
+
+        def field(key, label, lo, hi, whole, start, unit=""):
+            return SimpleNamespace(key=key, label=label, lo=lo, hi=hi, whole=whole, start=start,
+                                   unit=unit)
+        self.fields = [field("total", "Total", 1, C.DATASET_SAMPLES_MAX, True, C.DATASET_SAMPLES,
+                             "windows, all splits")]
+        self.fields += [field(split, f"{name} %", 0, 100, False, percent)
+                        for split, (name, percent) in C.DATASET_SPLITS.items()]
+        self.fields += [
+            field("seed", "Seed", 0, SEED_MAX, True, secrets.randbits(32)),
+            field("window_s", "Window", 0.01, C.DATASET_WINDOW_MAX_S, False, C.DATASET_WINDOW_S,
+                  "s"),
+            field("step_min_s", "Step min", 0.01, C.DATASET_WINDOW_MAX_S, False,
+                  C.DATASET_STEP_MIN_S, "s, from one window's start to the next"),
+            field("step_max_s", "Step max", 0.01, C.DATASET_WINDOW_MAX_S, False,
+                  C.DATASET_STEP_MAX_S, "s"),
+            field("splice_percent", "Spliced %", 0, 100, False, C.DATASET_SPLICE_PERCENT,
+                  "of the movements, from pieces of several takes"),
+            field("splice_pieces", "Pieces", 2, C.DATASET_SPLICE_PIECES_MAX, True,
+                  C.DATASET_SPLICE_PIECES, "in each spliced movement"),
+            field("blend_s", "Blend", 0, C.DATASET_WINDOW_MAX_S, False, C.DATASET_BLEND_S,
+                  "s, at each join")]
+        self.boxes = {}
+        grey = ("TkDefaultFont", 8)
+        for row, f in enumerate(self.fields):
+            tk.Label(grid, text=f.label).grid(row=row, column=0, sticky="w")
+            box = tk.Entry(grid, width=12)
+            box.insert(0, str(f.start) if f.key == "seed" else f"{f.start:g}")
+            box.grid(row=row, column=1, sticky="w", padx=pad)
+            self.boxes[f.key] = box
+            if f.key == "seed":
+                tk.Button(grid, text="New seed", command=self.new_seed) \
+                    .grid(row=row, column=2, sticky="w")
+            elif f.unit:
+                tk.Label(grid, text=f.unit, font=grey, fg="grey30").grid(
+                    row=row, column=2, sticky="w")
+        tk.Label(grid, text="Name").grid(row=len(self.fields), column=0, sticky="w")
+        self.name_box = tk.Entry(grid, width=20)
+        self.name_box.insert(0, dataset.next_name())
+        self.name_box.grid(row=len(self.fields), column=1, columnspan=2, sticky="w", padx=pad)
+        self.btn_generate = tk.Button(card, text="Generate dataset", command=self.generate)
+        self.btn_generate.pack(side=tk.TOP, anchor="w", pady=(pad, 0))
+        return card
+
+    def say(self, text: str):
+        self.status.config(text=text)
+
+    def _sync(self):
+        """Set the buttons from the current state, in one place."""
+        free = tk.DISABLED if self._busy or self.closed else tk.NORMAL
+        for button in self.btn_add.values():
+            button.config(state=free)
+        has_takes = any(self.takes.values())
+        self.btn_generate.config(state=free if has_takes else tk.DISABLED)
+        for rows in self.lists.values():
+            for buttons in rows.buttons.values():
+                for button in buttons:
+                    button.config(state=free)
+
+    def _show(self):
+        """The takes and labels of each split, as they are now."""
+        for split, (name, _) in C.DATASET_SPLITS.items():
+            takes = self.takes[split]
+            self.titles[split].config(
+                text=f"{name} ({len(takes)} take{'' if len(takes) == 1 else 's'})")
+            self.lists[split].show(
+                {path: f"{t.id}   {len(t.segments)} segment{'' if len(t.segments) == 1 else 's'}"
+                 for path, t in takes.items()},
+                [("Remove", lambda p, s=split: self.remove(s, p))])
+            labels = sorted({label for t in takes.values() for label in t.label_paths})
+            self.label_lines[split].config(text=f"Labels: {', '.join(labels) or '-'}")
+        self._sync()
+
+    # ------------------------------------------------------------------
+    # Takes of the splits
+    # ------------------------------------------------------------------
+    def _eligible(self, path: Path):
+        """(TakeSource, "") of a video windows can be made from, else (None, why not)."""
+        path = path.resolve()
+        if subjects.person_folder(path) is None:
+            return None, "not in an individual's folder"
+        try:
+            key = replay.pose_model(path)
+        except (OSError, ValueError, csv.Error) as err:
+            return None, f"no raw CSV that can be read ({err})"
+        if key != C.CALIB_MODEL:
+            return None, f"needs {C.POSE_MODELS[C.CALIB_MODEL]}"
+        model, hfov, reason = self.context(path)
+        if model is None:
+            return None, reason
+        try:
+            _frames, segments = annotations.load(path)
+        except (OSError, ValueError) as err:
+            return None, str(err)
+        if not segments:
+            return None, "no annotated segments"
+        return dataset.TakeSource(path, model, hfov, segments), ""
+
+    def _videos(self) -> list[Path]:
+        """The selected videos, and those in the selected folders, each once."""
+        found = []
+        for path in self.files.selected():
+            if path.is_dir():
+                found += sorted(p for p in path.rglob("*")
+                                if p.is_file() and p.suffix.lower() in C.IMPORT_TYPES
+                                and not any(part.startswith(".")
+                                            for part in p.relative_to(path).parts))
+            else:
+                found.append(path)
+        return list(dict.fromkeys(p.resolve() for p in found))
+
+    def add(self, split: str):
+        """Put the selected videos in a split; those in another one move."""
+        if self._busy or self.closed:
+            return
+        videos = self._videos()
+        if not videos:
+            self.say("Select videos or folders in the tree first")
+            return
+        added, moved, refused, why = 0, 0, 0, ""
+        for path in videos:
+            take, reason = self._eligible(path)
+            if take is None:
+                refused += 1
+                why = why or f"{path.name}: {reason}"
+                continue
+            for other in SPLITS:
+                if other != split and self.takes[other].pop(path, None) is not None:
+                    moved += 1
+            added += path not in self.takes[split]
+            self.takes[split][path] = take
+        self._show()
+        text = f"{C.DATASET_SPLITS[split][0]}: {added} added"
+        if moved:
+            text += f", {moved} moved from other splits"
+        if refused:
+            text += f", {refused} not added ({why}{', ...' if refused > 1 else ''})"
+        self.say(text + self._missing_labels())
+
+    def remove(self, split: str, path: Path):
+        if self._busy or self.closed:
+            return
+        self.takes[split].pop(path, None)
+        self._show()
+        self.say(f"{C.DATASET_SPLITS[split][0]}: {path.name} removed" + self._missing_labels())
+
+    def _missing_labels(self) -> str:
+        """A note of the labels of the other splits that the first one lacks; "" if none."""
+        first, *rest = SPLITS
+        known = {label for t in self.takes[first].values() for label in t.label_paths}
+        missing = sorted({label for s in rest for t in self.takes[s].values()
+                          for label in t.label_paths} - known)
+        if not missing:
+            return ""
+        return f"   Not in {C.DATASET_SPLITS[first][0]}: {', '.join(missing)}"
+
+    # ------------------------------------------------------------------
+    # Writing
+    # ------------------------------------------------------------------
+    def new_seed(self):
+        self.boxes["seed"].delete(0, tk.END)
+        self.boxes["seed"].insert(0, str(secrets.randbits(32)))
+
+    def _spec(self):
+        """(DatasetSpec, "") from the cards, or (None, what is wrong); bad boxes are marked."""
+        values, _, text = check_form(
+            self.fields, lambda f, raw: parse_number(raw, f.lo, f.hi, f.whole),
+            {key: box.get() for key, box in self.boxes.items()}, self.boxes)
+        variation, problem = self.card.variation()
+        if text or problem:
+            return None, text or problem
+        percents = {split: values[split] for split in SPLITS}
+        if abs(sum(percents.values()) - 100) > 1e-9:
+            for split in SPLITS:
+                mark(self.boxes[split])
+            return None, f"the percentages add up to {sum(percents.values()):g}, not 100"
+        takes = {}
+        for split in SPLITS:          # the models as they are now
+            takes[split] = []
+            for path in self.takes[split]:
+                take, reason = self._eligible(path)
+                if take is None:
+                    return None, f"{path.name}: {reason}"
+                takes[split].append(take)
+        spec = dataset.DatasetSpec(
+            self.name_box.get().strip(), values["seed"], values["total"], percents,
+            self.card.sex.get(), asdict(variation), values["window_s"], values["step_min_s"],
+            values["step_max_s"], values["splice_percent"], values["splice_pieces"],
+            values["blend_s"], takes)
+        return (None, problem) if (problem := dataset.check(spec)) else (spec, "")
+
+    def generate(self):
+        """Write a dataset in a progress window."""
+        if self._busy or self.closed:
+            return
+        spec, text = self._spec()
+        if spec is None:
+            self.say(f"Not generated: {text}")
+            return
+        counts = dataset.counts(spec.total, spec.percents)
+        self._busy = True
+        self._sync()
+        steps = self.worker.run("lib.recordings.dataset:build", spec)
+        try:
+            folder = ProgressWindow(self.frame, f"Dataset {spec.name}", steps).result
+        except tk.TclError:
+            if not self.closed:       # the program is not being closed
+                raise
+            return
+        finally:
+            steps.close()
+            self._busy = False
+        if self.closed:
+            return
+        self._sync()
+        if folder is None:
+            self.say(f"Not generated: {self.worker.note or 'cancelled'}")
+            return
+        self.name_box.delete(0, tk.END)
+        self.name_box.insert(0, dataset.next_name())
+        self.say(f"Written: {folder}   " + "   ".join(
+            f"{C.DATASET_SPLITS[s][0]} {n}" for s, n in counts.items()))
+
+    def close(self):
+        self.closed = True

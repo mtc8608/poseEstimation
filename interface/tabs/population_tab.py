@@ -21,7 +21,8 @@ model the same way. There is no Correction panel.
 
 Generate draws a subject (lib.modeling.kinematics.draw_subject, around the take's person) and puts
 the take's corrected poses on it (kinematics.retarget): the same joint angles, other bones.
-Add noise varies the movement on that subject (kinematics.vary_movement) as its boxes say
+Add noise varies the movement on that subject (kinematics.vary_movement) as the boxes of the
+Generate card (interface/components/generation_card.py, shared with the Dataset tab) say
 (C.GENERATED_VARIATIONS: amplitude, offset, tempo, delay, wobble, y0; 0 is off), new noise on
 each press; a new subject keeps it. It is
 shown by a second View area, ViewGenerated (the same component as View), with its own plots window, Signals window and 3D
@@ -33,14 +34,11 @@ bodies. Nothing is drawn on the video for it, and nothing is stored.
 
 import secrets
 import tkinter as tk
-from tkinter import ttk
-from types import SimpleNamespace
 
 import constants as C
-from lib.common.values import parse_number
 from lib.modeling import kinematics
+from interface.components.generation_card import GenerationCard
 from interface.components.view_area import ViewArea
-from interface.components.widgets import check_form
 from interface.tabs.video_tab import VideoTab
 
 
@@ -67,41 +65,18 @@ class PopulationTab(VideoTab):
             cards, middle, plot_generated, selection, on_signals, self.job, self.say,
             title="ViewGenerated", video=False, kind="generated_plots", empty="Press Generate",
             names=C.GENERATED_VERSION_NAMES)
-        card = tk.LabelFrame(cards, text="Generate", padx=pad, pady=pad)
-        card.pack(side=tk.LEFT, fill=tk.Y, padx=(pad, 0))
-        row = tk.Frame(card)
-        row.pack(side=tk.TOP, anchor="w")
-        tk.Label(row, text="Sex").pack(side=tk.LEFT)
-        self.sex = tk.StringVar(self.frame, value=C.GENERATED_SEX_CHOICES[0])
-        ttk.Combobox(row, textvariable=self.sex, values=C.GENERATED_SEX_CHOICES, width=8,
-                     state="readonly").pack(side=tk.LEFT, padx=pad)
-        self.btn_generate = tk.Button(card, text="Generate",
-                                      width=10, command=self.generate)
-        self.btn_generate.pack(side=tk.TOP, anchor="w", pady=(pad, 0))
-        self.btn_noise = tk.Button(card, text="Add noise", width=10, command=self.add_noise)
-        self.btn_noise.pack(side=tk.TOP, anchor="w")
-        grid = tk.Frame(card)
-        grid.pack(side=tk.TOP, anchor="w")
-        self.noise_fields = [SimpleNamespace(key=key, label=label, lo=lo, hi=hi)
-                             for key, (label, _, lo, hi, *_) in C.GENERATED_VARIATIONS.items()]
-        self.noise_boxes = {}
-        grey = ("TkDefaultFont", 8)
-        for row, (key, (label, start, _, _, unit, text)) in enumerate(
-                C.GENERATED_VARIATIONS.items()):
-            tk.Label(grid, text=label).grid(row=row, column=0, sticky="w")
-            box = tk.Entry(grid, width=5)
-            box.insert(0, f"{start:g}")
-            box.grid(row=row, column=1, sticky="w", padx=pad)
-            self.noise_boxes[key] = box
-            tk.Label(grid, text=unit).grid(row=row, column=2, sticky="w")
-            tk.Label(grid, text=text, font=grey, fg="grey30").grid(
-                row=row, column=3, sticky="w", padx=(pad, 0))
-        tk.Label(card, text="0 = off", font=grey, fg="grey30").pack(side=tk.TOP, anchor="w")
+        self.card = GenerationCard(cards, buttons=(("Generate", self.generate),
+                                                   ("Add noise", self.add_noise)))
+        self.card.frame.pack(side=tk.LEFT, fill=tk.Y, padx=(pad, 0))
+        self.btn_generate = self.card.buttons["Generate"]
+        self.btn_noise = self.card.buttons["Add noise"]
 
-        middle.pack(side=tk.TOP, fill=tk.X, padx=pad, pady=pad)
-        self._video_label(middle).pack(side=tk.LEFT, anchor="n")
-        for area in (self.area, self.area_generated):
-            area.body.frame.pack(side=tk.LEFT, anchor="n", padx=(pad, 0))
+        middle.pack(side=tk.TOP, fill=tk.BOTH, expand=True, padx=pad, pady=pad)
+        areas = (self.area, self.area_generated)
+        self._video_label(middle, lambda: sum(a.body.min_width() + pad for a in areas)) \
+            .pack(side=tk.LEFT, fill=tk.Y)
+        for area in areas:
+            area.body.frame.pack(side=tk.LEFT, fill=tk.BOTH, expand=True, padx=(pad, 0))
         self._status_label()
         self.files.reload()          # what it reports needs the status line
         self._sync()
@@ -141,7 +116,7 @@ class PopulationTab(VideoTab):
             "Press Generate" if self._can_generate
             else f"Nothing to generate from: {take.corrected_reason or 'no corrected pose'}")
         sex = (take.body_model or {}).get("sex")
-        self.sex.set(sex if sex in C.GENERATED_SEX_CHOICES else "pooled")
+        self.card.set_sex(sex if sex in C.GENERATED_SEX_CHOICES else "pooled")
         self._sync()
         self.say(f"{take.path.name}   {len(take.times)} frames   poses: {take.source}"
                  + (f"   corrected: {take.corrected_reason}" if take.corrected_reason else ""))
@@ -151,7 +126,7 @@ class PopulationTab(VideoTab):
         if self._steps is not None or self.closed or not self._can_generate:
             return
         try:
-            generated = kinematics.draw_subject(self.take.body_model, self.sex.get(),
+            generated = kinematics.draw_subject(self.take.body_model, self.card.sex.get(),
                                                 secrets.randbits(32))
         except (OSError, KeyError, ValueError) as err:
             self.say(f"Not generated: {err}")
@@ -162,13 +137,11 @@ class PopulationTab(VideoTab):
         """New noise on the take's movement, as much as the box says, on the subject there is."""
         if self._steps is not None or self.closed or self.generated is None:
             return
-        values, _, text = check_form(
-            self.noise_fields, lambda f, raw: parse_number(raw, f.lo, f.hi),
-            {key: box.get() for key, box in self.noise_boxes.items()}, self.noise_boxes)
+        variation, text = self.card.variation()
         if text:
             self.say(f"Not added: {text}")
             return
-        self._pose(self.generated, secrets.randbits(32), kinematics.Variation(**values))
+        self._pose(self.generated, secrets.randbits(32), variation)
 
     def _pose(self, generated, noise_seed, variation):
         """Put the take's corrected poses on a generated subject, with noise_seed's noise."""

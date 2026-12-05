@@ -1,5 +1,5 @@
 """
-run.py
+run.pyb
 
 Starts the pose sandbox. Run it with the project venv:
 

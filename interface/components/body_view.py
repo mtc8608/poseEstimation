@@ -5,7 +5,8 @@ BodyView: the 3D bodies of the Replay tab, drawn by lib/ui/body_scene.py, with t
 controls: the original and the corrected pose, each shown or not, in its colour; views;
 thickness; trails of the points of the ticked signals. The points come from
 lib.modeling.kinematics.body_relative, so each body's torso stays still. Dragging turns the view,
-the wheel zooms and a double click puts it back.
+the wheel zooms and a double click puts it back. The image fills the room the view gets (pack
+frame with fill=tk.BOTH, expand=True); it is drawn again at a new size once that stops changing.
 """
 
 import tkinter as tk
@@ -29,10 +30,15 @@ class BodyView:
         w, h = C.BODY_VIEW_SIZE
         pad = C.UI_PADDING
         self.frame = tk.Frame(parent)
+        self.size = (w, h)                # of the image, that of the room it is in
+        self._resize_job = None
         holder = tk.Frame(self.frame, width=w, height=h)
         holder.pack_propagate(False)      # the same size with an image and with text
-        holder.pack(side=tk.TOP)
-        self.label = tk.Label(holder, bg=C.BODY_VIEW_COLOUR, wraplength=w - 20)
+        holder.bind("<Configure>", self._resized)
+        holder.pack(side=tk.TOP, fill=tk.BOTH, expand=True)
+        self.holder = holder
+        self.label = tk.Label(holder, bg=C.BODY_VIEW_COLOUR, wraplength=w - 20,
+                              borderwidth=0, highlightthickness=0, padx=0, pady=0)
         self.label.pack(fill=tk.BOTH, expand=True)
         self.label.bind("<Button-1>", self._pressed)
         self.label.bind("<B1-Motion>", self._dragged)
@@ -94,6 +100,27 @@ class BodyView:
         self._mouse = (0, 0)
         self._scene = None      # graphics, made when first needed
         self._put_back()
+
+    def min_width(self) -> int:
+        """The width the view needs: its controls', and at least C.BODY_VIEW_MIN_WIDTH_PX."""
+        rows = [w for w in self.frame.winfo_children() if w is not self.holder]
+        return max([C.BODY_VIEW_MIN_WIDTH_PX, *(w.winfo_reqwidth() for w in rows)])
+
+    def _resized(self, event):
+        """The room changed: draw at its size once it stops changing."""
+        size = (max(event.width, 1), max(event.height, 1))
+        if size == self.size:
+            return
+        self.size = size
+        self.label.config(wraplength=max(size[0] - 20, 1))
+        if self._resize_job is not None:
+            self.frame.after_cancel(self._resize_job)
+        self._resize_job = self.frame.after(C.RESIZE_DELAY_MS, self._new_size)
+
+    def _new_size(self):
+        self._resize_job = None
+        self._free()                      # the graphics are made for one size
+        self.redraw()
 
     # ------------------------------------------------------------------
     # What is seen
@@ -200,7 +227,7 @@ class BodyView:
         if not self.error:
             try:
                 if self._scene is None:
-                    self._scene = BodyScene(*C.BODY_VIEW_SIZE)
+                    self._scene = BodyScene(*self.size)
                 self.image = self._scene.render(look, self.times, self.bodies, self.index)
             except Exception as err:     # drivers fail in many ways; the tab goes on
                 self.error = f"The 3D view needs EGL: {err}"

@@ -2,7 +2,7 @@
 interface/user_interface.py
 
 A small Tkinter window for the pose sandbox: a bar with the Settings button and the pose
-model, and below it four tabs. Live:
+model, and below it eight tabs. Live:
 
     +-----------------------------------------------------------+
     |  [Settings]  [MediaPipe v]                                |  bar
@@ -21,14 +21,20 @@ model, and below it four tabs. Live:
 Replay: plays a video file back and forth, see interface/tabs/replay_tab.py.
 Population: plays a take as Replay does, and beside it a generated subject that makes the
 same movement with other body lengths, see interface/tabs/population_tab.py.
+Dataset: writes datasets of such generated subjects, the takes of each split (train,
+validation, test) chosen in a tree of videos, see interface/tabs/dataset_tab.py.
+Train: trains movement models on those datasets and shows their metrics, see
+interface/tabs/train_tab.py.
 Cut: breaks a long video down into takes, see interface/tabs/cut_tab.py.
+Annotate: marks labelled segments (where each movement is) in a video, stored beside it, see
+interface/tabs/annotate_tab.py.
 Individuals: the people who are recorded, their data and their takes, see
 interface/tabs/subjects_tab.py. Play there opens a take on the Replay tab, as its tree of videos does.
 Import there makes a take of a video file (lib/recordings/importing.py), with constants.CALIB_MODEL
 for a calibration and the selected model for a pose take. Export there writes copies
 of takes' videos to constants.EXPORTS_DIR.
 Leaving the Live tab releases the camera, returning opens it again; leaving the Replay,
-Population or Cut tab pauses it. The other tabs are locked during the Capture prompt, the countdown and the
+Population, Cut or Annotate tab pauses it. The other tabs are locked during the Capture prompt, the countdown and the
 take, and while the Settings window is open.
 
 Run it from the project folder with the project venv:
@@ -103,8 +109,9 @@ Signals and plots
     on the take until Capture is used again.
 
 All the pose work lives in the lib/ folder, all fixed values in constants.py, the
-Settings window in interface/components/settings_window.py, the Replay, Population, Cut and Individuals
-tabs in interface/tabs/replay_tab.py, interface/tabs/population_tab.py, interface/tabs/cut_tab.py and
+Settings window in interface/components/settings_window.py, the Replay, Population, Dataset, Train,
+Cut, Annotate and Individuals tabs in interface/tabs/replay_tab.py, interface/tabs/population_tab.py,
+interface/tabs/dataset_tab.py, interface/tabs/train_tab.py, interface/tabs/cut_tab.py, interface/tabs/annotate_tab.py and
 interface/tabs/subjects_tab.py; this file only builds the main
 window and calls them.
 
@@ -139,12 +146,15 @@ from lib.common.camera import open_camera
 from lib.common.drawing import draw_poses, put_label
 from lib.common.smoothing import Ema
 from lib.common.worker import Worker
+from interface.tabs.annotate_tab import AnnotateTab
 from interface.tabs.cut_tab import CutTab
+from interface.tabs.dataset_tab import DatasetTab
 from interface.components.playback import PlotWindow
 from interface.tabs.population_tab import PopulationTab
 from interface.tabs.replay_tab import ReplayTab
 from interface.components.settings_window import SettingsWindow
 from interface.tabs.subjects_tab import CapturePrompt, SubjectsTab
+from interface.tabs.train_tab import TrainTab
 from interface.components.widgets import ViewCard, show_image
 
 
@@ -285,12 +295,16 @@ class PoseApp:
 
         self.replay = ReplayTab(self.notebook, self._replay_context, self._signals_changed,
                                 settings.plot_signals(), self.worker, self._save_correction,
-                                self.plot)
+                                self.plot, settings.overlay(), self._save_overlay)
         self.notebook.add(self.replay.frame, text="Replay")
         self.population = PopulationTab(self.notebook, self._replay_context,
                                         self._signals_changed, settings.plot_signals(),
                                         self.worker, self.plot, self.plot_generated)
         self.notebook.add(self.population.frame, text="Population")
+        self.dataset = DatasetTab(self.notebook, self._body_model, self.worker)
+        self.notebook.add(self.dataset.frame, text="Dataset")
+        self.train = TrainTab(self.notebook, self.worker)
+        self.notebook.add(self.train.frame, text="Train")
 
         self.subjects_tab = None     # not there yet when it first reports
         self.subjects_tab = SubjectsTab(self.notebook, self._active_changed, self._play_take,
@@ -298,6 +312,8 @@ class PoseApp:
         self.notebook.add(self.subjects_tab.frame, text="Individuals")
         self.cut = CutTab(self.notebook, self.import_take, self._people_changed, self.worker)
         self.notebook.insert(self.subjects_tab.frame, self.cut.frame, text="Cut")
+        self.annotate = AnnotateTab(self.notebook, self.worker)
+        self.notebook.insert(self.subjects_tab.frame, self.annotate.frame, text="Annotate")
         self.current_tab = self.notebook.select()
         self.notebook.bind("<<NotebookTabChanged>>", self._on_tab_changed)
         self._sync_buttons()
@@ -376,6 +392,15 @@ class PoseApp:
             self.status_rec.config(text=self.save_note.strip())
             self.replay.say(self.save_note.strip())
             self.population.say(self.save_note.strip())
+
+    @staticmethod
+    def _save_overlay(ticks) -> str:
+        """Store the ticks of Replay's Overlay card; a text if that failed."""
+        try:
+            settings.save_overlay(ticks)
+        except (OSError, ValueError) as err:
+            return f"Could not save the overlay ticks: {err}"
+        return ""
 
     def _keep_signals(self, selection):
         try:
@@ -535,6 +560,8 @@ class PoseApp:
             self.population.pause()
         elif old == str(self.cut.frame):
             self.cut.pause()
+        elif old == str(self.annotate.frame):
+            self.annotate.pause()
         self._feed_plots()
         if new == str(self.live):
             self.start_camera()
@@ -542,10 +569,17 @@ class PoseApp:
             self.replay.files.reload()
         elif new == str(self.population.frame):
             self.population.files.reload()
+        elif new == str(self.dataset.frame):
+            self.dataset.files.reload()
+        elif new == str(self.train.frame):
+            self.train.reload()
         elif new == str(self.subjects_tab.frame):
             self.subjects_tab.reload()
         elif new == str(self.cut.frame):
             self._people_changed()
+        elif new == str(self.annotate.frame):
+            self.annotate.files.reload()
+            self.annotate.reload_labels()
 
     def start_camera(self) -> bool:
         """Open the webcam and start the threads. False if it cannot open."""
@@ -639,6 +673,8 @@ class PoseApp:
         self.replay.correction.reset()
         self.replay.files.reload()               # it shows that folder
         self.population.files.reload()
+        self.dataset.files.reload()
+        self.annotate.files.reload()
         text = "Settings saved"
         if waiting:
             text += f"; {waiting} change{'s' if waiting > 1 else ''} at next launch"
@@ -848,13 +884,17 @@ class PoseApp:
     # ------------------------------------------------------------------
     def _on_close(self):
         """Window closed: finish any take, free the source and the models."""
-        if not (self.subjects_tab.confirm_discard() and self.cut.confirm_discard()):
+        if not (self.subjects_tab.confirm_discard() and self.cut.confirm_discard()
+                and self.annotate.confirm_discard()):
             return
         self.closing = True
         self.close_source()         # also stops and saves a running capture
         self.replay.close()
         self.population.close()
+        self.dataset.close()
+        self.train.close()
         self.cut.close()
+        self.annotate.close()
         self.plot.close()
         self.plot_generated.close()
         self.worker.stop()

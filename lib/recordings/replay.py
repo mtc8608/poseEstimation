@@ -9,6 +9,8 @@ The poses and the frames of a video that is played back:
     ReplayTake   what is known of a video: its poses, original and corrected
     open_take    makes the ReplayTake of a video
     correct      corrects the poses of one again, with other parameters
+    read_movement  the corrected poses of a take, without its video (Dataset tab)
+    pose_model   the model of a take's raw CSV
     describe     a few facts about a video, without opening it as a take
 
 A take's poses are those of its raw CSV; a video without one is run through a model.
@@ -294,9 +296,50 @@ def open_take(path: Path, model_key: str | None = None, body_model: dict | None 
         raise
 
 
+def read_movement(path: Path, body_model: dict, hfov: float, correction=None):
+    """
+    Generator of (fraction done, text) that returns (times, corrected, w, h) of a take: its
+    poses from its raw CSV, corrected with body_model as open_take does. Only the first frame
+    of the video is read, for its size. ValueError or OSError if the take has no CSV, no raw
+    CSV of C.CALIB_MODEL or no frame.
+    """
+    cap = open_capture(path)
+    try:
+        fps = cap.get(cv2.CAP_PROP_FPS)
+        ok, frame = cap.read()
+    finally:
+        cap.release()
+    if not ok:
+        raise ValueError(f"{path.name}: no frames could be read")
+    h, w = frame.shape[:2]
+    clock = FileClock(path, fps)
+    if not clock.has_csv:
+        raise ValueError(f"{path.name}: no CSV of the take")
+    times = np.array(clock.times, float)
+    key, poses = read_raw(path.with_name(f"{path.stem}{C.RAW_CSV_SUFFIX}"), w, h)
+    if key != C.CALIB_MODEL:
+        raise ValueError(f"{path.name}: needs {C.POSE_MODELS[C.CALIB_MODEL]}")
+    results = [poses.get(i, PoseResult()) for i in range(len(times))]
+    corrected = yield from correct(results, times, w, h, body_model, hfov, correction)
+    return times, corrected, w, h
+
+
 # ----------------------------------------------------------------------------
 # Describing
 # ----------------------------------------------------------------------------
+def pose_model(path: Path) -> str | None:
+    """
+    The model key of a video's raw CSV, from its first row; None if it has no rows. OSError,
+    ValueError or csv.Error if there is none that can be read.
+    """
+    rows = raw_rows(path.with_name(f"{path.stem}{C.RAW_CSV_SUFFIX}"))
+    try:
+        row = next(rows, None)
+    finally:
+        rows.close()
+    return None if row is None else row["model"]
+
+
 def _csv_end(path: Path) -> tuple[int, float] | None:
     """(frame, t_s) of the last row of a take's CSV, None if there is none; the rest is not read."""
     try:
@@ -352,11 +395,9 @@ def describe(path: Path) -> str:
     if info.get("camera_hfov_deg"):
         lines.append(f"Field of view {info['camera_hfov_deg']:g}°")
     try:
-        rows = raw_rows(path.with_name(f"{path.stem}{C.RAW_CSV_SUFFIX}"))
-        row = next(rows, None)
-        rows.close()
-        if row is not None:
-            lines.append(f"Poses: raw CSV, {C.POSE_MODELS.get(row['model'], row['model'])}")
+        key = pose_model(path)
+        if key is not None:
+            lines.append(f"Poses: raw CSV, {C.POSE_MODELS.get(key, key)}")
     except (OSError, ValueError, csv.Error):
         lines.append("Poses: none stored")
     try:

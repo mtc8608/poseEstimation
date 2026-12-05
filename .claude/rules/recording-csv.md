@@ -45,12 +45,31 @@ paths:
   Individuals tab renames the take's files and its `source_takes` entries (`lib.recordings.subjects.rename_take`).
 - **Exports** go to `C.EXPORTS_DIR` as `P###_<stem>[_skeleton]_<format>.mp4`, those of Save video
   as `[P###_]<stem>_plots_<number>.mp4`; an existing one is never overwritten. The takes themselves are not changed.
+- **Datasets** (Dataset tab): written only by `lib.recordings.dataset.build`, into `C.DATASETS_DIR/<name>/`
+  (`<split>.npz`: the split's windows packed and padded, with `length`, per-frame `labels` multi-hot over the
+  manifest's `nodes` and `progress`; `index.csv`, a row per window with the `classes` it holds; `manifest.json`, with `class_counts`
+  per split), never into `recordings/`.
+  Written in `.<name>.partial` and renamed when done; a failed or cancelled one removes only that folder. An existing
+  dataset is never overwritten. They are not takes: the CSV rules above do not apply to them.
+- **Trained models** (Train tab): written only by `lib.learning.train.train`, into `C.TRAINED_DIR/<name>/`
+  (`model.pt`, `config.json`, `metrics.json`), the same way: `.<name>.partial` first, never overwritten. A
+  dataset is only read.
+- **Deleting datasets and trained models**: only by the user's Delete buttons on the Train tab, through
+  `lib.learning.train.delete`, which refuses any folder not directly in `C.DATASETS_DIR` or `C.TRAINED_DIR`.
+  It is permanent. Models trained on a deleted dataset are kept.
+- **Annotations** (Annotate tab): `<stem>.json` beside a video (`C.ANNOTATION_SUFFIX`), written only
+  by `lib.recordings.annotations.save`, on every change; deleted when its last segment is removed.
+  `frames`, and `segments` of `first`/`last` (frame numbers, both included; frame N is CSV row N),
+  `t_first`/`t_last` (the CSV's `t_s`, else the file's own time) and `labels` (1 to
+  `C.ANNOTATE_LEVELS` levels, broadest first). Segments may overlap. They belong to the take:
+  `take_files` lists the file, so Delete removes it and `rename_take` renames it.
 - **Closing**: release the video writer and close both CSVs on every exit path. The recorder
   does so when a take ends, fails or the pipeline stops.
 - **No gaps between files**: a frame refused because too much is waiting
   (`C.TAKE_QUEUE_MB`) is in neither file; frames are numbered as they are written.
 - **`recordings/` is data**: never overwrite, edit or delete existing files. The
   editable files are `subject.json`, written only by `lib/recordings/subjects.py`, and the note in
-  `<stem>_info.json`, only by `lib.recordings.subjects.save_note`, which keeps its other keys. File
+  `<stem>_info.json`, only by `lib.recordings.subjects.save_note`, which keeps its other keys, and `<stem>.json`, only
+  by `lib.recordings.annotations.save`. File
   names change only through `lib.recordings.subjects.rename_take`. The one exception to deleting: the
   user's Delete button on the Individuals tab, through `lib.recordings.subjects.delete_files`. It is permanent.

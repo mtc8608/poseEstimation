@@ -13,7 +13,8 @@ interface/components/settings_window.py is the form; it calls parse(), current()
 
 The file also holds the signals ticked for the trails and the table of Replay
 (plot_signals(), save_plot_signals()), which are not in the form: signal id -> {"original": bool,
-"corrected": bool, "colour": "#rrggbb"}.
+"corrected": bool, "colour": "#rrggbb"}. It also holds the ticks of what Replay writes on its video
+(overlay(), save_overlay()): key -> bool.
 
 Values are handled as plain JSON types: numbers, booleans, "#rrggbb" for colours
 and text for paths (relative to the project folder when inside it). _apply()
@@ -109,7 +110,7 @@ FIELDS = [
     Field("Display", "Widget padding (px)", "UI_PADDING", "int", 0, 50, restart=True),
     Field("Display", "Joint radius (px)", "JOINT_RADIUS_PX", "int", 1, 50),
     Field("Display", "Bone thickness (px)", "BONE_THICKNESS_PX", "int", 2, 30),
-    Field("Display", "Overlay font scale", "FONT_SCALE", "float", 0.1, 5),
+    Field("Display", "Overlay text height (px)", "FONT_HEIGHT_PX", "int", 6, 200),
     Field("Display", "Countdown digit scale", "COUNTDOWN_FONT_SCALE", "float", 0.5, 20),
     Field("Display", "Countdown digit thickness (px)", "COUNTDOWN_THICKNESS", "int", 1, 60),
 
@@ -132,6 +133,8 @@ _defaults = {}    # key -> value as written in constants.py
 _current = {}     # key -> saved value (restart fields: what the next launch uses)
 _plot_signals = {}    # the ticked signals, see plot_signals()
 PLOT_SIGNALS_KEY = "plot_signals"    # their name in settings.json
+_overlay = {}         # the ticks of Replay's overlays, see overlay()
+OVERLAY_KEY = "replay_overlay"       # their name in settings.json
 
 
 def defaults() -> dict:
@@ -221,6 +224,7 @@ def load(namespace: dict):
     _current.clear()
     _current.update(_defaults)
     _plot_signals.clear()
+    _overlay.clear()
 
     try:
         stored = read_json(SETTINGS_FILE)
@@ -234,6 +238,9 @@ def load(namespace: dict):
     for key, raw in stored.items():
         if key == PLOT_SIGNALS_KEY:
             _load_plot_signals(raw)
+            continue
+        if key == OVERLAY_KEY:
+            _load_overlay(raw)
             continue
         if key not in by_key:
             print(f"settings.json: unknown setting {key} ignored")
@@ -263,6 +270,40 @@ def _load_plot_signals(raw):
             print(f"settings.json: {PLOT_SIGNALS_KEY} entry {key} ignored")
 
 
+def _load_overlay(raw):
+    """Keep the boolean entries; the caller knows which keys exist."""
+    if not isinstance(raw, dict):
+        print(f"settings.json: {OVERLAY_KEY} ignored")
+        return
+    for key, value in raw.items():
+        if isinstance(value, bool):
+            _overlay[key] = value
+        else:
+            print(f"settings.json: {OVERLAY_KEY} entry {key} ignored")
+
+
+def overlay() -> dict:
+    """The stored ticks of Replay's overlays, key -> bool; those never stored are missing."""
+    return dict(_overlay)
+
+
+def save_overlay(value: dict):
+    """
+    Store the ticks of Replay's overlays, as save_plot_signals stores the ticked signals.
+    OSError if it cannot be written, ValueError if what is there is not valid.
+    """
+    try:
+        stored = read_json(SETTINGS_FILE)
+    except FileNotFoundError:
+        stored = {}
+    except ValueError as err:
+        raise ValueError(f"{SETTINGS_FILE.name} is not valid: {err}") from None
+    ticks = {key: bool(v) for key, v in value.items()}
+    _write(stored, _plot_signals, ticks)
+    _overlay.clear()
+    _overlay.update(ticks)
+
+
 def plot_signals() -> dict:
     """The ticked signals."""
     return {key: dict(entry) for key, entry in _plot_signals.items()}
@@ -286,11 +327,14 @@ def save_plot_signals(value: dict):
     _plot_signals.update(entries)
 
 
-def _write(stored: dict, signals: dict):
-    """Replace settings.json by the stored values and the ticked signals."""
-    stored = {k: v for k, v in stored.items() if k != PLOT_SIGNALS_KEY}
+def _write(stored: dict, signals: dict, ticks: dict | None = None):
+    """Replace settings.json by the stored values, the ticked signals and the overlays' ticks."""
+    stored = {k: v for k, v in stored.items() if k not in (PLOT_SIGNALS_KEY, OVERLAY_KEY)}
     if signals:
         stored[PLOT_SIGNALS_KEY] = signals
+    ticks = _overlay if ticks is None else ticks
+    if ticks:
+        stored[OVERLAY_KEY] = dict(ticks)
     write_json(SETTINGS_FILE, stored, ensure_ascii=True)
 
 

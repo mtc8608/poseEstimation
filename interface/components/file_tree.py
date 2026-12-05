@@ -1,11 +1,14 @@
 """
 interface/components/file_tree.py
 
-The tree of folders and videos on the Replay tab (interface/tabs/replay_tab.py), as they are on
+The tree of folders and videos on the Replay, Population and Dataset tabs, as they are on
 disk in constants.RECORDINGS_DIR. It only reads them.
 
+with_tree places it beside the rest of a tab.
+
 A click shows what a video is (lib.recordings.replay.describe) below the tree; a double click or
-Enter opens it, and folds or unfolds a folder. The disk is read by reload() and by the
+Enter opens it, and folds or unfolds a folder. With multiple (Dataset tab), several rows,
+videos and folders, can be selected; selected() gives them. The disk is read by reload() and by the
 Refresh button, not by itself.
 """
 
@@ -18,21 +21,38 @@ import constants as C
 from lib.recordings.replay import describe
 
 
+def with_tree(parent, on_open, on_other, on_problem, multiple=False):
+    """
+    (FileTree, frame) side by side in parent, with a divider between them: the tree on the
+    left, of a fixed width, the frame taking the rest. The arguments are those of FileTree.
+    """
+    panes = tk.PanedWindow(parent, orient=tk.HORIZONTAL, sashwidth=C.UI_PADDING)
+    panes.pack(side=tk.TOP, fill=tk.BOTH, expand=True)
+    files = FileTree(panes, on_open, on_other, on_problem, multiple)
+    main = tk.Frame(panes)
+    panes.add(files.frame, width=C.REPLAY_TREE_WIDTH_PX, stretch="never")
+    panes.add(main, stretch="always")
+    return files, main
+
+
 class FileTree:
     """
     on_open(path) is called with a video that is to be opened, on_other() by the button for
-    videos that are not in the tree, on_problem(text) when a folder cannot be read.
+    videos that are not in the tree, on_problem(text) when a folder cannot be read. Optional:
+    on_open None, a double click only folds; on_other None, there is no such button;
+    multiple, more than one row can be selected.
     """
 
-    def __init__(self, parent, on_open, on_other, on_problem):
+    def __init__(self, parent, on_open, on_other, on_problem, multiple=False):
         self.on_open, self.on_problem = on_open, on_problem
         pad = C.UI_PADDING
         self.frame = tk.Frame(parent)
         buttons = tk.Frame(self.frame)
         buttons.pack(side=tk.BOTTOM, fill=tk.X, padx=pad, pady=pad)
         tk.Button(buttons, text="Refresh", command=self.reload).pack(side=tk.LEFT)
-        tk.Button(buttons, text="Other file...", command=on_other) \
-            .pack(side=tk.LEFT, padx=(pad, 0))
+        if on_other is not None:
+            tk.Button(buttons, text="Other file...", command=on_other) \
+                .pack(side=tk.LEFT, padx=(pad, 0))
         # Of a fixed height, so that the tree does not jump; more lines are scrolled.
         self.facts = tk.Text(self.frame, height=C.REPLAY_FACTS_ROWS, width=1, wrap=tk.WORD,
                              font="TkDefaultFont", relief=tk.FLAT, state=tk.DISABLED)
@@ -42,7 +62,8 @@ class FileTree:
         table.columnconfigure(0, weight=1)
         table.rowconfigure(0, weight=1)
         # A row's id is its path.
-        self.tree = ttk.Treeview(table, show="tree", selectmode="browse")
+        self.tree = ttk.Treeview(table, show="tree",
+                                 selectmode="extended" if multiple else "browse")
         self.tree.grid(row=0, column=0, sticky="nsew")
         down = tk.Scrollbar(table, command=self.tree.yview)
         down.grid(row=0, column=1, sticky="ns")
@@ -79,9 +100,14 @@ class FileTree:
         tree.selection_set(row)
         tree.focus(row)
 
+    def selected(self) -> list[Path]:
+        """The selected rows, videos and folders, in the order of the tree."""
+        return [Path(row) for row in self._rows() if row in self.tree.selection()]
+
     def _describe(self):
-        """Show what the selected video is; nothing for a folder."""
-        row = next(iter(self.tree.selection()), "")
+        """Show what the selected video is (the last one clicked); nothing for a folder."""
+        selection = self.tree.selection()
+        row = self.tree.focus() if self.tree.focus() in selection else next(iter(selection), "")
         text = describe(Path(row)) if row and not os.path.isdir(row) else ""
         self.facts.config(state=tk.NORMAL)
         self.facts.delete("1.0", tk.END)
@@ -115,6 +141,6 @@ class FileTree:
         self._open(self.tree.identify_row(event.y))
 
     def _open(self, row):
-        if row and not os.path.isdir(row):
+        if row and not os.path.isdir(row) and self.on_open is not None:
             # Later: the progress window must not open inside the click's event.
             self.tree.after_idle(lambda: self.on_open(Path(row)))

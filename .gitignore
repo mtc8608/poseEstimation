@@ -1,5 +1,7 @@
 /recordings/
 /exports/
+/datasets/
+/trained/
 /models/
 /.venv/
 __pycache__/

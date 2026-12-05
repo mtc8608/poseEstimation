@@ -58,9 +58,10 @@ class CutTab(VideoTab):
 
         pad = C.UI_PADDING
         middle = tk.Frame(self.frame)
-        middle.pack(side=tk.TOP, fill=tk.X, padx=pad, pady=pad)
-        self._video_label(middle).pack(side=tk.LEFT, anchor="n")
+        middle.pack(side=tk.TOP, fill=tk.BOTH, expand=True, padx=pad, pady=pad)
         right = tk.Frame(middle)
+        self._video_label(middle, lambda: right.winfo_reqwidth() + 4 * pad) \
+            .pack(side=tk.LEFT, fill=tk.Y)
         right.pack(side=tk.LEFT, fill=tk.Y, padx=(3 * pad, pad))
         self.form = TakeForm(right, ("people", "kind", "fov", "note"), on_add=self.add_person)
         self.form.frame.pack(side=tk.TOP, fill=tk.X)
@@ -78,15 +79,7 @@ class CutTab(VideoTab):
         self.rows.canvas.config(width=C.CUT_LIST_WIDTH_PX)
 
         self.timeline.canvas.pack(side=tk.TOP, fill=tk.X, padx=pad)
-        marks = tk.Frame(self.frame)
-        marks.pack(side=tk.TOP, fill=tk.X, padx=pad, pady=pad)
-        self.btn_start = tk.Button(marks, text="Set start", width=10, command=self.set_start)
-        self.btn_end = tk.Button(marks, text="Set end", width=10, command=self.set_end)
-        self.range_label = tk.Label(marks, width=22, font=("monospace", 10))
-        self.btn_play_chunk = tk.Button(marks, text="Play chunk", width=10,
-                                        command=self.play_chunk)
-        for widget in (self.btn_start, self.btn_end, self.range_label, self.btn_play_chunk):
-            widget.pack(side=tk.LEFT, padx=(0, pad))
+        self._marks(self.frame, "Play chunk").pack(side=tk.TOP, fill=tk.X, padx=pad, pady=pad)
         self._status_label()
         self._sync()
 
@@ -94,12 +87,9 @@ class CutTab(VideoTab):
         super()._sync()
         on = {True: tk.NORMAL, False: tk.DISABLED}
         span = self.timeline.range
-        for button in (self.btn_start, self.btn_end):
-            button.config(state=on[self.take is not None])
-        for button in (self.btn_play_chunk, self.btn_add, self.btn_clear):
+        for button in (self.btn_add, self.btn_clear):
             button.config(state=on[span is not None])
         self.btn_add.config(text="Add chunk" if self.edited is None else "Update chunk")
-        self.range_label.config(text=self._seconds(span) if span else "")
         for number, buttons in self.rows.buttons.items():
             for button in buttons:
                 button.config(state=on[not self.chunks[number].name])
@@ -108,10 +98,6 @@ class CutTab(VideoTab):
     @property
     def unsaved(self) -> list[int]:
         return [number for number, chunk in self.chunks.items() if not chunk.name]
-
-    def _seconds(self, span) -> str:
-        first, last = (self.take.times[k] for k in span)
-        return f"{first:.2f} - {last:.2f} s"
 
     def _show_chunks(self):
         """The chunks, in the list and on the timeline."""
@@ -177,31 +163,6 @@ class CutTab(VideoTab):
     # ------------------------------------------------------------------
     def _range_changed(self, _first, _last):
         self._sync()
-
-    def set_start(self):
-        """The chunk starts at the frame shown."""
-        end = len(self.take.times) - 1
-        if self.index >= end:
-            self.say("A chunk has at least two frames")
-            return
-        span = self.timeline.range
-        self.timeline.set_range((self.index, span[1] if span and span[1] > self.index else end))
-        self._sync()
-
-    def set_end(self):
-        """The chunk ends with the frame shown."""
-        span = self.timeline.range
-        first = span[0] if span else 0
-        if self.index <= first:
-            self.say("The end must be after the start")
-            return
-        self.timeline.set_range((first, self.index))
-        self._sync()
-
-    def play_chunk(self):
-        first, last = self.timeline.range
-        self.go(first)
-        self._play(last)
 
     def add_chunk(self):
         """Put the marked range in the list, or the changed one back."""

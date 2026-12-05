@@ -14,6 +14,7 @@ The parts that the tabs and windows share:
     free_colour     a colour for a new curve
     video_types     the video files that can be opened
     check_form      checks the fields of a form and marks the bad ones
+    mark            marks one
     clear_marks     removes the marks
 """
 
@@ -65,6 +66,14 @@ def clear_marks(boxes: dict):
             box.config(bg=box.unmarked_bg)
 
 
+def mark(box):
+    """Mark an entry as failing its check; clear_marks removes it. Other widgets are left."""
+    if type(box) is tk.Entry:      # a Combobox is one too
+        if not hasattr(box, "unmarked_bg"):
+            box.unmarked_bg = box.cget("bg")
+        box.config(bg=ERROR_BG)
+
+
 def check_form(fields, parse, raw: dict, boxes: dict):
     """
     Check every field with parse(field, raw value): (values, {key: what is wrong}, text
@@ -78,11 +87,7 @@ def check_form(fields, parse, raw: dict, boxes: dict):
         except ValueError as err:
             errors[field.key] = str(err)
             text = text or f"{field.label}: {err}"
-            box = boxes.get(field.key)
-            if type(box) is tk.Entry:      # a Combobox is one too
-                if not hasattr(box, "unmarked_bg"):
-                    box.unmarked_bg = box.cget("bg")
-                box.config(bg=ERROR_BG)
+            mark(boxes.get(field.key))
     if len(errors) > 1:
         text += f"   (+{len(errors) - 1} more)"
     return values, errors, text

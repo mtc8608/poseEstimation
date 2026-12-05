@@ -74,17 +74,24 @@ def draw_poses(img: np.ndarray, original: PoseResult, corrected: PoseResult | No
                       C.CORRECTED_SCALE)
 
 
-def put_label(img: np.ndarray, lines, origin=(10, 25), right=False):
+def put_label(img: np.ndarray, lines, origin=(10, 25), right=False, bottom=False):
     """
-    Write text lines with a dark backing box so they stay readable. right: they end at the
-    right edge, as far from it as origin says.
+    Write text lines, C.FONT_HEIGHT_PX high, with a dark backing box so they stay readable.
+    right: they end at the right edge, as far from it as origin says. bottom: the last one's
+    box ends as far above the bottom edge as origin[0] says. origin[1] is the first line's
+    baseline when that is lower than the text is high.
     """
+    font = C.FONT_HEIGHT_PX / cv2.getTextSize("H", cv2.FONT_HERSHEY_SIMPLEX, 1.0, 1)[0][1]
+    sizes = [cv2.getTextSize(line, cv2.FONT_HERSHEY_SIMPLEX, font, 1)[0] for line in lines]
     x, y = origin
-    for line in lines:
-        (tw, th), _ = cv2.getTextSize(line, cv2.FONT_HERSHEY_SIMPLEX, C.FONT_SCALE, 1)
+    if sizes:
+        y = max(y, sizes[0][1] + 6 + origin[0])     # the first line stays inside the image
+    if bottom and sizes:
+        y = img.shape[0] - origin[0] - 6 - sum(th + 14 for _, th in sizes[:-1])
+    for line, (tw, th) in zip(lines, sizes):
         if right:
             x = img.shape[1] - origin[0] - tw
         cv2.rectangle(img, (x - 4, y - th - 6), (x + tw + 4, y + 6), C.COLOUR_TEXT_BG, -1)
-        cv2.putText(img, line, (x, y), cv2.FONT_HERSHEY_SIMPLEX, C.FONT_SCALE,
+        cv2.putText(img, line, (x, y), cv2.FONT_HERSHEY_SIMPLEX, font,
                     C.COLOUR_TEXT, 1, cv2.LINE_AA)
         y += th + 14   # move down one line

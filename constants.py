@@ -42,6 +42,9 @@ RECORDINGS_DIR = PROJECT_DIR / "recordings"
 
 # Folder the exported videos go to.
 EXPORTS_DIR = PROJECT_DIR / "exports"
+
+# Folder the datasets of generated subjects go to (Dataset tab, lib/recordings/dataset.py).
+DATASETS_DIR = PROJECT_DIR / "datasets"
 # endregion
 
 
@@ -173,7 +176,7 @@ BONE_THICKNESS_PX = 3 # thickness of the line drawn for each bone
 # Size of the corrected skeleton's lines and dots, and of the corrected curves' lines,
 # relative to the original's, which they are drawn on top of.
 CORRECTED_SCALE = 0.5
-FONT_SCALE = 0.6      # OpenCV Hershey font scale for the overlay text
+FONT_HEIGHT_PX = 16   # height of the overlay text on the videos, px (OpenCV Hershey font)
 # endregion
 
 
@@ -234,8 +237,12 @@ WORKER_STOP_S = 5.0
 
 
 # region Replay (lib/recordings/replay.py and interface/tabs/replay_tab.py)
-# The video is shown at most this large, pixels; smaller ones are not enlarged.
+# The room the video of a tab that plays one asks for at the start, pixels. It then takes the
+# height its row gets and the width that height needs, as far as the row has room; the video
+# is scaled to fit it, up or down. Never narrower than VIDEO_MIN_WIDTH_PX.
 REPLAY_VIDEO_SIZE = (640, 480)
+VIDEO_MIN_WIDTH_PX = 160
+RESIZE_DELAY_MS = 100      # after the last change of size, the video and 3D view are drawn again
 PLOT_CURSOR_COLOUR = "#000000"
 REPLAY_SPEED = (0.1, 2.0, 0.1)     # of playing: least, most, step
 REPLAY_SPEED_SLIDER_PX = 250
@@ -246,8 +253,10 @@ REPLAY_FACTS_ROWS = 11     # of the description below the tree; more are scrolle
 SIGNALS_TABLE_ROWS = 10
 SIGNALS_TABLE_COLUMNS = 104
 SIGNALS_LABEL_WIDTH = 26
-# The 3D body (interface/components/body_view.py): image size in pixels; lengths in body lengths.
+# The 3D body (interface/components/body_view.py): image size at the start, pixels (it then
+# fills the room it gets, at least BODY_VIEW_MIN_WIDTH_PX wide); lengths in body lengths.
 BODY_VIEW_SIZE = (400, 380)
+BODY_VIEW_MIN_WIDTH_PX = 300
 BODY_VIEW_COLOUR = "#f0f0f0"                 # background
 BODY_VIEW_LOOKAT = (0.0, 0.0, -0.4)          # x left, y backwards, z up from the neck
 BODY_VIEW_ANGLES = (90.0, -10.0)             # start azimuth and elevation, degrees
@@ -277,6 +286,28 @@ TIMELINE_WHEEL_FRAMES = 5     # per step of the wheel
 CUT_LIST_WIDTH_PX = 620       # of the list of chunks (interface/tabs/cut_tab.py)
 # Colours of the chunks on the timeline.
 CUT_COLOURS = {"new": "#ff7f0e", "edited": "#1f77b4", "saved": "#2ca02c"}
+# The Annotate tab (interface/tabs/annotate_tab.py): levels of a segment's label (e.g.
+# Squat, pistolSquat, complete), lanes of the timeline for segments that overlap (more
+# are drawn in the last one), rows and width of the list of segments.
+ANNOTATE_LEVELS = 3
+ANNOTATE_LANES = 3
+ANNOTATE_LIST_ROWS = 8
+ANNOTATE_LIST_WIDTH_PX = 520
+ANNOTATE_LABEL_CHARS = 18     # width of each label box
+# The tree of labels that segments are given (lib/recordings/annotations.py), made in the
+# Labels window (interface/components/labels_window.py); rows that window shows.
+LABELS_FILE = PROJECT_DIR / "labels.json"
+LABELS_WINDOW_ROWS = 16
+# The label of frames in no segment, when labels are given per frame (datasets, models).
+NOTHING_LABEL = "Nothing"
+# The classes a dataset is balanced over (lib/recordings/dataset.py): the labels of this
+# many first levels (1: the movement type). Their stretches (annotations.runs) are also
+# the pieces that are spliced.
+DATASET_CLASS_LEVEL = 1
+# Colours of the segments, by their first label (in the order those first appear in the
+# video); the one being changed has TIMELINE_RANGE_COLOUR.
+ANNOTATE_COLOURS = ("#2ca02c", "#ff7f0e", "#9467bd", "#8c564b", "#e377c2", "#17becf",
+                    "#bcbd22", "#d62728")
 # describe() reads this much of the end of a CSV, bytes; a row is about 2 kB.
 CSV_TAIL_BYTES = 16384
 # A frame up to this many ahead is reached by reading on, others by seeking.
@@ -315,6 +346,9 @@ PLOT_VIDEO_FORMAT = "h264"
 PART_SUFFIX = ".part"    # of a file that is still being written
 # A take may have this file next to it: the camera's angle and the original file.
 INFO_SUFFIX = "_info.json"
+# A video may have this file next to it, of the same stem: its labelled segments
+# (Annotate tab, lib/recordings/annotations.py).
+ANNOTATION_SUFFIX = ".json"
 # Horizontal fields of view offered by Import, degrees. Assumptions: a 26 mm
 # equivalent phone lens filming 16:9 without crop, and a typical webcam.
 FOV_PRESETS = {"Phone, portrait": 41.0, "Phone, landscape": 67.0, "Webcam": 60.0}
@@ -525,6 +559,32 @@ GENERATED_PERIOD_SPREAD = (0.5, 1.5)    # wobble sines' periods: these times the
 # Names of the two versions where the generated subject is shown: "original" is the take's
 # person's model, "corrected" the generated one (plots, 3D view, Signals window).
 GENERATED_VERSION_NAMES = {"original": "original model", "corrected": "generated model"}
+# Datasets of generated subjects (Dataset tab, lib/recordings/dataset.py).
+# Sex choices: those above, and "mixed": each sample male or female with equal odds.
+DATASET_SEX_CHOICES = (*GENERATED_SEX_CHOICES, "mixed")
+DATASET_SEX_START = "mixed"         # the choice the Dataset tab starts with
+DATASET_SAMPLES = 1000              # windows of a dataset, all splits together, to start with
+DATASET_SAMPLES_MAX = 1_000_000     # most windows the box takes
+# A sample is a window of a generated movement: this long, s; the next one starts a random
+# time between these two later, s (so they overlap by at most window - step min).
+DATASET_WINDOW_S = 1.0
+DATASET_STEP_MIN_S = 0.5
+DATASET_STEP_MAX_S = 1.0
+DATASET_WINDOW_MAX_S = 10.0         # most the window and step boxes take, s
+# Splicing: percent of the generated movements made of pieces of several takes of the split
+# (0: none), pieces in each, and how long each join is blended, s.
+DATASET_SPLICE_PERCENT = 50
+DATASET_SPLICE_PIECES = 4
+DATASET_SPLICE_PIECES_MAX = 50
+DATASET_BLEND_S = 0.2
+# Splits: key (folder name) -> (name shown, percent of the samples to start with).
+DATASET_SPLITS = {"train": ("Train", 70), "validation": ("Validation", 15),
+                  "test": ("Test", 15)}
+DATASET_NAME = "dataset"            # a new dataset's name: this, "_" and the next number
+DATASET_NUMBER_DIGITS = 3           # of that number
+DATASET_SAMPLE_DIGITS = 5           # of a sample's number in its file name
+DATASET_PARTIAL = ".partial"        # a dataset being written is in ".<name>" + this
+DATASET_LIST_ROWS = 8               # rows of the take list of each split
 
 FIT_FRAMES = 30            # spread frames used per take
 FIT_EFFECTIVE_FRAMES = 5   # independent frames that they are worth, per take
@@ -654,6 +714,38 @@ REGRESSION_TOLERANCE = {"px": 0.3, "behind_left": 1.0, "behind_right": 1.0, "yaw
 # endregion
 
 
+# region Squat annotation script (tools/annotate_squats.py)
+# Which takes are squats: their note contains this, case ignored.
+SQUAT_NOTE_MATCH = "squat"
+# The hip height is smoothed over this window before reps are looked for, s.
+SQUAT_SMOOTH_S = 0.2
+# A rep is a dip of the hips deeper than this share of the torso length below the standing
+# height on either side of it; two reps' lowest points are at least SQUAT_MIN_GAP_S apart, s.
+SQUAT_MIN_DEPTH = 0.25
+SQUAT_MIN_GAP_S = 0.8
+# A rep starts (Setup -> Eccentric) and ends (Concentric -> Setup) where the hips are within
+# this share of the rep's depth of the standing height.
+SQUAT_EDGE_FRACTION = 0.05
+# The bottom is held (Isometric) when the hips stay within this share of the rep's depth of
+# its lowest point for at least SQUAT_HOLD_MIN_S, s.
+SQUAT_HOLD_BAND = 0.05
+SQUAT_HOLD_MIN_S = 0.3
+# Standing between reps is Setup up to this long, s; a longer gap is Nothing but for its last
+# SQUAT_SETUP_S, which is the next rep's Setup.
+SQUAT_SETUP_MAX_S = 1.5
+SQUAT_SETUP_S = 0.5
+# Arm type of a rep, from medians over the rep. Heights are below the mid-shoulder, in torso
+# lengths; widths are the wrists' horizontal distance in shoulder widths; depth is the wrists'
+# world z before the shoulders, m (negative: towards the camera). Checked in this order:
+# wrists far forward -> ArmsStraight; wrists wide and above the shoulders -> ArmsBar; elbows
+# low -> ArmsCross; else ArmsStraight. Tuned on the hand labels of P001 pose_Squat_017/018.
+SQUAT_STRAIGHT_WRIST_Z_M = -0.37
+SQUAT_BAR_WRIST_WIDTH = 0.95
+SQUAT_BAR_WRIST_HEIGHT = -0.1
+SQUAT_CROSS_ELBOW_HEIGHT = 0.135
+# endregion
+
+
 # region CSV layout
 # Each take has two files. The one with this ending holds the model's own full
 # output in "long" format: one row per joint, per frame.
@@ -696,6 +788,61 @@ STATE_COLUMNS = [
 POSE_CSV_HEADER = (["frame", "t_s", "model"]
                    + [f"{point}_{field}" for point in POINT_NAMES for field in POINT_FIELDS]
                    + STATE_COLUMNS)
+# endregion
+
+
+# region Movement learning (lib/learning/, Train tab, predictions on Replay)
+# Trained models: TRAINED_DIR/<name>/ (model.pt, config.json, metrics.json); a new one's
+# name is TRAINED_NAME, "_" and the next number of TRAINED_NUMBER_DIGITS; written in
+# ".<name>" + DATASET_PARTIAL first.
+TRAINED_DIR = PROJECT_DIR / "trained"
+TRAINED_NAME = "model"
+TRAINED_NUMBER_DIGITS = 3
+# Kinds of network: key -> name shown. tcn: causal dilated convolutions; tcn_gru: the same
+# then a GRU; gcn: causal graph convolutions over the 18 points (POINT_EDGES).
+MODEL_KINDS = {"tcn": "TCN", "tcn_gru": "TCN + GRU", "gcn": "ST-GCN"}
+MODEL_KIND = "tcn"
+MODEL_CHANNELS = 64          # features of each layer
+MODEL_LAYERS = 4             # layers; layer l looks back kernel - 1 times 2^l frames more
+MODEL_KERNEL = 3             # frames each layer's convolution spans
+MODEL_DROPOUT = 0.2          # fraction of features dropped while training
+MODEL_CHANNELS_MAX = 1024
+MODEL_LAYERS_MAX = 12
+MODEL_KERNEL_MAX = 9
+# Inputs per frame: key -> name shown. angles: sine and cosine of the 32 joint angles;
+# positions: the 18 points in metres from the mid-hip; velocities: theirs, m/s; dt: the
+# frame's time step, s. The graph network uses positions and velocities only, per point.
+MODEL_INPUTS = {"angles": "Angles", "positions": "Positions", "velocities": "Velocities",
+                "dt": "Frame step"}
+MODEL_INPUTS_START = ("angles", "positions", "velocities", "dt")
+# Training (lib/learning/train.py): epochs, windows per batch, Adam's learning rate.
+TRAIN_EPOCHS = 50
+TRAIN_EPOCHS_MAX = 10000
+TRAIN_BATCH = 64
+TRAIN_BATCH_MAX = 4096
+TRAIN_LEARNING_RATE = 1e-3
+# Weight of the smoothing term (squared change of each label's log-probability from frame to
+# frame, cut at TRAIN_SMOOTH_TAU) and of the progress error, beside the label error.
+TRAIN_SMOOTH = 0.15
+TRAIN_SMOOTH_TAU = 4.0
+TRAIN_PROGRESS = 0.5
+TRAIN_DEVICES = ("auto", "cuda", "cpu")   # auto: cuda when there is one
+TRAIN_YIELD_BATCHES = 5      # batches between progress reports (and chances to cancel)
+# A label holds where its probability is at least this (metrics and predictions).
+TRAIN_THRESHOLD = 0.5
+TRAIN_LIST_ROWS = 8          # rows of the lists of datasets and trained models
+TRAIN_PLOT_PX = (520, 220)   # loss curves in the training window, width and height
+TRAIN_PLOT_COLOURS = {"train": "#1f77b4", "validation": "#ff7f0e"}
+# Predictions on Replay: lanes (exercise, variant, phase), the least frames a predicted
+# label is kept before another may follow (against flicker).
+PREDICT_LANES = 3
+PREDICT_HOLD_FRAMES = 5
+PREDICT_HOLD_MAX = 300
+# What Replay can write on its video, key -> text of its tick, all ticked at first start
+# (the ticks are kept in settings.json): the model's label per level at the frame shown,
+# the annotated segments over it, the body angle.
+REPLAY_OVERLAYS = {"model": "Model results", "annotations": "Annotations",
+                   "orientation": "Orientation"}
 # endregion
 
 

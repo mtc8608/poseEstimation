@@ -1,0 +1,18 @@
+# poseSandbox packages. From the project folder:
+#   uv pip install --python .venv/bin/python -r requirements.txt
+# or, with the venv active:
+#   pip install -r requirements.txt
+# torch comes from PyTorch's CUDA 12.8 index (the GPU build); the rest from PyPI.
+--extra-index-url https://download.pytorch.org/whl/cu128
+
+ai-edge-litert==2.4.1
+av==19.0.2
+matplotlib==3.11.2
+mediapipe==1.2.3
+mink==1.4.0
+mujoco==4.0.1
+numpy==2.5.5
+opencv-python==5.1.0.95
+pillow==13.0.0
+scipy==1.18.1
+torch

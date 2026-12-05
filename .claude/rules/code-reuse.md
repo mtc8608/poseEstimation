@@ -17,8 +17,9 @@ expressed by parameterising something already here.
 - **Individuals**: `lib/recordings/subjects.py` (fields, checks, files); their UI is
   `interface/tabs/subjects_tab.py`.
 - **Windows, lists and forms**: `interface/components/widgets.py` (`Modal`, `ProgressWindow`,
-  `ScrollArea`, `RowList`, `ViewCard`, `TakeForm`, `radio_row`, `show_image`, `video_types`, `check_form`).
-- **Tree of folders and videos** (Replay): `interface/components/file_tree.py`; it only reads, the rest is the tab's.
+  `ScrollArea`, `RowList`, `ViewCard`, `TakeForm`, `radio_row`, `show_image`, `video_types`, `check_form`, `mark`).
+- **Tree of folders and videos** (Replay, Population, Dataset): `interface/components/file_tree.py`, placed
+  beside a tab by `with_tree`; options: no open, no "Other file...", several rows (`selected()`). It only reads, the rest is the tab's.
 - **Number checks and JSON files**: `lib/common/values.py`; it must not import `constants`.
 - **Signal picker and table of numbers** of Replay: `interface/components/signals_window.py` with
   `interface/components/signal_picker.py`. Its ticks are also those of the 3D trails, not of the plots.
@@ -40,7 +41,9 @@ expressed by parameterising something already here.
 - **Signals**: an entry in `SIGNALS` (a new angle: `C.SIGNAL_ANGLES`), values from `curve`.
 - **Playback**: `lib/recordings/replay.py` (poses of a video, `FileClock`, `FrameReader`); a tab
   that plays a video extends `VideoTab` (`interface/tabs/video_tab.py`, with its `Timeline`):
-  `interface/tabs/replay_tab.py`, `interface/tabs/population_tab.py` and `interface/tabs/cut_tab.py`. Its `tree` and
+  `interface/tabs/replay_tab.py`, `interface/tabs/population_tab.py`, `interface/tabs/cut_tab.py` and
+  `interface/tabs/annotate_tab.py`; the last two mark a range with `VideoTab._marks`, and the timeline
+  draws chunks in lanes. Its `tree` and
   `playback` options give the tree of videos and the Playback card (`interface/components/playback_card.py`, Loop and speed).
   A View card with its plots window, Signals window, 3D bodies (`interface/components/body_view.py`) and Save video is a
   `ViewArea` (`interface/components/view_area.py`): Replay has one, Population two. Never copy code between these tabs:
@@ -60,11 +63,19 @@ expressed by parameterising something already here.
   `lib/ui/body_scene.py`, on Replay too; where a cursor is, by `cursor_at` of `interface/processes/plot_process.py`.
 - **Generated subjects**: `kinematics.draw_subject` (lengths) and `kinematics.retarget` (a take's corrected
   poses, by their `PoseResult.q`, on another body); the movement's noise is `kinematics.Variation` and
-  `vary_movement`, a kind of noise a field there and an entry in `C.GENERATED_VARIATIONS`.
+  `vary_movement`, a kind of noise a field there and an entry in `C.GENERATED_VARIATIONS`. Its sex and noise
+  boxes are the `GenerationCard` (`interface/components/generation_card.py`) of the Population and Dataset tabs.
+- **Datasets** of generated subjects: `lib/recordings/dataset.py` (`build`, a job of the worker), its UI
+  `interface/tabs/dataset_tab.py`; a take's corrected poses without its video: `lib.recordings.replay.read_movement`.
+- **Movement models**: `lib/learning/` (`features`, `networks`, `metrics`, `train`, `predict`), the only place that
+  imports torch, and only inside the jobs of the worker; their UI is `interface/tabs/train_tab.py` (also where both are deleted, `train.delete`), their predictions
+  the Predict card and timeline lanes of `interface/tabs/replay_tab.py`. Training and predicting share `features.py`.
 - **Regression script** of the pose correction: `tools/regression.py`, run from the command line; outside the app, it only
   reads recordings. A change of the correction, the model or the fit is compared with its baseline.
 - **Import of videos, and of clips**: `lib/recordings/importing.py`.
-- **UI button state**: set only in `_sync_buttons` (Replay, Cut and Individuals tab: `_sync`); the
+- **Labelled segments of a video**: `lib/recordings/annotations.py` (file, checks, tree of labels and
+  `C.LABELS_FILE`, lanes); the tree is made in `interface/components/labels_window.py`.
+- **UI button state**: set only in `_sync_buttons` (Replay, Cut, Annotate and Individuals tab: `_sync`); the
   picker's boxes through `set_available` of its window, called there.
 - **UI plots**: matplotlib `Figure`, not pyplot; drawn in a process. Keep redraws on Live
   paced by `C.PLOT_REDRAW_EVERY`; the cursors of Replay (lines, dots) are drawn by Tk over the picture.
