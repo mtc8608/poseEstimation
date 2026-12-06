@@ -11,6 +11,7 @@ tab, interface/tabs/dataset_tab.py):
     name_problem what is wrong with the name of a new one
     check        what is wrong with a DatasetSpec
     build        writes a dataset; a job of the worker (lib/common/worker.py)
+    take_video   the video of a take a manifest names, if it is still there
 
 A sample is a window, window_s long, of a generated movement: a subject drawn by
 kinematics.draw_subject (never the person's own model) making a movement of its split's takes,
@@ -206,6 +207,15 @@ def check(spec: DatasetSpec, root: Path = C.DATASETS_DIR) -> str:
                 return f"{take.id} is in {seen[take.id]} and {split}"
             seen[take.id] = split
     return ""
+
+
+def take_video(take_id: str, root: Path = C.RECORDINGS_DIR) -> Path | None:
+    """The video of a take as a manifest names it ("P001/pose_Curl_001") in root, else None."""
+    folder, stem = (Path(root) / take_id).parent, Path(take_id).name
+    for suffix in C.IMPORT_TYPES:
+        if (folder / f"{stem}{suffix}").is_file():
+            return folder / f"{stem}{suffix}"
+    return None
 
 
 def label_tree(spec: DatasetSpec) -> dict:

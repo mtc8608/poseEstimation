@@ -16,22 +16,32 @@ The loss of a window is, over its frames (not its padding): the binary cross-ent
 label, plus smooth times the squared change of each label's log-probability from the frame
 before (cut at C.TRAIN_SMOOTH_TAU, the previous frame held fixed), plus progress times the
 squared error of the progress where the frame has one. The features are scaled by the mean and
-SD of the training frames. The epoch with the least validation loss is kept (with no
-validation windows, the last one), then evaluated on Validation and Test (lib/learning/metrics.py).
+SD of the training frames. After each epoch the Validation windows give the loss and its parts,
+and, with a threshold per label tuned on them by the spec's rule, the scores of
+metrics.epoch_scores (macro F1, AUROC, AUPRC, per level, AUPRC per label); the row also has the
+learning rate and the epoch's seconds. The epoch with the least validation loss is kept (with no
+validation windows, the last one). Its thresholds are tuned on Validation (without it, the fixed
+threshold for all) and hold on Test: both are evaluated with them (lib/learning/metrics.py).
 
-On disk, in C.TRAINED_DIR/<name>/: model.pt (the network's weights), config.json (the network,
-its inputs, scaling, labels and the TrainSpec) and metrics.json (the loss per epoch and the
-evaluations). Written in ".<name>.partial" first and renamed when done; an existing model is
-never overwritten, and the dataset is only read. Both are deleted only by delete, from the
-Delete buttons of the Train tab.
+On disk, in C.TRAINED_DIR/<name>/: model.pt (the network's weights); config.json (the kind, its
+settings "net" (lib/learning/net_config.py), inputs, scaling, labels, the thresholds
+{rule, min_precision, fixed, values} and the TrainSpec); history.csv (a row per epoch, written
+as each ends); metrics.json (best epoch, the rows, the evaluations); predictions.npz (per split
+<split>_labels, _prob, _progress, _progress_true and _valid, (windows, frames, labels) or
+(windows, frames), for the Results window). Written in ".<name>.partial" first and renamed when
+done; an existing model is never overwritten, and the dataset is only read. Both are deleted
+only by delete, from the Delete buttons of the Train tab; a model's results/ folder is written
+later by lib/learning/results.py only.
 
 torch is imported inside the job only, so the user interface can use the rest without it.
 No user interface here. Fixed values are in constants.py.
 """
 
+import csv
 import importlib.util
 import os
 import shutil
+import time
 from dataclasses import asdict, dataclass, field
 from datetime import datetime
 from pathlib import Path
@@ -40,13 +50,15 @@ import numpy as np
 
 import constants as C
 from lib.common.values import read_json, write_json
-from lib.learning import features, metrics
+from lib.learning import features, metrics, net_config
 from lib.recordings import dataset
 
 MANIFEST = "manifest.json"
 CONFIG = "config.json"
 METRICS = "metrics.json"
 WEIGHTS = "model.pt"
+HISTORY = "history.csv"
+PREDICTIONS = "predictions.npz"
 
 
 @dataclass
@@ -54,10 +66,7 @@ class TrainSpec:
     name: str
     dataset: str                       # folder of the dataset
     kind: str = C.MODEL_KIND
-    channels: int = C.MODEL_CHANNELS
-    layers: int = C.MODEL_LAYERS
-    kernel: int = C.MODEL_KERNEL
-    dropout: float = C.MODEL_DROPOUT
+    net: dict = field(default_factory=dict)    # the kind's settings (net_config); {} = defaults
     inputs: list = field(default_factory=lambda: list(C.MODEL_INPUTS_START))
     epochs: int = C.TRAIN_EPOCHS
     batch: int = C.TRAIN_BATCH
@@ -66,6 +75,9 @@ class TrainSpec:
     progress: float = C.TRAIN_PROGRESS
     device: str = C.TRAIN_DEVICES[0]
     seed: int = 0
+    threshold_rule: str = C.TRAIN_THRESHOLD_RULE     # how each label's threshold is chosen
+    min_precision: float = C.TRAIN_MIN_PRECISION     # of the rule "recall"
+    fixed_threshold: float = C.TRAIN_THRESHOLD       # of the rule "fixed", and untunable labels
 
 
 def torch_found() -> bool:
@@ -128,15 +140,21 @@ def check(spec: TrainSpec, root: Path = C.TRAINED_DIR) -> str:
         return f"Dataset: no {C.DATASET_SPLITS[dataset.SPLITS[0]][0]} windows"
     if spec.kind not in C.MODEL_KINDS:
         return f"Network: one of {', '.join(C.MODEL_KINDS)}"
-    if spec.kind != "gcn" and not spec.inputs:
+    problem = net_config.check(spec.kind, net_config.net_of(asdict(spec)))
+    if problem:
+        return problem
+    if not spec.inputs:
         return "Inputs: tick at least one"
     if any(g not in C.MODEL_INPUTS for g in spec.inputs):
         return f"Inputs: of {', '.join(C.MODEL_INPUTS)}"
     if spec.device not in C.TRAIN_DEVICES:
         return f"Device: one of {', '.join(C.TRAIN_DEVICES)}"
-    if not (0 <= spec.dropout < 1 and spec.learning_rate > 0 and spec.smooth >= 0
-            and spec.progress >= 0):
-        return "Dropout below 1; learning rate above 0; weights 0 or more"
+    if not (spec.learning_rate > 0 and spec.smooth >= 0 and spec.progress >= 0):
+        return "Learning rate above 0; weights 0 or more"
+    if spec.threshold_rule not in C.TRAIN_THRESHOLD_RULES:
+        return f"Thresholds: one of {', '.join(C.TRAIN_THRESHOLD_RULES.values())}"
+    if not (0 <= spec.min_precision <= 1 and 0 <= spec.fixed_threshold <= 1):
+        return "Min. precision and fixed threshold from 0 to 1"
     return ""
 
 
@@ -145,10 +163,12 @@ def check(spec: TrainSpec, root: Path = C.TRAINED_DIR) -> str:
 # ----------------------------------------------------------------------------
 def frames_in(spec_or_config, arrays) -> np.ndarray:
     """(N, m, F) unscaled features of a split's arrays for the network of spec_or_config."""
-    kind = spec_or_config["kind"]
-    if kind == "gcn":
-        x = features.node_features(arrays["world_m"], arrays["t_s"])
-        return x.reshape(*x.shape[:-2], -1)
+    streams = C.MODEL_GRAPH_STREAMS.get(spec_or_config["kind"])
+    if streams:
+        parts = [features.graph_features(g, arrays["state_deg"], arrays["world_m"],
+                                         arrays["t_s"], spec_or_config["inputs"])
+                 for g in streams]
+        return np.concatenate([x.reshape(*x.shape[:-2], -1) for x in parts], axis=-1)
     return features.frame_features(arrays["state_deg"], arrays["world_m"], arrays["t_s"],
                                    spec_or_config["inputs"])
 
@@ -209,20 +229,52 @@ def _run(net, x, device, batch: int):
     return np.concatenate(probs), np.concatenate(progs)
 
 
-def _split_loss(net, data, device, spec: TrainSpec) -> float:
+LOSS_PARTS = ("", "_label", "_smooth", "_progress")     # total, then its parts, as _losses
+
+
+def _validate(net, data, device, spec: TrainSpec):
+    """(loss and its parts as LOSS_PARTS, label probabilities (N, m, L), progress (N, m, L))
+    of a split, in one pass; the losses are means over its frames."""
     import torch
     x, y, p, valid = data
-    total, frames = 0.0, 0
+    sums, frames, probs, progs = np.zeros(len(LOSS_PARTS)), 0, [], []
     net.eval()
     with torch.no_grad():
         for s in range(0, len(x), spec.batch):
             mask = torch.from_numpy(valid[s:s + spec.batch]).to(device)
             logits, prog = net(torch.from_numpy(x[s:s + spec.batch]).to(device))
-            loss = _losses(logits, prog, torch.from_numpy(y[s:s + spec.batch]).to(device),
-                           torch.from_numpy(p[s:s + spec.batch]).to(device), mask, spec)[0]
+            parts = _losses(logits, prog, torch.from_numpy(y[s:s + spec.batch]).to(device),
+                            torch.from_numpy(p[s:s + spec.batch]).to(device), mask, spec)
             n = int(mask.sum())
-            total, frames = total + float(loss) * n, frames + n
-    return total / max(frames, 1)
+            sums += np.array([float(v) for v in parts]) * n
+            frames += n
+            probs.append(torch.sigmoid(logits).cpu().numpy())
+            progs.append(prog.cpu().numpy())
+    return sums / max(frames, 1), np.concatenate(probs), np.concatenate(progs)
+
+
+def _thresholds(spec: TrainSpec, true, prob) -> np.ndarray:
+    return metrics.tune_thresholds(true, prob, spec.threshold_rule, spec.min_precision,
+                                   spec.fixed_threshold)
+
+
+class _History:
+    """The epochs' rows, also appended to history.csv as they come (one column per key of
+    the first row, empty where a value is None)."""
+
+    def __init__(self, path: Path):
+        self.path, self.rows, self.columns = path, [], None
+
+    def add(self, row: dict):
+        self.rows.append(row)
+        first = self.columns is None
+        if first:
+            self.columns = list(row)
+        with open(self.path, "a", newline="") as f:
+            writer = csv.DictWriter(f, self.columns, restval="", extrasaction="ignore")
+            if first:
+                writer.writeheader()
+            writer.writerow({k: "" if v is None else v for k, v in row.items()})
 
 
 # ----------------------------------------------------------------------------
@@ -242,8 +294,7 @@ def train(spec: TrainSpec, root: Path = C.TRAINED_DIR):
 
     folder = Path(spec.dataset)
     manifest = read_json(folder / MANIFEST)
-    config = {"kind": spec.kind, "channels": spec.channels, "layers": spec.layers,
-              "kernel": spec.kernel, "dropout": spec.dropout,
+    config = {"kind": spec.kind, "net": net_config.net_of(asdict(spec)),
               "inputs": [g for g in C.MODEL_INPUTS if g in spec.inputs],
               "nodes": manifest["nodes"], "tree": manifest.get("tree", {})}
     yield 0.0, f"Reading {folder.name}"
@@ -263,65 +314,96 @@ def train(spec: TrainSpec, root: Path = C.TRAINED_DIR):
     net = networks.build(config).to(device)
     optimiser = torch.optim.Adam(net.parameters(), lr=spec.learning_rate)
     batches = -(-len(x) // spec.batch)
-    history, best, best_loss = [], None, np.inf
+    best, best_loss = None, np.inf
 
     final = Path(root) / spec.name
     partial = Path(root) / f".{spec.name}{C.DATASET_PARTIAL}"
     Path(root).mkdir(parents=True, exist_ok=True)
     partial.mkdir()           # FileExistsError if another one is being written
+    history = _History(partial / HISTORY)
     try:
         for epoch in range(1, spec.epochs + 1):
+            start = time.monotonic()
             net.train()
             order = rng.permutation(len(x))
-            total, frames = 0.0, 0
+            sums, frames = np.zeros(len(LOSS_PARTS)), 0
             for b in range(batches):
                 pick = order[b * spec.batch:(b + 1) * spec.batch]
                 mask = torch.from_numpy(valid[pick]).to(device)
                 logits, prog = net(torch.from_numpy(x[pick]).to(device))
-                loss = _losses(logits, prog, torch.from_numpy(y[pick]).to(device),
-                               torch.from_numpy(p[pick]).to(device), mask, spec)[0]
+                parts = _losses(logits, prog, torch.from_numpy(y[pick]).to(device),
+                                torch.from_numpy(p[pick]).to(device), mask, spec)
                 optimiser.zero_grad()
-                loss.backward()
+                parts[0].backward()
                 optimiser.step()
                 n = int(mask.sum())
-                total, frames = total + float(loss) * n, frames + n
+                sums += np.array([v.item() for v in parts]) * n
+                frames += n
                 if b % C.TRAIN_YIELD_BATCHES == 0:
                     yield ((epoch - 1 + b / batches) / spec.epochs,
                            f"Epoch {epoch} / {spec.epochs}   batch {b + 1} / {batches}   "
                            f"on {device.type}")
-            row = {"epoch": epoch, "train": total / max(frames, 1),
-                   "validation": (_split_loss(net, validation, device, spec)
-                                  if validation is not None else None)}
-            history.append(row)
+            row = {"epoch": epoch, "best": False}
+            row.update({f"train{s}": v for s, v in zip(LOSS_PARTS, sums / max(frames, 1))})
+            if validation is not None:
+                yield epoch / spec.epochs, f"Epoch {epoch} / {spec.epochs}   validating"
+                losses, probs, _ = _validate(net, validation, device, spec)
+                row.update({f"validation{s}": v for s, v in zip(LOSS_PARTS, losses)})
+                vy, vv = validation[1][validation[3]], probs[validation[3]]
+                scores = metrics.epoch_scores(vy, vv, config["nodes"],
+                                              _thresholds(spec, vy, vv))
+                row.update({f"validation_{k}": v for k, v in scores.items()})
+            else:
+                row.update({f"validation{s}": None for s in LOSS_PARTS})
+            row["lr"] = optimiser.param_groups[0]["lr"]
+            row["seconds"] = time.monotonic() - start
             score = row["validation"] if validation is not None else -epoch
             if score < best_loss:
                 best_loss, best = score, {k: v.detach().cpu().clone()
                                           for k, v in net.state_dict().items()}
                 row["best"] = True
+            history.add(row)
             yield (epoch / spec.epochs,
                    f"Epoch {epoch} / {spec.epochs}   train {row['train']:.4f}" +
-                   (f"   validation {row['validation']:.4f}" if validation is not None else ""),
+                   (f"   validation {row['validation']:.4f}" if validation is not None else "")
+                   + f"   lr {row['lr']:.3g}   {row['seconds']:.1f} s",
                    [row])
 
         net.load_state_dict(best)
-        best_epoch = max((r["epoch"] for r in history if r.get("best")), default=spec.epochs)
-        results = {}
+        best_epoch = max((r["epoch"] for r in history.rows if r["best"]), default=spec.epochs)
+        outputs = {}            # split -> (labels, probabilities, progress, true progress, valid)
         for split in dataset.SPLITS[1:]:
             if split not in data or not len(data[split][0]):
                 continue
             yield 1.0, f"Evaluating {C.DATASET_SPLITS[split][0]}"
-            xs, ys, _, vs = data[split]
-            probs, _ = _run(net, xs, device, spec.batch)
-            results[split] = metrics.evaluate(ys[vs], probs[vs], config["nodes"])
+            xs, ys, ps, vs = data[split]
+            probs, progs = _run(net, xs, device, spec.batch)
+            outputs[split] = (ys, probs, progs, ps, vs)
+        tuned = "validation" in outputs
+        if tuned:
+            ys, probs, _, _, vs = outputs["validation"]
+            values = _thresholds(spec, ys[vs], probs[vs])
+        else:                   # nothing to tune on
+            values = np.full(len(config["nodes"]), spec.fixed_threshold)
+        results = {split: metrics.evaluate(ys[vs], probs[vs], config["nodes"], values)
+                   for split, (ys, probs, _, _, vs) in outputs.items()}
+        np.savez_compressed(partial / PREDICTIONS, **{
+            f"{split}_{key}": value for split, (ys, probs, progs, ps, vs) in outputs.items()
+            for key, value in (("labels", ys.astype(bool)), ("prob", probs.astype(np.float16)),
+                               ("progress", progs.astype(np.float16)),
+                               ("progress_true", ps.astype(np.float16)), ("valid", vs))})
 
         torch.save(net.state_dict(), partial / WEIGHTS)
         write_json(partial / CONFIG, {
             **config, "scaling": asdict(scaling),
             "receptive_frames": networks.receptive_frames(config),
+            "thresholds": {"rule": spec.threshold_rule if tuned else "fixed",
+                           "min_precision": spec.min_precision,
+                           "fixed": spec.fixed_threshold, "values": values.tolist()},
             "window_s": manifest.get("window_s"), "dataset": folder.name,
             "created": datetime.now().isoformat(timespec="seconds"),
             "torch": torch.__version__, "device": device.type, "spec": asdict(spec)})
-        write_json(partial / METRICS, {"best_epoch": best_epoch, "history": history,
+        write_json(partial / METRICS, {"best_epoch": best_epoch, "history": history.rows,
                                        "results": results})
         if final.exists():
             raise ValueError(f"Name: {spec.name} exists already")

@@ -52,9 +52,13 @@ paths:
   Written in `.<name>.partial` and renamed when done; a failed or cancelled one removes only that folder. An existing
   dataset is never overwritten. They are not takes: the CSV rules above do not apply to them.
 - **Trained models** (Train tab): written only by `lib.learning.train.train`, into `C.TRAINED_DIR/<name>/`
-  (`model.pt`, `config.json`, `metrics.json`), the same way: `.<name>.partial` first, never overwritten. A
-  dataset is only read.
-- **Deleting datasets and trained models**: only by the user's Delete buttons on the Train tab, through
+  (`model.pt`; `config.json`, with the tuned `thresholds`; `metrics.json`; `history.csv`, a row per epoch,
+  appended as it trains; `predictions.npz`, the Validation and Test outputs per window), the same way:
+  `.<name>.partial` first, never overwritten. A dataset is only read. After training the one thing written
+  into a model's folder is its `C.RESULTS_DIR_NAME/` cache of intervals, only by `lib.learning.results`
+  from the Results window's process.
+- **Deleting datasets and trained models**: only by the user's Delete buttons on the Train tab (datasets also on the
+  Dataset tab's Datasets list), through
   `lib.learning.train.delete`, which refuses any folder not directly in `C.DATASETS_DIR` or `C.TRAINED_DIR`.
   It is permanent. Models trained on a deleted dataset are kept.
 - **Annotations** (Annotate tab): `<stem>.json` beside a video (`C.ANNOTATION_SUFFIX`), written only
@@ -63,6 +67,12 @@ paths:
   `t_first`/`t_last` (the CSV's `t_s`, else the file's own time) and `labels` (1 to
   `C.ANNOTATE_LEVELS` levels, broadest first). Segments may overlap. They belong to the take:
   `take_files` lists the file, so Delete removes it and `rename_take` renames it.
+- **Live predictions** (Live tab, Predict card On during a take): `<stem>_predicted.json` beside the take
+  (`C.PREDICTED_SUFFIX`), written only by `lib.learning.predict.save_live` from the predict thread of
+  `interface/processes/pipeline.py` when the take ends, and only if the model ran on one of its frames:
+  `model`, `threshold` ("tuned" or a number), `hold_frames`, `every_frames`, `frames` (= the CSV's rows) and
+  `levels`, per level the chunks `[first, last, label path]` as `predict.predict` returns them. Never
+  overwritten. It belongs to the take: `take_files` lists it, so Delete removes it and `rename_take` renames it.
 - **Closing**: release the video writer and close both CSVs on every exit path. The recorder
   does so when a take ends, fails or the pipeline stops.
 - **No gaps between files**: a frame refused because too much is waiting

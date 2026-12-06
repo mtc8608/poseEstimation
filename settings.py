@@ -14,13 +14,18 @@ interface/components/settings_window.py is the form; it calls parse(), current()
 The file also holds the signals ticked for the trails and the table of Replay
 (plot_signals(), save_plot_signals()), which are not in the form: signal id -> {"original": bool,
 "corrected": bool, "colour": "#rrggbb"}. It also holds the ticks of what Replay writes on its video
-(overlay(), save_overlay()): key -> bool.
+(overlay(), save_overlay()): key -> bool. And the network tabs of the Train tab as last trained
+(train_networks(), save_train_networks()): {"selected": kind, "tabs": {kind: {"net": {...},
+"inputs": [...]}}}, checked by the Train tab (lib/learning/net_config.py). And the Predict card
+of the Live tab (live_predict(), save_live_predict()): {"model": name, "tuned": bool,
+"threshold": text, "hold": text, "every": text, "on": bool}, checked by that card.
 
 Values are handled as plain JSON types: numbers, booleans, "#rrggbb" for colours
 and text for paths (relative to the project folder when inside it). _apply()
 converts them to what the constants hold (BGR tuples, Path objects).
 """
 
+import copy
 import re
 from dataclasses import dataclass
 from pathlib import Path
@@ -119,6 +124,7 @@ FIELDS = [
     Field("Plots", "Width (in)", "PLOT_FIGSIZE_IN", "float", 4, 40, restart=True, index=0),
     Field("Plots", "Height (in)", "PLOT_FIGSIZE_IN", "float", 1, 20, restart=True, index=1),
     Field("Plots", "Resolution (dpi)", "PLOT_DPI", "int", 40, 300, restart=True),
+    Field("Plots", "Results window text (pt)", "RESULTS_FONT_PT", "int", 4, 72),
 
     Field("Colours", "Left side", "COLOUR_LEFT", "colour", restart=True),
     Field("Colours", "Right side", "COLOUR_RIGHT", "colour", restart=True),
@@ -135,6 +141,10 @@ _plot_signals = {}    # the ticked signals, see plot_signals()
 PLOT_SIGNALS_KEY = "plot_signals"    # their name in settings.json
 _overlay = {}         # the ticks of Replay's overlays, see overlay()
 OVERLAY_KEY = "replay_overlay"       # their name in settings.json
+_train_networks = {}  # the Train tab's network tabs, see train_networks()
+TRAIN_NETWORKS_KEY = "train_networks"    # their name in settings.json
+_live_predict = {}    # the Live tab's Predict card, see live_predict()
+LIVE_PREDICT_KEY = "live_predict"        # its name in settings.json
 
 
 def defaults() -> dict:
@@ -225,6 +235,8 @@ def load(namespace: dict):
     _current.update(_defaults)
     _plot_signals.clear()
     _overlay.clear()
+    _train_networks.clear()
+    _live_predict.clear()
 
     try:
         stored = read_json(SETTINGS_FILE)
@@ -241,6 +253,15 @@ def load(namespace: dict):
             continue
         if key == OVERLAY_KEY:
             _load_overlay(raw)
+            continue
+        if key == TRAIN_NETWORKS_KEY:
+            _load_train_networks(raw)
+            continue
+        if key == LIVE_PREDICT_KEY:
+            if isinstance(raw, dict):     # the card checks the values
+                _live_predict.update(raw)
+            else:
+                print(f"settings.json: {LIVE_PREDICT_KEY} ignored")
             continue
         if key not in by_key:
             print(f"settings.json: unknown setting {key} ignored")
@@ -280,6 +301,59 @@ def _load_overlay(raw):
             _overlay[key] = value
         else:
             print(f"settings.json: {OVERLAY_KEY} entry {key} ignored")
+
+
+def _load_train_networks(raw):
+    """Keep it if it has the right shape; the Train tab checks the values."""
+    if (isinstance(raw, dict) and isinstance(raw.get("selected"), str)
+            and isinstance(raw.get("tabs"), dict)
+            and all(isinstance(t, dict) and isinstance(t.get("net"), dict)
+                    and isinstance(t.get("inputs"), list) for t in raw["tabs"].values())):
+        _train_networks.update(copy.deepcopy(raw))
+    else:
+        print(f"settings.json: {TRAIN_NETWORKS_KEY} ignored")
+
+
+def train_networks() -> dict:
+    """The Train tab's network tabs as last trained, {} if never stored."""
+    return copy.deepcopy(_train_networks)
+
+
+def save_train_networks(value: dict):
+    """
+    Store the Train tab's network tabs, as save_overlay stores the overlays' ticks. OSError if
+    it cannot be written, ValueError if what is there is not valid.
+    """
+    try:
+        stored = read_json(SETTINGS_FILE)
+    except FileNotFoundError:
+        stored = {}
+    except ValueError as err:
+        raise ValueError(f"{SETTINGS_FILE.name} is not valid: {err}") from None
+    _train_networks.clear()
+    _train_networks.update(copy.deepcopy(value))
+    _write(stored, _plot_signals)
+
+
+def live_predict() -> dict:
+    """The Live tab's Predict card as last stored, {} if never stored."""
+    return dict(_live_predict)
+
+
+def save_live_predict(value: dict):
+    """
+    Store the Live tab's Predict card, as save_overlay stores the overlays' ticks. OSError if
+    it cannot be written, ValueError if what is there is not valid.
+    """
+    try:
+        stored = read_json(SETTINGS_FILE)
+    except FileNotFoundError:
+        stored = {}
+    except ValueError as err:
+        raise ValueError(f"{SETTINGS_FILE.name} is not valid: {err}") from None
+    _live_predict.clear()
+    _live_predict.update(value)
+    _write(stored, _plot_signals)
 
 
 def overlay() -> dict:
@@ -328,13 +402,19 @@ def save_plot_signals(value: dict):
 
 
 def _write(stored: dict, signals: dict, ticks: dict | None = None):
-    """Replace settings.json by the stored values, the ticked signals and the overlays' ticks."""
-    stored = {k: v for k, v in stored.items() if k not in (PLOT_SIGNALS_KEY, OVERLAY_KEY)}
+    """Replace settings.json by the stored values, the ticked signals, the overlays' ticks,
+    the Train tab's network tabs and Live's Predict card."""
+    stored = {k: v for k, v in stored.items()
+              if k not in (PLOT_SIGNALS_KEY, OVERLAY_KEY, TRAIN_NETWORKS_KEY, LIVE_PREDICT_KEY)}
     if signals:
         stored[PLOT_SIGNALS_KEY] = signals
     ticks = _overlay if ticks is None else ticks
     if ticks:
         stored[OVERLAY_KEY] = dict(ticks)
+    if _train_networks:
+        stored[TRAIN_NETWORKS_KEY] = copy.deepcopy(_train_networks)
+    if _live_predict:
+        stored[LIVE_PREDICT_KEY] = dict(_live_predict)
     write_json(SETTINGS_FILE, stored, ensure_ascii=True)
 
 

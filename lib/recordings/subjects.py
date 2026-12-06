@@ -176,6 +176,7 @@ def take_files(subject: Subject, name: str) -> list[Path]:
         paths.append(subject.folder / f"{name}.csv")
     paths.append(info_path(subject.folder, name))
     paths.append(subject.folder / f"{name}{C.ANNOTATION_SUFFIX}")     # its labelled segments
+    paths.append(subject.folder / f"{name}{C.PREDICTED_SUFFIX}")      # its labels made live
     paths.append(subject.folder / f"{name}{C.VIDEO_EXT}")
     return [p for p in paths if p.is_file()]
 

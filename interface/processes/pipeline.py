@@ -3,13 +3,21 @@ interface/processes/pipeline.py
 
 The work of the Live tab, in threads, so that the window only has to show the results:
 
-    camera --> model --> inverse kinematics --> results()
+    camera --> model --> inverse kinematics --> predict --> results()
                    \\--> recorder
 
-    Config    what to run: pose model, body model
-    Take      a recording: asked for with Pipeline.arm, then filled in by the threads
-    Result    the poses of one frame
-    Pipeline  starts and stops the threads of a camera
+    Config      what to run: pose model, body model
+    Prediction  which movement model labels the corrected poses, and how
+    Take        a recording: asked for with Pipeline.arm, then filled in by the threads
+    Result      the poses of one frame
+    Pipeline    starts and stops the threads of a camera
+
+The predict thread gives the corrected poses to a trained movement model, which runs in a
+process of its own (interface/processes/predict_process.py), on every Nth frame and on the
+last frames it sees back; the label is held between, and kept at least some frames
+(lib.learning.predict.Hold). Without a Prediction it only passes the results on. The labels of a
+take's frames are written beside it when it ends (lib.learning.predict.save_live); a Prediction
+given during a take counts from the end of that take.
 
 Outside a take only the newest frame counts: one that still waits when the next arrives is
 dropped. Frames of a take are all kept, in order, and wait up to constants.TAKE_QUEUE_MB;
@@ -33,6 +41,9 @@ import numpy as np
 import constants as C
 from lib.common.smoothing import Ema
 from lib.common.take_csv import TakeWriter
+from lib.common.worker import spawn
+from lib.learning import features
+from lib.learning.predict import Hold, save_live
 from lib.modeling.kinematics import Correction, PoseSolver
 from lib.modeling.models import PoseResult
 from lib.recordings.subjects import take_name
@@ -54,6 +65,14 @@ class Config:
     @property
     def can_correct(self) -> bool:
         return self.body_model is not None and self.model_key == C.CALIB_MODEL
+
+
+@dataclass(frozen=True)
+class Prediction:
+    folder: Path              # of the trained model
+    threshold: float | None   # None: the model's tuned ones
+    hold: int                 # frames a label is kept at least
+    every: int                # the model runs on every Nth frame
 
 
 @dataclass(eq=False)
@@ -79,6 +98,7 @@ class Packet:
     end: bool = False
     config: Config | None = None      # given by the model thread, kept from there on
     res: PoseResult | None = None
+    result: "Result | None" = None    # given by the ik thread
 
     @property
     def size(self) -> int:
@@ -94,6 +114,8 @@ class Result:
     corrected: PoseResult | None = None
     ik_text: str = ""         # for the status line
     end: bool = False         # no poses: the take is over
+    predicted: tuple | None = None    # label path of the movement model, held
+    predict_text: str = ""    # for the status line
 
 
 class Inbox:
@@ -183,10 +205,13 @@ class Pipeline:
         self._to_model = Inbox(max_bytes=C.TAKE_QUEUE_MB * 1e6)
         self._to_ik = Inbox(max_packets=C.STAGE_QUEUE_FRAMES)
         self._to_recorder = Inbox(max_packets=C.STAGE_QUEUE_FRAMES)
+        self._to_predict = Inbox(max_packets=C.STAGE_QUEUE_FRAMES)
+        self._prediction = None   # Prediction asked for, None: none
         self._threads = {name: threading.Thread(target=self._guard, args=(name, body),
                                                 name=f"pipeline {name}", daemon=True)
                          for name, body in (("camera", self._camera), ("model", self._model),
-                                            ("ik", self._ik), ("recorder", self._recorder))}
+                                            ("ik", self._ik), ("predict", self._predict),
+                                            ("recorder", self._recorder))}
 
     def start(self):
         for thread in self._threads.values():
@@ -197,7 +222,7 @@ class Pipeline:
         self._stopping.set()
         self._threads["camera"].join(C.CAMERA_STOP_S)
         self._to_model.close()        # already, unless the camera hangs
-        for name in ("model", "ik", "recorder"):
+        for name in ("model", "ik", "predict", "recorder"):
             self._threads[name].join()
 
     @property
@@ -208,6 +233,10 @@ class Pipeline:
     def configure(self, config: Config):
         """Use another configuration from the next frame on."""
         self._config = config
+
+    def set_prediction(self, prediction: Prediction | None):
+        """Label the movement with another model or none, from the next frame outside a take."""
+        self._prediction = prediction
 
     def arm(self, take: Take):
         """Start a take with the first frame at its deadline or after."""
@@ -234,8 +263,9 @@ class Pipeline:
     def events(self) -> list:
         """
         What happened since the last call: ("started", take), ("saved", take, error text),
-        ("failed_take", take, text), or ("camera" / "model" / "ik" / "recorder", text) when
-        that thread ended with an error.
+        ("failed_take", take, text), ("saved_predicted", take, path or None, error text), or
+        ("camera" / "model" / "ik" / "predict" / "recorder", text) when that thread ended with
+        an error.
         """
         with self._lock:
             out, self._events = self._events, []
@@ -262,6 +292,9 @@ class Pipeline:
                 self._to_recorder.close()
             elif name == "ik":
                 self._to_ik.close(discard=True)
+                self._to_predict.close()
+            elif name == "predict":
+                self._to_predict.close(discard=True)
             else:
                 self._to_recorder.close(discard=True)
 
@@ -346,10 +379,57 @@ class Pipeline:
                     except Exception as err:     # no corrected pose, nothing worse
                         solver = None
                         result.ik_text = f"   corrected: failed ({err})"
-            with self._lock:
-                self._results.append(result)
-                if not packet.end:
-                    self._newest = packet.image, result
+            packet.result = result
+            self._to_predict.put(packet, wait=True)
+
+    # ------------------------------------------------------------------
+    # Movement model: for overlay and the take's labels file
+    # ------------------------------------------------------------------
+    def _predict(self):
+        model = _Model()
+        prediction, take = None, None         # in use, and the take its labels are of
+        labels, ran = [], False               # of that take's frames; the model ran on one
+        try:
+            while (packet := self._to_predict.get()) is not None:
+                result = packet.result
+                if packet.end:
+                    if packet.take is take and take is not None:
+                        self._save_labels(take, prediction, labels, ran)
+                        take, labels, ran = None, [], False
+                else:
+                    if packet.take is not take:       # a take starts: its frames alone
+                        take, labels, ran = packet.take, [], False
+                        model.restart()
+                    if take is None and self._prediction != prediction:
+                        prediction = self._prediction
+                        model.use(prediction)
+                    model.generation(packet.config.generation)
+                    result.predicted, result.predict_text = model.step(result)
+                    if take is not None:
+                        labels.append(result.predicted)
+                        ran = ran or model.ready
+                with self._lock:
+                    self._results.append(result)
+                    if not packet.end:
+                        self._newest = packet.image, result
+        finally:
+            model.close()
+
+    def _save_labels(self, take, prediction, labels, ran):
+        """Write the labels of a take's frames beside it, if the model ran on any."""
+        if not ran or prediction is None:
+            return
+        if take.csv_path is None:
+            self._tell("saved_predicted", take, None, "the take has no files")
+            return
+        path = take.csv_path.with_name(take.csv_path.stem + C.PREDICTED_SUFFIX)
+        try:
+            save_live(path, prediction.folder.name, prediction.threshold, prediction.hold,
+                      prediction.every, labels[:take.frames] if take.frames else labels)
+        except OSError as err:
+            self._tell("saved_predicted", take, None, str(err) or type(err).__name__)
+            return
+        self._tell("saved_predicted", take, path, "")
 
     # ------------------------------------------------------------------
     # Recorder
@@ -393,6 +473,107 @@ class Pipeline:
             files.take.failed = True     # the camera gives it no more frames
         self._tell("saved", files.take, error)
         return None
+
+
+class _Model:
+    """
+    The movement model of the predict thread, in its own process: started when a Prediction
+    is given, its answers awaited without holding the frames up while it loads.
+    """
+
+    def __init__(self):
+        self.prediction = None
+        self.process = self.conn = None
+        self.ready = False        # loaded
+        self.failed = ""          # why it cannot be used
+        self.frames = 0           # how many frames it is given at once
+        self._buffer = deque()    # (state, world, t, valid) of the last frames
+        self._hold = None
+        self._count = 0           # frames since the start, for every
+        self._raw = None          # its last label, held between the frames it runs on
+        self._ms = None
+        self._generation = None
+
+    def use(self, prediction):
+        """Load another model, None for none."""
+        self.close()
+        self.prediction = prediction
+        if prediction is None:
+            return
+        try:
+            self.process, self.conn = spawn("interface.processes.predict_process:serve")
+            self.conn.send(("model", str(prediction.folder), prediction.threshold))
+        except OSError as err:
+            self.failed = f"cannot start: {err}"
+        self.restart()
+
+    def restart(self):
+        """No frames before this one count."""
+        self._buffer.clear()
+        self._hold = Hold(self.prediction.hold) if self.prediction is not None else None
+        self._count, self._raw = 0, None
+
+    def generation(self, generation):
+        """No frames of another person, pose model or size count."""
+        if generation != self._generation:
+            self._generation = generation
+            self.restart()
+
+    def step(self, result) -> tuple:
+        """(held label path or None, text for the status line) of a frame's Result."""
+        if self.prediction is None:
+            return None, ""
+        if not self.ready and not self.failed:
+            self._answer(block=False)
+        if self.failed:
+            return None, f"   predict: {self.failed}"
+        if not self.ready:
+            return None, "   predict: loading"
+        state, world, t, valid = features.from_poses([result.corrected], [result.t])
+        self._buffer.append((state[0], world[0], t[0], valid[0]))
+        while len(self._buffer) > self.frames:
+            self._buffer.popleft()
+        if self._count % self.prediction.every == 0:
+            if valid[0]:
+                arrays = [np.stack([row[i] for row in self._buffer]) for i in range(4)]
+                self.conn.send(("window", *arrays))
+                self._answer(block=True)
+            else:
+                self._raw = None
+        self._count += 1
+        held = self._hold.step(self._raw)
+        if self.failed:
+            return None, f"   predict: {self.failed}"
+        return held, f"   predict {self._ms:4.1f} ms" if self._ms is not None else ""
+
+    def _answer(self, block: bool):
+        """Take what the process says; block: wait for it."""
+        try:
+            if not block and not self.conn.poll():
+                return
+            kind, *about = self.conn.recv()
+        except (EOFError, OSError):
+            self.failed = "its process ended"
+            return
+        if kind == "ready":
+            frames, _levels = about
+            self.frames, self.ready = max(frames, C.LIVE_PREDICT_MIN_FRAMES), True
+        elif kind == "path":
+            path, self._ms = about
+            self._raw = tuple(path) if path is not None else None
+        else:
+            self.failed = about[0]
+
+    def close(self):
+        process, conn = self.process, self.conn
+        self.process = self.conn = None
+        self.prediction, self.ready, self.failed, self._ms = None, False, "", None
+        if process is not None:
+            conn.close()             # it ends when it notices
+            process.join(C.PLOT_STOP_S)
+            if process.is_alive():
+                process.terminate()
+                process.join()
 
 
 class _Files:

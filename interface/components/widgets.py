@@ -49,6 +49,19 @@ def show_image(label, bgr):
     return photo
 
 
+def fit_image(img, room_w: int, room_h: int, default=C.REPLAY_VIDEO_SIZE):
+    """img scaled, aspect kept, to fit room_w x room_h px (default while that is not known:
+    a widget not placed yet is 1 px)."""
+    if room_w <= 1 or room_h <= 1:
+        room_w, room_h = default
+    h, w = img.shape[:2]
+    scale = min(room_w / w, room_h / h)
+    if scale == 1:
+        return img
+    return cv2.resize(img, None, fx=scale, fy=scale,
+                      interpolation=cv2.INTER_AREA if scale < 1 else cv2.INTER_LINEAR)
+
+
 def free_colour(used) -> str:
     """The first palette colour that is least used."""
     used = list(used)

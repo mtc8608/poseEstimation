@@ -7,20 +7,29 @@ would.
 
     CausalConv1d  a 1D convolution padded on the past side only
     TCN           dilated causal convolutions with residuals; optionally a GRU after them
-    STGCN         graph convolutions over the 18 points, then causal convolutions per point
-    build         the network of a config (kind, sizes, inputs, labels)
+    STGCN         graph convolutions over the 18 points, the bones or both (two streams),
+                  then causal convolutions per node
+    build         the network of a config (kind, its settings, inputs, labels)
 
-Each returns, per frame, a logit per label (sigmoid: labels hold together, so a frame can have
-several) and a progress in 0..1 per label. torch is imported here, in lib/learning/train.py and
-in lib/learning/predict.py only.
+Each network is built from its kind's settings (lib/learning/net_config.py): depth, dilation,
+width, activation, normalisation, residuals, head; the GRU's; the graphs' adjacency and
+pooling. At the defaults they are the networks as first built, with the same weights' names,
+so older models load. Each returns, per frame, a logit per label (sigmoid: labels hold
+together, so a frame can have several) and a progress in 0..1 per label.
+
+Causality holds for every setting: convolutions are padded on the past side, layer
+normalisation is over the channels of each frame, attention pooling is over the nodes of each
+frame, the GRU runs forward only. Batch normalisation uses its running mean when predicting;
+while training, its statistics also cover the padding frames of short windows.
+
+torch is imported here, in lib/learning/train.py and in lib/learning/predict.py only.
 """
 
-import numpy as np
 import torch
 from torch import nn
 
 import constants as C
-from lib.learning import features
+from lib.learning import features, net_config
 
 
 class CausalConv1d(nn.Conv1d):
@@ -34,134 +43,264 @@ class CausalConv1d(nn.Conv1d):
         return super().forward(nn.functional.pad(x, (self.left, 0)))
 
 
-class _Block(nn.Module):
-    """Dilated causal convolution, ReLU, dropout, 1x1 convolution, plus what came in."""
+class _FrameNorm(nn.Module):
+    """Layer normalisation over the channels (dim 1) of each frame and node."""
 
-    def __init__(self, channels, kernel, dilation, dropout):
+    def __init__(self, channels):
         super().__init__()
-        self.conv = CausalConv1d(channels, channels, kernel, dilation)
-        self.mix = nn.Conv1d(channels, channels, 1)
-        self.drop = nn.Dropout(dropout)
+        self.ln = nn.LayerNorm(channels)
 
     def forward(self, x):
-        return x + self.mix(self.drop(torch.relu(self.conv(x))))
+        return self.ln(x.movedim(1, -1)).movedim(-1, 1)
+
+
+def _act(conv: dict) -> nn.Module:
+    name = conv["activation"]
+    if name == "leaky_relu":
+        return nn.LeakyReLU(conv["slope"])
+    return {"relu": nn.ReLU, "elu": nn.ELU, "gelu": nn.GELU}[name]()
+
+
+def _norms(conv: dict, channels: int, n: int, dims: int):
+    """n normalisations of a conv section's kind, None if it has none (or weight)."""
+    if conv["norm"] == "batch":
+        return nn.ModuleList((nn.BatchNorm1d if dims == 1 else nn.BatchNorm2d)(channels)
+                             for _ in range(n))
+    if conv["norm"] == "layer":
+        return nn.ModuleList(_FrameNorm(channels) for _ in range(n))
+    return None
+
+
+def _weighted(module: nn.Module, conv: dict) -> nn.Module:
+    if conv["norm"] == "weight":
+        return nn.utils.parametrizations.weight_norm(module)
+    return module
+
+
+class _Block(nn.Module):
+    """convs dilated causal convolutions (each normalised, activated, dropped), a 1x1
+    convolution, plus what came in (through a 1x1 convolution if the width changes)."""
+
+    def __init__(self, cin, cout, dilation, conv: dict):
+        super().__init__()
+        k = conv["kernel"]
+        self.conv = _weighted(CausalConv1d(cin, cout, k, dilation), conv)
+        if conv["convs"] > 1:
+            self.more = nn.ModuleList(_weighted(CausalConv1d(cout, cout, k, dilation), conv)
+                                      for _ in range(conv["convs"] - 1))
+        self.norm = _norms(conv, cout, conv["convs"], 1)
+        self.act = _act(conv)
+        self.mix = nn.Conv1d(cout, cout, 1)
+        self.drop = nn.Dropout(conv["dropout"])
+        self.residual = conv["residual"]
+        if self.residual and cin != cout:
+            self.res = nn.Conv1d(cin, cout, 1)
+
+    def forward(self, x):
+        h = x
+        for i, conv in enumerate([self.conv, *getattr(self, "more", ())]):
+            h = conv(h)
+            if self.norm is not None:
+                h = self.norm[i](h)
+            h = self.drop(self.act(h))
+        h = self.mix(h)
+        if self.residual:
+            h = h + (self.res(x) if hasattr(self, "res") else x)
+        return h
 
 
 class _Heads(nn.Module):
-    """Per frame, label logits and progress from (batch, channels, time)."""
+    """Per frame, label logits and progress from (batch, channels, time), after the head's
+    dense (1x1) layers if it has any."""
 
-    def __init__(self, channels, labels):
+    def __init__(self, channels, labels, head: dict):
         super().__init__()
+        if head["dense"]:
+            layers = []
+            for size in head["dense"]:
+                layers += [nn.Conv1d(channels, size, 1), nn.ReLU(), nn.Dropout(head["dropout"])]
+                channels = size
+            self.dense = nn.Sequential(*layers)
+        else:
+            self.dense = None
         self.labels = nn.Conv1d(channels, labels, 1)
         self.progress = nn.Conv1d(channels, labels, 1)
 
     def forward(self, h):
+        if self.dense is not None:
+            h = self.dense(h)
         return (self.labels(h).transpose(1, 2),
                 torch.sigmoid(self.progress(h)).transpose(1, 2))
 
 
 class TCN(nn.Module):
-    """x (batch, time, features) -> (logits, progress), each (batch, time, labels)."""
+    """x (batch, time, features) -> (logits, progress), each (batch, time, labels). net: the
+    settings of tcn or tcn_gru (with its "gru"); conv layers 0 leave the GRU alone."""
 
-    def __init__(self, inputs, labels, channels, layers, kernel, dropout, gru=False):
+    def __init__(self, inputs, labels, net: dict):
         super().__init__()
-        self.inp = nn.Conv1d(inputs, channels, 1)
-        self.blocks = nn.Sequential(*(_Block(channels, kernel, 2 ** l, dropout)
-                                      for l in range(layers)))
-        self.gru = nn.GRU(channels, channels, batch_first=True) if gru else None
-        self.heads = _Heads(channels, labels)
+        conv = net["conv"]
+        widths = net_config.widths(conv)
+        c = widths[0] if widths else conv["channels"]
+        self.inp = nn.Conv1d(inputs, c, 1)
+        blocks = []
+        for w, d in zip(widths, net_config.dilations(conv)):
+            blocks.append(_Block(c, w, d, conv))
+            c = w
+        self.blocks = nn.Sequential(*blocks)
+        gru = net.get("gru")
+        self.gru = None
+        if gru is not None:
+            self.gru = nn.GRU(c, gru["hidden"], num_layers=gru["layers"], batch_first=True,
+                              dropout=gru["dropout"] if gru["layers"] > 1 else 0.0)
+            self.skip_on = gru["skip"]
+            if self.skip_on and c != gru["hidden"]:
+                self.skip = nn.Conv1d(c, gru["hidden"], 1)
+            c = gru["hidden"]
+        self.heads = _Heads(c, labels, net["head"])
 
     def forward(self, x):
         h = self.blocks(self.inp(x.transpose(1, 2)))
         if self.gru is not None:
-            h = self.gru(h.transpose(1, 2))[0].transpose(1, 2)
+            g = self.gru(h.transpose(1, 2))[0].transpose(1, 2)
+            if self.skip_on:
+                g = g + (self.skip(h) if hasattr(self, "skip") else h)
+            h = g
         return self.heads(h)
 
 
-def partitions() -> np.ndarray:
-    """
-    (3, 18, 18) adjacency of the 18 points (C.POINT_EDGES), split as ST-GCN's spatial
-    configuration: each point itself, its neighbours nearer the hips, those farther; each
-    normalised by the number of neighbours.
-    """
-    n = features.N_POINTS
-    hops = np.full(n, np.inf)
-    hips = [C.POINT_NAMES.index("left_hip"), C.POINT_NAMES.index("right_hip")]
-    hops[hips] = 0
-    for _ in range(n):
-        for a, b in C.POINT_EDGES:
-            hops[a] = min(hops[a], hops[b] + 1)
-            hops[b] = min(hops[b], hops[a] + 1)
-    a = np.zeros((3, n, n))
-    a[0] = np.eye(n)
-    for i, j in C.POINT_EDGES:
-        for p, q in ((i, j), (j, i)):
-            a[1 if hops[q] < hops[p] else 2, p, q] = 1
-    degree = a.sum(axis=(0, 2))
-    return (a / np.maximum(degree, 1)[None, :, None]).astype(np.float32)
-
-
 class _GraphBlock(nn.Module):
-    """Graph convolution over the points (3 subsets, learnable edge weights), then a causal
-    temporal convolution per point, plus what came in."""
+    """Graph convolution over the nodes (the subsets of the graph's adjacency, with learnable
+    edge weights and an adaptive adjacency if set), then convs causal temporal convolutions
+    per node, plus what came in."""
 
-    def __init__(self, cin, cout, kernel, dilation, dropout):
+    def __init__(self, cin, cout, dilation, conv: dict, graph: dict, g):
         super().__init__()
-        self.register_buffer("a", torch.from_numpy(partitions()))
-        self.edge = nn.Parameter(torch.ones_like(self.a))
-        self.spatial = nn.Conv2d(cin, cout * 3, 1)
-        self.left = (kernel - 1) * dilation
-        self.temporal = nn.Conv2d(cout, cout, (kernel, 1), dilation=(dilation, 1))
-        self.drop = nn.Dropout(dropout)
-        self.res = nn.Identity() if cin == cout else nn.Conv2d(cin, cout, 1)
+        a = g.adjacency(graph["partition"])
+        self.register_buffer("a", torch.from_numpy(a))
+        self.k = a.shape[0]
+        if graph["edges"]:
+            self.edge = nn.Parameter(torch.ones_like(self.a))
+        if graph["adaptive"]:
+            self.adaptive = nn.Parameter(torch.zeros_like(self.a))
+        self.spatial = _weighted(nn.Conv2d(cin, cout * self.k, 1), conv)
+        k = conv["kernel"]
+        self.left = (k - 1) * dilation
+        self.temporal = _weighted(nn.Conv2d(cout, cout, (k, 1), dilation=(dilation, 1)), conv)
+        if conv["convs"] > 1:
+            self.more = nn.ModuleList(
+                _weighted(nn.Conv2d(cout, cout, (k, 1), dilation=(dilation, 1)), conv)
+                for _ in range(conv["convs"] - 1))
+        self.norm = _norms(conv, cout, conv["convs"], 2)
+        self.act = _act(conv)
+        self.drop = nn.Dropout(conv["dropout"])
+        self.residual = conv["residual"]
+        if self.residual:
+            self.res = nn.Identity() if cin == cout else nn.Conv2d(cin, cout, 1)
         self.cout = cout
 
-    def forward(self, x):                       # (batch, channels, time, points)
+    def forward(self, x):                       # (batch, channels, time, nodes)
         b, _, t, v = x.shape
-        h = self.spatial(x).view(b, 3, self.cout, t, v)
-        h = torch.einsum("bkctv,kwv->bctw", h, self.a * self.edge)   # point w from its row
-        h = torch.relu(h)
-        h = self.temporal(nn.functional.pad(h, (0, 0, self.left, 0)))
-        return torch.relu(self.drop(h) + self.res(x))
+        a = self.a * self.edge if hasattr(self, "edge") else self.a
+        if hasattr(self, "adaptive"):
+            a = a + self.adaptive
+        h = self.spatial(x).view(b, self.k, self.cout, t, v)
+        h = self.act(torch.einsum("bkctv,kwv->bctw", h, a))   # node w from its row
+        convs = [self.temporal, *getattr(self, "more", ())]
+        for i, conv in enumerate(convs):
+            h = conv(nn.functional.pad(h, (0, 0, self.left, 0)))
+            if self.norm is not None:
+                h = self.norm[i](h)
+            if i < len(convs) - 1:
+                h = self.act(h)
+            h = self.drop(h)
+        if self.residual:
+            h = h + self.res(x)
+        return self.act(h)
 
 
-class STGCN(nn.Module):
-    """x (batch, time, 18 * 6) of node_features -> (logits, progress) per frame."""
+class _Stream(nn.Module):
+    """The graph blocks of one graph of features.GRAPHS; (batch, time, nodes * cin) ->
+    (batch, channels, time), pooled over the nodes (mean, max or attention)."""
 
-    def __init__(self, labels, channels, layers, kernel, dropout):
+    def __init__(self, graph, cin, settings: dict, pooling: str):
         super().__init__()
-        cin = 6
+        g = features.GRAPHS[graph]
+        conv = settings["conv"]
+        self.nodes, self.cin = g.nodes, cin
         self.blocks = nn.ModuleList()
-        for l in range(layers):
-            self.blocks.append(_GraphBlock(cin, channels, kernel, 2 ** l, dropout))
-            cin = channels
-        self.heads = _Heads(channels, labels)
+        for w, d in zip(net_config.widths(conv), net_config.dilations(conv)):
+            self.blocks.append(_GraphBlock(cin, w, d, conv, settings["graph"], g))
+            cin = w
+        self.channels = cin
+        self.pooling = pooling
+        if pooling == "attention":
+            self.score = nn.Conv2d(cin, 1, 1)
 
     def forward(self, x):
         b, t, _ = x.shape
-        h = x.view(b, t, features.N_POINTS, 6).permute(0, 3, 1, 2)
+        h = x.reshape(b, t, self.nodes, self.cin).permute(0, 3, 1, 2)
         for block in self.blocks:
             h = block(h)
-        return self.heads(h.mean(dim=3))
+        if self.pooling == "max":
+            return h.amax(dim=3)
+        if self.pooling == "attention":
+            return (h * torch.softmax(self.score(h), dim=3)).sum(dim=3)
+        return h.mean(dim=3)
+
+
+class STGCN(nn.Module):
+    """
+    x (batch, time, features) of the graphs of streams (C.MODEL_GRAPH_STREAMS), their
+    graph_features flattened and joined in that order -> (logits, progress) per frame. net:
+    the settings of gcn, bone_gcn (conv, graph) or gcn_2s (per stream); with two streams,
+    their pooled features are joined (concatenated, or summed after a 1x1 convolution to the
+    wider one's channels) before the heads.
+    """
+
+    def __init__(self, streams, groups, labels, net: dict):
+        super().__init__()
+        self.streams = nn.ModuleList(
+            _Stream(g, features.node_size(g, groups),
+                    net["streams"][g] if "streams" in net else net, net["pooling"])
+            for g in streams)
+        self.sizes = [s.nodes * s.cin for s in self.streams]
+        widths = [s.channels for s in self.streams]
+        self.fusion = net.get("fusion", "concat")
+        if self.fusion == "sum":
+            c = max(widths)
+            self.proj = nn.ModuleList(nn.Identity() if w == c else nn.Conv1d(w, c, 1)
+                                      for w in widths)
+        else:
+            c = sum(widths)
+        self.heads = _Heads(c, labels, net["head"])
+
+    def forward(self, x):
+        parts = [s(p) for s, p in zip(self.streams, torch.split(x, self.sizes, dim=-1))]
+        if self.fusion == "sum":
+            return self.heads(sum(p(h) for p, h in zip(self.proj, parts)))
+        return self.heads(torch.cat(parts, dim=1))
 
 
 def inputs_of(config: dict) -> int:
     """Features per frame the network of config takes."""
-    if config["kind"] == "gcn":
-        return features.N_POINTS * 6
+    streams = C.MODEL_GRAPH_STREAMS.get(config["kind"])
+    if streams:
+        return sum(features.GRAPHS[g].nodes * features.node_size(g, config["inputs"])
+                   for g in streams)
     return features.size(config["inputs"])
 
 
 def build(config: dict) -> nn.Module:
-    """The untrained network of a config: kind, channels, layers, kernel, dropout, inputs, nodes."""
+    """The untrained network of a config: kind, its settings (net_config.net_of), inputs, nodes."""
     labels = len(config["nodes"])
-    if config["kind"] == "gcn":
-        return STGCN(labels, config["channels"], config["layers"], config["kernel"],
-                     config["dropout"])
-    return TCN(inputs_of(config), labels, config["channels"], config["layers"],
-               config["kernel"], config["dropout"], gru=config["kind"] == "tcn_gru")
+    net = net_config.net_of(config)
+    streams = C.MODEL_GRAPH_STREAMS.get(config["kind"])
+    if streams:
+        return STGCN(streams, config["inputs"], labels, net)
+    return TCN(inputs_of(config), labels, net)
 
 
 def receptive_frames(config: dict) -> int:
     """How many frames back, the present one included, the convolutions see."""
-    return 1 + (config["kernel"] - 1) * (2 ** config["layers"] - 1)
+    return net_config.reach(config["kind"], net_config.net_of(config))

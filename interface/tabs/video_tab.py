@@ -18,13 +18,12 @@ import tkinter as tk
 from pathlib import Path
 from tkinter import filedialog
 
-import cv2
 import numpy as np
 
 import constants as C
 from interface.components.file_tree import with_tree
 from interface.components.playback_card import PlaybackCard
-from interface.components.widgets import ProgressWindow, show_image, video_types
+from interface.components.widgets import ProgressWindow, fit_image, show_image, video_types
 
 
 class Timeline:
@@ -494,13 +493,7 @@ class VideoTab:
             return
         self.index = index
         self._draw(img, index)
-        room_w, room_h = self.video_box.winfo_width(), self.video_box.winfo_height()
-        if room_w <= 1 or room_h <= 1:          # not placed yet
-            room_w, room_h = C.REPLAY_VIDEO_SIZE
-        scale = min(room_w / take.w, room_h / take.h)
-        if scale != 1:
-            img = cv2.resize(img, None, fx=scale, fy=scale,
-                             interpolation=cv2.INTER_AREA if scale < 1 else cv2.INTER_LINEAR)
+        img = fit_image(img, self.video_box.winfo_width(), self.video_box.winfo_height())
         self._draw_text(img)
         self._photo = show_image(self.video, img)
         self.timeline.set_cursor(index)

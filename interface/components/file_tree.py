@@ -6,7 +6,8 @@ disk in constants.RECORDINGS_DIR. It only reads them.
 
 with_tree places it beside the rest of a tab.
 
-A click shows what a video is (lib.recordings.replay.describe) below the tree; a double click or
+A click shows what a video is (lib.recordings.replay.describe) below the tree, unless facts is
+False; a double click or
 Enter opens it, and folds or unfolds a folder. With multiple (Dataset tab), several rows,
 videos and folders, can be selected; selected() gives them. The disk is read by reload() and by the
 Refresh button, not by itself.
@@ -21,14 +22,14 @@ import constants as C
 from lib.recordings.replay import describe
 
 
-def with_tree(parent, on_open, on_other, on_problem, multiple=False):
+def with_tree(parent, on_open, on_other, on_problem, multiple=False, facts=True):
     """
     (FileTree, frame) side by side in parent, with a divider between them: the tree on the
     left, of a fixed width, the frame taking the rest. The arguments are those of FileTree.
     """
     panes = tk.PanedWindow(parent, orient=tk.HORIZONTAL, sashwidth=C.UI_PADDING)
     panes.pack(side=tk.TOP, fill=tk.BOTH, expand=True)
-    files = FileTree(panes, on_open, on_other, on_problem, multiple)
+    files = FileTree(panes, on_open, on_other, on_problem, multiple, facts)
     main = tk.Frame(panes)
     panes.add(files.frame, width=C.REPLAY_TREE_WIDTH_PX, stretch="never")
     panes.add(main, stretch="always")
@@ -40,10 +41,11 @@ class FileTree:
     on_open(path) is called with a video that is to be opened, on_other() by the button for
     videos that are not in the tree, on_problem(text) when a folder cannot be read. Optional:
     on_open None, a double click only folds; on_other None, there is no such button;
-    multiple, more than one row can be selected.
+    multiple, more than one row can be selected; facts False, nothing is shown below the tree
+    (Dataset tab, which has its list of datasets there).
     """
 
-    def __init__(self, parent, on_open, on_other, on_problem, multiple=False):
+    def __init__(self, parent, on_open, on_other, on_problem, multiple=False, facts=True):
         self.on_open, self.on_problem = on_open, on_problem
         pad = C.UI_PADDING
         self.frame = tk.Frame(parent)
@@ -56,7 +58,8 @@ class FileTree:
         # Of a fixed height, so that the tree does not jump; more lines are scrolled.
         self.facts = tk.Text(self.frame, height=C.REPLAY_FACTS_ROWS, width=1, wrap=tk.WORD,
                              font="TkDefaultFont", relief=tk.FLAT, state=tk.DISABLED)
-        self.facts.pack(side=tk.BOTTOM, fill=tk.X, padx=pad, pady=(pad, 0))
+        if facts:
+            self.facts.pack(side=tk.BOTTOM, fill=tk.X, padx=pad, pady=(pad, 0))
         table = tk.Frame(self.frame)
         table.pack(side=tk.TOP, fill=tk.BOTH, expand=True, padx=(pad, 0), pady=(pad, 0))
         table.columnconfigure(0, weight=1)

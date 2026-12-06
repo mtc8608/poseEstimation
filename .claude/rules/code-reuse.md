@@ -17,7 +17,9 @@ expressed by parameterising something already here.
 - **Individuals**: `lib/recordings/subjects.py` (fields, checks, files); their UI is
   `interface/tabs/subjects_tab.py`.
 - **Windows, lists and forms**: `interface/components/widgets.py` (`Modal`, `ProgressWindow`,
-  `ScrollArea`, `RowList`, `ViewCard`, `TakeForm`, `radio_row`, `show_image`, `video_types`, `check_form`, `mark`).
+  `ScrollArea`, `RowList`, `ViewCard`, `TakeForm`, `radio_row`, `show_image`, `fit_image` (a frame scaled to its room, Live and
+  `VideoTab`), `video_types`, `check_form`, `mark`). The Predict and Overlay cards of Replay and Live: `interface/components/predict_card.py`
+  and `interface/components/overlay_card.py` (with `predicted_lines`).
 - **Tree of folders and videos** (Replay, Population, Dataset): `interface/components/file_tree.py`, placed
   beside a tab by `with_tree`; options: no open, no "Other file...", several rows (`selected()`). It only reads, the rest is the tab's.
 - **Number checks and JSON files**: `lib/common/values.py`; it must not import `constants`.
@@ -54,7 +56,8 @@ expressed by parameterising something already here.
   `interface/processes/pipeline.py` (no other threads, locks only there); long jobs of the other tabs run
   in the process of `lib/common/worker.py` (`Worker.run`, a generator for `ProgressWindow`); it may
   start `Helpers`, which it must stop, for the parallel parts (the fit does).
-  These two, the helpers and `serve` in `interface/processes/plot_process.py` are the only loops outside the UI.
+  These two, the helpers and `serve` in `interface/processes/plot_process.py`, `interface/processes/results_process.py` and
+  `interface/processes/predict_process.py` (Live's movement model, started by the pipeline's predict thread) are the only loops outside the UI.
   Processes are spawned, through `lib.common.worker.spawn`; what they run must not import Tk.
   Frames in the pipeline are never written to.
 - **Writing videos**: `lib.recordings.video.write`; `convert` (copies) and the saved videos of plots use it.
@@ -66,10 +69,17 @@ expressed by parameterising something already here.
   `vary_movement`, a kind of noise a field there and an entry in `C.GENERATED_VARIATIONS`. Its sex and noise
   boxes are the `GenerationCard` (`interface/components/generation_card.py`) of the Population and Dataset tabs.
 - **Datasets** of generated subjects: `lib/recordings/dataset.py` (`build`, a job of the worker), its UI
-  `interface/tabs/dataset_tab.py`; a take's corrected poses without its video: `lib.recordings.replay.read_movement`.
-- **Movement models**: `lib/learning/` (`features`, `networks`, `metrics`, `train`, `predict`), the only place that
-  imports torch, and only inside the jobs of the worker; their UI is `interface/tabs/train_tab.py` (also where both are deleted, `train.delete`), their predictions
-  the Predict card and timeline lanes of `interface/tabs/replay_tab.py`. Training and predicting share `features.py`.
+  `interface/tabs/dataset_tab.py`, whose Datasets list under the tree holds those written (`train.datasets`); a click
+  loads one's takes (`dataset.take_video`) and settings into the cards, Delete deletes it (`train.delete`); a take's corrected poses without its video: `lib.recordings.replay.read_movement`.
+- **Movement models**: `lib/learning/` (`features`, `net_config`, `networks`, `metrics`, `train`, `predict`, `results`), the only place that
+  imports torch, and only inside the jobs of the worker or Live's predictor process (`predict.Predictor`); their UI is `interface/tabs/train_tab.py` (also where both are deleted, `train.delete`), their predictions
+  the Predict card and timeline lanes of `interface/tabs/replay_tab.py`, and live the predict thread of the pipeline with Live's
+  Predict card (a held label every Nth frame, over the last frames the network sees; `predict.Hold`). Training and predicting share `features.py`; Replay and the
+  results decode a frame's label path alike, by `metrics.decode`. scikit-learn is imported inside the functions of `metrics`. A trained
+  model's results are its Results window (`interface/components/results_window.py`, one per model, `open_results`), whose pages
+  `interface/processes/results_process.py` draws in a process of its own. A network's settings: a default in
+  `C.MODEL_NET_DEFAULTS`, a field in `net_config.PAGES` (its tab on the Train tab and its check follow) and its use in
+  `networks.py`; at the defaults the networks keep their weights' names, so older models load.
 - **Regression script** of the pose correction: `tools/regression.py`, run from the command line; outside the app, it only
   reads recordings. A change of the correction, the model or the fit is compared with its baseline.
 - **Import of videos, and of clips**: `lib/recordings/importing.py`.

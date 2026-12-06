@@ -6,17 +6,18 @@ model, and below it eight tabs. Live:
 
     +-----------------------------------------------------------+
     |  [Settings]  [MediaPipe v]                                |  bar
-    +-----------------------------------------------------------+
-    |  [Capture]  View: [x] Show skeleton   P001                |  controls
-    |                   [ ] Show corrected                      |
-    |                   [Plots]                                 |
-    +------------------------------+----------------------------+
-    |                              |                            |
-    |  live video                  |                            |
-    |                              |                            |
-    +------------------------------+----------------------------+
-    |  fps, delay, inference time, recording time, file name    |  status
-    +-----------------------------------------------------------+
+    +---------------------------------------------------+-------------------+
+    |                                                   | [Capture]         |  controls
+    |                                                   | View              |
+    |  live video, as large as the window lets it be    |  [x] Show skeleton|
+    |                                                   |  [ ] Show correct.|
+    |                                                   |  [Plots]          |
+    |                                                   | Individual [P001v]|
+    |                                                   | Predict   ...     |
+    |                                                   | Overlay   ...     |
+    +---------------------------------------------------+-------------------+
+    |  fps, delay, inference time, recording time, file name                |  status
+    +-----------------------------------------------------------------------+
 
 Replay: plays a video file back and forth, see interface/tabs/replay_tab.py.
 Population: plays a take as Replay does, and beside it a generated subject that makes the
@@ -85,6 +86,26 @@ What each control does
                          files keep the raw pose. The active individual's model
                          is used. Red and disabled without an accepted model,
                          grey with the 2D models; the status line says why.
+    Individual           whose body model corrects the pose: the individual
+                         selected on the Individuals tab, which this box
+                         selects too; "(none)" for nobody. Greyed out with the
+                         pose model's box.
+    Predict              a trained movement model (Train tab) labels the
+                         corrected poses while On is ticked, on every Nth frame
+                         (Every), in a process of its own (interface/processes/
+                         pipeline.py); the card is a PredictCard
+                         (interface/components/predict_card.py), its values kept
+                         in settings.json. On is greyed out without a corrected
+                         pose, torch or a trained model. During a take the
+                         labels of its frames are written beside it
+                         (<stem> + constants.PREDICTED_SUFFIX), also when its
+                         labels are not shown.
+    Overlay              what is written on the video: the predicted label per
+                         level, the body angle, and the text height; the same
+                         ticks as Replay's Overlay card
+                         (interface/components/overlay_card.py).
+    (video)              fills the room the window leaves it, scaled with the
+                         aspect kept; text is written at the size it is shown.
 
 Signals and plots
     A signal (lib/ui/signals.py) is a point's x, y, z or speed, the angle at a joint, or
@@ -141,21 +162,24 @@ from lib.modeling import kinematics
 from lib.modeling.models import load_model
 from lib.recordings import subjects
 from lib.ui import layouts
-from interface.processes.pipeline import Config, Pipeline, Take
+from interface.processes.pipeline import Config, Pipeline, Prediction, Take
 from lib.common.camera import open_camera
 from lib.common.drawing import draw_poses, put_label
 from lib.common.smoothing import Ema
 from lib.common.worker import Worker
+from lib.learning import train
 from interface.tabs.annotate_tab import AnnotateTab
 from interface.tabs.cut_tab import CutTab
 from interface.tabs.dataset_tab import DatasetTab
+from interface.components.overlay_card import OverlayCard, predicted_lines
 from interface.components.playback import PlotWindow
+from interface.components.predict_card import PredictCard
 from interface.tabs.population_tab import PopulationTab
 from interface.tabs.replay_tab import ReplayTab
 from interface.components.settings_window import SettingsWindow
 from interface.tabs.subjects_tab import CapturePrompt, SubjectsTab
 from interface.tabs.train_tab import TrainTab
-from interface.components.widgets import ViewCard, show_image
+from interface.components.widgets import ViewCard, fit_image, show_image
 
 
 class PoseApp:
@@ -191,6 +215,8 @@ class PoseApp:
         self.rec_subject = None     # Subject chosen in the Capture prompt
         self.rec_kind = next(iter(C.TAKE_KINDS))    # kind of take chosen there
         self.plot_take = None       # take the plots started anew for
+        self.predict_note = ""      # what became of the take's labels file, until it is saved
+        self.prediction = None      # Prediction of the Predict card, None: not On or wrong
 
         # True after a take ends with the plots window open: it keeps showing that take
         # and takes no new samples until Capture is pressed again.
@@ -222,6 +248,7 @@ class PoseApp:
         self._photo = None
 
         self._build_widgets()
+        self._prediction_changed(store=False)  # the Predict card as it was stored
         # Closing the window with the title-bar X goes through _on_close so the
         # camera is released and the CSV is flushed.
         self.root.protocol("WM_DELETE_WINDOW", self._on_close)
@@ -253,13 +280,13 @@ class PoseApp:
         self.live = tk.Frame(self.notebook)
         self.notebook.add(self.live, text="Live")
 
-        # Top row: buttons and checkboxes.
+        # A column right of the video, whose 4:3 picture leaves room beside it: buttons
+        # and cards, one below the other. Packed after the status lines.
         controls = tk.Frame(self.live)
-        controls.pack(side=tk.TOP, fill=tk.X, padx=pad, pady=pad)
 
         self.btn_capture = tk.Button(controls, text="Capture", width=14,
                                      command=self.toggle_capture)
-        self.btn_capture.pack(side=tk.LEFT, padx=pad)
+        self.btn_capture.pack(side=tk.TOP, anchor="w", pady=(0, pad))
 
         self.plot = PlotWindow(self.root, self._feed_plots, self._plots_closed, self.layouts,
                                lambda value: self._layouts_changed(self.plot, value),
@@ -271,27 +298,42 @@ class PoseApp:
             self.layouts, lambda value: self._layouts_changed(self.plot_generated, value),
             lambda: self.population.save_generated_video())
         self.view = ViewCard(controls, self.plot.open)
-        self.view.frame.pack(side=tk.LEFT, padx=pad)
+        self.view.frame.pack(side=tk.TOP, fill=tk.X, pady=(0, pad))
         self.grey = self.view.chk_corrected.cget("disabledforeground")
-        self.active_label = tk.Label(controls, text="")
-        self.active_label.pack(side=tk.LEFT, padx=pad)
+        person = tk.LabelFrame(controls, text="Individual", padx=pad, pady=pad)
+        person.pack(side=tk.TOP, fill=tk.X, pady=(0, pad))
+        self.subject_box = ttk.Combobox(person, state="readonly", width=16)
+        self.subject_box.bind("<<ComboboxSelected>>", self._subject_chosen)
+        self.subject_box.pack(side=tk.TOP, anchor="w")
+        self.predict_card = PredictCard(controls, live=True, start=settings.live_predict(),
+                                        on_change=self._prediction_changed)
+        self.predict_card.frame.pack(side=tk.TOP, fill=tk.X, pady=(0, pad))
+        self.live_overlay = OverlayCard(controls, C.LIVE_OVERLAYS, settings.overlay(),
+                                        self._save_overlay, self._save_correction,
+                                        lambda text: self.status_rec.config(text=text),
+                                        lambda: None)
+        self.live_overlay.frame.pack(side=tk.TOP, fill=tk.X)
 
-        # Middle row: live video.
-        middle = tk.Frame(self.live)
-        middle.pack(side=tk.TOP, fill=tk.X, padx=pad, pady=pad)
-
-        # A Label can display an image; we replace its image on every frame.
-        # Placeholder text shows while the camera is off.
-        self.video = tk.Label(middle, text="Camera off", bg="black", fg="white",
-                              width=80, height=24)
-        self.video.pack(side=tk.LEFT, anchor="n")
-
-        # Bottom: two status lines, performance and recording.
-        self.status_perf = tk.Label(self.live, text="", anchor="w", font=("monospace", 10))
-        self.status_perf.pack(side=tk.TOP, fill=tk.X, padx=pad)
+        # Bottom, packed before the video so that it keeps its room: two status lines,
+        # performance and recording.
         self.status_rec = tk.Label(self.live, text="Not recording", anchor="w",
                                    font=("monospace", 10))
-        self.status_rec.pack(side=tk.TOP, fill=tk.X, padx=pad, pady=(0, pad))
+        self.status_rec.pack(side=tk.BOTTOM, fill=tk.X, padx=pad, pady=(0, pad))
+        self.status_perf = tk.Label(self.live, text="", anchor="w", font=("monospace", 10))
+        self.status_perf.pack(side=tk.BOTTOM, fill=tk.X, padx=pad)
+        controls.pack(side=tk.RIGHT, fill=tk.Y, padx=pad, pady=pad)
+
+        # Middle: the live video, in all the room left. Its frame never takes the image's
+        # size, so the window decides it; each frame is scaled to it (_show_frame).
+        w, h = C.REPLAY_VIDEO_SIZE
+        self.video_box = tk.Frame(self.live, bg="black", width=w, height=h)
+        self.video_box.pack_propagate(False)
+        self.video_box.pack(side=tk.TOP, fill=tk.BOTH, expand=True, padx=pad, pady=pad)
+        # A Label can display an image; we replace its image on every frame.
+        # Placeholder text shows while the camera is off.
+        self.video = tk.Label(self.video_box, text="Camera off", bg="black", fg="white",
+                              borderwidth=0, highlightthickness=0, padx=0, pady=0)
+        self.video.pack(fill=tk.BOTH, expand=True)
 
         self.replay = ReplayTab(self.notebook, self._replay_context, self._signals_changed,
                                 settings.plot_signals(), self.worker, self._save_correction,
@@ -316,7 +358,7 @@ class PoseApp:
         self.notebook.insert(self.subjects_tab.frame, self.annotate.frame, text="Annotate")
         self.current_tab = self.notebook.select()
         self.notebook.bind("<<NotebookTabChanged>>", self._on_tab_changed)
-        self._sync_buttons()
+        self._active_changed()       # it first reported before the tab was there
 
     # ------------------------------------------------------------------
     # Button handlers
@@ -341,13 +383,18 @@ class PoseApp:
             off = locked and tab != self.notebook.select()
             self.notebook.tab(tab, state=tk.DISABLED if off else tk.NORMAL)
         self.replay.lock(self.settings_open)
-        # A take holds one model.
+        self.live_overlay.lock(self.settings_open)
+        # A take holds one model, and one person.
         self.model_box.config(state=tk.DISABLED if locked else "readonly")
+        self.subject_box.config(state=tk.DISABLED if locked else "readonly")
         self._find_body_model()
         # Red without a usable model, grey when only the pose model is in the way.
         self.view.chk_corrected.config(
             state=tk.NORMAL if self._can_correct else tk.DISABLED,
             disabledforeground=self.grey if self.body_model is not None else "red")
+        self.predict_card.set_state(not locked and self._can_correct and train.torch_found()
+                                    and self.predict_card.folder() is not None)
+        self._push_prediction()
 
     def _load_layouts(self):
         """The layouts of the plots; at the first start there are none yet."""
@@ -393,14 +440,40 @@ class PoseApp:
             self.replay.say(self.save_note.strip())
             self.population.say(self.save_note.strip())
 
-    @staticmethod
-    def _save_overlay(ticks) -> str:
-        """Store the ticks of Replay's Overlay card; a text if that failed."""
+    def _save_overlay(self, ticks) -> str:
+        """Store the ticks of an Overlay card, which both show; a text if that failed."""
         try:
             settings.save_overlay(ticks)
         except (OSError, ValueError) as err:
             return f"Could not save the overlay ticks: {err}"
+        self._show_overlay()
         return ""
+
+    def _show_overlay(self):
+        """Both Overlay cards show the stored ticks and text height."""
+        self.live_overlay.show(settings.overlay())
+        self.replay.overlay.show(settings.overlay())
+        self.replay.refresh()
+
+    def _prediction_changed(self, store: bool = True):
+        """The Predict card changed: store it, and give the threads what it asks for."""
+        if store:
+            try:
+                settings.save_live_predict(self.predict_card.state())
+            except (OSError, ValueError) as err:
+                self.status_rec.config(text=f"Could not save the Predict card: {err}")
+        card, self.prediction = self.predict_card, None
+        if card.on.get() and card.folder() is not None:
+            values = card.values(lambda text: self.status_rec.config(text=text))
+            if values is not None:
+                self.prediction = Prediction(card.folder(), values["threshold"],
+                                             values["hold"], values["every"])
+        self._sync_buttons()
+
+    def _push_prediction(self):
+        """The threads label the movement only with a corrected pose."""
+        if self.pipeline is not None:
+            self.pipeline.set_prediction(self.prediction if self._can_correct else None)
 
     def _keep_signals(self, selection):
         try:
@@ -517,10 +590,19 @@ class PoseApp:
             self._clear_plots(time.perf_counter())
 
     def _active_changed(self):
-        active = self.subjects_tab.active if self.subjects_tab is not None else None
-        self.active_label.config(text=active.label if active else "No individual selected")
-        if self.subjects_tab is not None:
-            self._sync_buttons()
+        """The active individual, or the list of them, changed: the box shows it."""
+        if self.subjects_tab is None:
+            return
+        people, active = self.subjects_tab.people, self.subjects_tab.active
+        self.subject_box.config(values=[C.NO_SUBJECT_TEXT] + [p.label for p in people])
+        self.subject_box.current(0 if active is None
+                                 else 1 + [p.id for p in people].index(active.id))
+        self._sync_buttons()
+
+    def _subject_chosen(self, _event=None):
+        """An individual was picked in the box: make it the active one."""
+        index, people = self.subject_box.current(), self.subjects_tab.people
+        self.subjects_tab.select(people[index - 1].id if index > 0 else None)
 
     def _play_take(self, path: Path):
         """Open a take on the Replay tab."""
@@ -571,6 +653,7 @@ class PoseApp:
             self.population.files.reload()
         elif new == str(self.dataset.frame):
             self.dataset.files.reload()
+            self.dataset.reload()
         elif new == str(self.train.frame):
             self.train.reload()
         elif new == str(self.subjects_tab.frame):
@@ -601,6 +684,7 @@ class PoseApp:
         self.t_prev = None
         self.shown_s.value = self.delay_ms.value = None
         self.pipeline = Pipeline(cap, self.config, self.t_app_start)
+        self._push_prediction()
         self.pipeline.start()
         self.plot_frozen = False
         self._clear_plots(time.perf_counter())
@@ -691,6 +775,7 @@ class PoseApp:
 
     def _settings_applied(self):
         """Values that count at once have changed."""
+        self._show_overlay()                     # the text height may have
         self.plot.settings_changed()
         self.plot_generated.settings_changed()
         self._configure()
@@ -704,6 +789,7 @@ class PoseApp:
         self.take = Take(self.rec_subject.folder, self.rec_kind,
                          time.perf_counter() + C.COUNTDOWN_S)
         self.take_state, self.take_saved, self.take_ended = "countdown", None, False
+        self.predict_note = ""
         # Back to the live rolling plot while counting down.
         if self.plot_frozen:
             self.plot_frozen = False
@@ -787,8 +873,20 @@ class PoseApp:
             elif kind == "saved":
                 take, error = about
                 self.take_saved = self._saved_text(take, error)
+                if take is self.take:
+                    self.take_saved += self.predict_note
                 if error:            # no more of it will come
                     self._finish_take(self.take_saved)
+            elif kind == "saved_predicted":
+                take, path, error = about
+                note = (f" + {path.name}" if path is not None
+                        else f"   labels not saved: {error}")
+                if take is not self.take:            # its text is shown already
+                    self.status_rec.config(text=self.status_rec.cget("text") + note)
+                elif self.take_saved is None:
+                    self.predict_note = note
+                else:
+                    self.take_saved += note
             elif kind == "failed_take":
                 self._finish_take(about[1], freeze=False)
             else:
@@ -841,7 +939,7 @@ class PoseApp:
                  f"shown {shown_fps:4.1f} fps   "
                  f"delay {self.delay_ms.value:4.0f} ms   dropped {self.pipeline.skipped}   "
                  f"{C.POSE_MODELS[config.model_key]} {infer_ms:5.1f} ms"
-                 f"{'' if res.found else ' (no pose)'}{ik_text}")
+                 f"{'' if res.found else ' (no pose)'}{ik_text}{result.predict_text}")
         if self.take_state in ("recording", "saving"):
             elapsed = min(now - take.t_start, C.CAPTURE_DURATION_S)
             lost = f"   {take.lost} LOST" if take.lost else ""
@@ -852,7 +950,8 @@ class PoseApp:
                       f"{take.frames} frames{lost}   -> {name}{self.save_note}"))
 
     def _compose(self, frame, result):
-        """The image to display. Drawn on a copy: the original is recorded."""
+        """The image to display, at the size of its room. Drawn on a copy: the original is
+        recorded."""
         img = frame.copy()
         draw_poses(img, result.res, result.corrected, self.view.show_skeleton.get(),
                    self.view.show_corrected.get())
@@ -860,9 +959,16 @@ class PoseApp:
         # (text stays readable).
         if C.UI_MIRROR:
             img = cv2.flip(img, 1)
+        img = fit_image(img, self.video_box.winfo_width(), self.video_box.winfo_height())
         if self.view.show_skeleton.get():
             put_label(img, [C.POSE_MODELS[result.config.model_key]])
-        put_label(img, kinematics.yaw_lines(result.res, result.corrected), right=True)
+        if self.live_overlay.on("orientation"):
+            put_label(img, kinematics.yaw_lines(result.res, result.corrected), right=True)
+        if self.live_overlay.on("model") and result.predict_text:    # a model is in use
+            path = result.predicted or ()
+            put_label(img, predicted_lines(range(1, C.PREDICT_LANES + 1),
+                                           {d: path[:d] for d in range(1, len(path) + 1)}),
+                      bottom=True)
         return img
 
     @staticmethod

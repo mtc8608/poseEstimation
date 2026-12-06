@@ -16,11 +16,13 @@ make the movements of chosen takes, to train models that tell movements apart
     |           |  Sex [mixed v]                 |  Total [1000]                       |
     |           |  a box per kind of noise       |  Train % [70]  Validation % [15] .. |
     +-----------+                                |  Seed [...] [New seed]              |
-    | facts     |                                |  Window s, Step min s, Step max s   |
-    |           |                                |  Spliced %, Pieces, Blend s         |
-    |           |                                |  Name [dataset_001]                 |
-    |           |                                |  [Generate dataset]                 |
-    +-----------+--------------------------------+-------------------------------------+
+    | Datasets  |                                |  Window s, Step min s, Step max s   |
+    |  data_001 |                                |  Spliced %, Pieces, Blend s         |
+    |  data_002 |                                |  Name [dataset_001]                 |
+    | [New dat.]|                                |  [Generate dataset]                 |
+    | [Delete]  |                                |                                     |
+    |           +--------------------------------+-------------------------------------+
+    +-----------+----------------------------------------------------------------------+
     |  status                                                                          |
     +----------------------------------------------------------------------------------+
 
@@ -36,6 +38,15 @@ splits are kept until the program closes, not saved.
 
 Generate dataset runs lib.recordings.dataset.build in the worker, into
 constants.DATASETS_DIR/<name>; an existing dataset is never overwritten.
+
+The Datasets list under the tree holds the datasets written (lib.learning.train.datasets),
+read again on coming to the tab and after one is written or deleted. Clicking one fills the
+cards with what it was made of, from its manifest: the takes of each split (those whose video
+is gone, or that can no longer be generated, are left out and named in the status line), the
+sex and the noise limits, and the Windows card. The name is a new free one, so Generate makes
+a new dataset from them. New dataset empties the splits and puts the cards back to their
+start values. Delete deletes the dataset clicked for good, after a confirmation, through
+lib.learning.train.delete, as on the Train tab.
 """
 
 import csv
@@ -43,10 +54,12 @@ import secrets
 import tkinter as tk
 from dataclasses import asdict
 from pathlib import Path
+from tkinter import messagebox
 from types import SimpleNamespace
 
 import constants as C
 from lib.common.values import parse_number
+from lib.learning import train
 from lib.recordings import annotations, dataset, replay, subjects
 from interface.components.file_tree import with_tree
 from interface.components.generation_card import GenerationCard
@@ -70,7 +83,11 @@ class DatasetTab:
 
         pad = C.UI_PADDING
         self.frame = tk.Frame(parent)
-        self.files, main = with_tree(self.frame, None, None, self.say, multiple=True)
+        self.files, main = with_tree(self.frame, None, None, self.say, multiple=True,
+                                     facts=False)
+        self._stored = {}             # folder -> manifest of each dataset written
+        self.loaded_dir = None        # the dataset clicked, whose settings the cards show
+        self._stored_list(self.files.frame)
 
         card = tk.LabelFrame(main, text="Splits", padx=pad, pady=pad)
         card.pack(side=tk.TOP, fill=tk.X, padx=pad, pady=pad)
@@ -102,6 +119,7 @@ class DatasetTab:
         self.status.pack(side=tk.BOTTOM, fill=tk.X, padx=pad, pady=(0, pad))
         self.files.reload()
         self._show()
+        self.reload()
 
     def _samples_card(self, parent):
         """The card of how many windows, the seed, the windows, splicing, the name and Generate."""
@@ -159,8 +177,9 @@ class DatasetTab:
     def _sync(self):
         """Set the buttons from the current state, in one place."""
         free = tk.DISABLED if self._busy or self.closed else tk.NORMAL
-        for button in self.btn_add.values():
+        for button in (*self.btn_add.values(), self.btn_new):
             button.config(state=free)
+        self.btn_delete.config(state=free if self.loaded_dir is not None else tk.DISABLED)
         has_takes = any(self.takes.values())
         self.btn_generate.config(state=free if has_takes else tk.DISABLED)
         for rows in self.lists.values():
@@ -329,8 +348,122 @@ class DatasetTab:
             return
         self.name_box.delete(0, tk.END)
         self.name_box.insert(0, dataset.next_name())
+        self.reload()
         self.say(f"Written: {folder}   " + "   ".join(
             f"{C.DATASET_SPLITS[s][0]} {n}" for s, n in counts.items()))
+
+    # ------------------------------------------------------------------
+    # Datasets written: the list under the tree, loading one into the cards
+    # ------------------------------------------------------------------
+    def _stored_list(self, parent):
+        """The Datasets list and the New dataset button, under the tree in parent."""
+        pad = C.UI_PADDING
+        card = tk.LabelFrame(parent, text="Datasets", padx=pad, pady=pad)
+        # Below the tree and above Refresh: packed before the tree's own frame.
+        card.pack(side=tk.BOTTOM, fill=tk.X, padx=(pad, 0), pady=(pad, 0),
+                  before=self.files.tree.master)
+        box = tk.Frame(card, relief=tk.SUNKEN, borderwidth=1)
+        box.pack(side=tk.TOP, fill=tk.X)
+        self.store_list = RowList(box, C.DATASET_STORE_ROWS)
+        self.btn_new = tk.Button(card, text="New dataset", command=self.new_dataset)
+        self.btn_new.pack(side=tk.TOP, anchor="w", pady=(pad, 0))
+        self.btn_delete = tk.Button(card, text="Delete",
+                                    command=lambda: self.delete_dataset(self.loaded_dir))
+        self.btn_delete.pack(side=tk.TOP, anchor="w", pady=(pad, 0))
+
+    def reload(self):
+        """Read the datasets written again (on coming to the tab, after writing or deleting)."""
+        self._stored = dict(train.datasets())
+        if self.loaded_dir not in self._stored:
+            self.loaded_dir = None
+        self.store_list.show(
+            {p: ("▸ " if p == self.loaded_dir else "  ") + p.name
+             for p, m in self._stored.items()},
+            [], self.load)
+        self._sync()
+
+    def _set_box(self, box, value):
+        box.delete(0, tk.END)
+        box.insert(0, value)
+
+    def _fill(self, values: dict, sex: str, variation: dict):
+        """Put values (field key -> number), sex and the noise limits in the cards."""
+        for f in self.fields:
+            if f.key in values:
+                self._set_box(self.boxes[f.key], str(int(values[f.key])) if f.whole
+                              else f"{values[f.key]:g}")
+        self.card.set_sex(sex)
+        self.card.set_variation(variation)
+        self._set_box(self.name_box, dataset.next_name())
+
+    def load(self, path: Path):
+        """Fill the splits and cards with what the dataset of path was made of."""
+        if self._busy or self.closed:
+            return
+        m = self._stored.get(path)
+        if m is None:
+            return
+        self.takes = {split: {} for split in SPLITS}
+        left_out = []
+        for split in SPLITS:
+            for t in m.get("takes", {}).get(split, []):
+                take_id = t.get("take", "?")
+                video = dataset.take_video(take_id)
+                take, reason = (None, "video not found") if video is None \
+                    else self._eligible(video)
+                if take is None:
+                    left_out.append(f"{take_id}: {reason}")
+                    continue
+                self.takes[split][video.resolve()] = take
+        values = {key: m[key] for key in ("total", "seed", "window_s", "step_min_s",
+                                          "step_max_s", "splice_percent", "splice_pieces",
+                                          "blend_s") if key in m}
+        values.update({split: m.get("percents", {}).get(split, 0) for split in SPLITS})
+        self._fill(values, m.get("sex", C.DATASET_SEX_START), m.get("variation", {}))
+        self.loaded_dir = path
+        self._show()
+        self.reload()
+        text = f"Loaded the settings of {path.name}"
+        if left_out:
+            text += (f"; {len(left_out)} take{'' if len(left_out) == 1 else 's'} left out: "
+                     + "; ".join(left_out))
+        self.say(text + self._missing_labels())
+
+    def new_dataset(self):
+        """Empty the splits and put the cards back to their start values."""
+        if self._busy or self.closed:
+            return
+        self.takes = {split: {} for split in SPLITS}
+        values = {f.key: f.start for f in self.fields}
+        values["seed"] = secrets.randbits(32)
+        self._fill(values, C.DATASET_SEX_START,
+                   {key: v[1] for key, v in C.GENERATED_VARIATIONS.items()})
+        self.loaded_dir = None
+        self._show()
+        self.reload()
+        self.say("New dataset: add takes to the splits")
+
+    def delete_dataset(self, path):
+        """Delete a dataset for good, after a confirmation; models trained on it are kept."""
+        if self._busy or self.closed or path is None:
+            return
+        users = [p.name for p, config, _ in train.trained()
+                 if config.get("dataset") == path.name]
+        text = f"Delete the dataset {path.name}? It cannot be recovered."
+        if users:
+            text += (f"\n\nTrained on it: {', '.join(users)}. They are kept, with their "
+                     "metrics, but cannot be trained on it again.")
+        if not messagebox.askyesno("Delete dataset", text, default=messagebox.NO,
+                                   icon=messagebox.WARNING, parent=self.frame):
+            return
+        problem = ""
+        try:
+            train.delete(path)
+        except (OSError, ValueError) as err:
+            problem = f"Could not delete: {err}"
+        self.reload()
+        self._set_box(self.name_box, dataset.next_name())
+        self.say(problem or f"Deleted: {path.name}")
 
     def close(self):
         self.closed = True

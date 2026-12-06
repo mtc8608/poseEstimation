@@ -6,7 +6,8 @@ What a movement model is given per frame, from the arrays of a dataset's windows
 (lib/learning/train.py) and predicting (lib/learning/predict.py), so both see the same thing.
 
     frame_features  per frame, the input groups of C.MODEL_INPUTS joined in one vector
-    node_features   per frame and point, positions and velocities (the graph network)
+    graph_features  per frame and node of a graph (points or bones), the input groups
+    GRAPHS          the two graphs: nodes, adjacency split as ST-GCN's, angles per node
     Scaling         mean and SD of the features, from the training windows; kept with a model
     from_poses      the arrays of a list of PoseResults, as a dataset holds them
 
@@ -22,6 +23,93 @@ import constants as C
 
 N_POINTS = len(C.POINT_NAMES)
 N_ANGLES = len(C.STATE_COLUMNS) - 7
+ANGLE_NAMES = C.STATE_COLUMNS[7:]
+
+
+def _hops() -> np.ndarray:
+    """Edges of C.POINT_EDGES from each point to the nearer hip."""
+    hops = np.full(N_POINTS, np.inf)
+    hops[[C.POINT_NAMES.index("left_hip"), C.POINT_NAMES.index("right_hip")]] = 0
+    for _ in range(N_POINTS):
+        for a, b in C.POINT_EDGES:
+            hops[a] = min(hops[a], hops[b] + 1)
+            hops[b] = min(hops[b], hops[a] + 1)
+    return hops
+
+
+def _partitions(n, edges, hops, partition: str = "spatial") -> np.ndarray:
+    """
+    (subsets, n, n) adjacency of n nodes joined by edges, split as ST-GCN's partitions
+    (C.MODEL_PARTITIONS): spatial (3: each node itself, its neighbours nearer the hips, lower
+    hops, the others), distance (2: itself, its neighbours) or uniform (1: both together); each
+    row normalised by the node's number of neighbours, itself included.
+    """
+    a = np.zeros((3, n, n))
+    a[0] = np.eye(n)
+    for i, j in edges:
+        for p, q in ((i, j), (j, i)):
+            a[1 if hops[q] < hops[p] else 2, p, q] = 1
+    degree = a.sum(axis=(0, 2))
+    a = a / np.maximum(degree, 1)[None, :, None]
+    if partition == "distance":
+        a = np.stack([a[0], a[1] + a[2]])
+    elif partition == "uniform":
+        a = a.sum(axis=0, keepdims=True)
+    return a.astype(np.float32)
+
+
+def _joint_columns(point: str, joints) -> list[int]:
+    """Columns of ANGLE_NAMES of the joints (C.MODEL_*_JOINTS) at a point, by its side."""
+    side = point.split("_")[0] if "_" in point else ""
+    return [k for k, name in enumerate(ANGLE_NAMES) for j in joints
+            if name.startswith(f"q_{j}_") or (side and name.startswith(f"q_{side}_{j}_"))]
+
+
+def _part(point: str) -> str:
+    return point.split("_", 1)[1] if "_" in point else point
+
+
+@dataclass(frozen=True)
+class Graph:
+    """
+    The nodes a graph kind runs over. ends: per node, the point it is (a, a) or the bone's
+    near and far point; angles: per node, its columns of ANGLE_NAMES; edges: the pairs of
+    nodes joined; hops: per node, how far from the hips.
+    """
+
+    ends: tuple
+    angles: tuple
+    edges: tuple
+    hops: tuple
+
+    def adjacency(self, partition: str = "spatial") -> np.ndarray:
+        """(subsets, nodes, nodes) of a partition of C.MODEL_PARTITIONS."""
+        return _partitions(self.nodes, self.edges, self.hops, partition)
+
+    @property
+    def nodes(self) -> int:
+        return len(self.ends)
+
+    @property
+    def slots(self) -> int:
+        """Angles of the node that has the most."""
+        return max(len(k) for k in self.angles)
+
+
+def _graphs() -> dict:
+    hops = _hops()
+    points = Graph(tuple((i, i) for i in range(N_POINTS)),
+                   tuple(tuple(_joint_columns(p, C.MODEL_POINT_JOINTS.get(_part(p), ())))
+                         for p in C.POINT_NAMES),
+                   tuple(C.POINT_EDGES), tuple(hops))
+    bones = tuple((a, b) if hops[a] <= hops[b] else (b, a) for a, b in C.POINT_EDGES)
+    joined = tuple((i, j) for i in range(len(bones)) for j in range(i + 1, len(bones))
+              if set(bones[i]) & set(bones[j]))
+    angles = tuple(tuple(_joint_columns(C.POINT_NAMES[far], C.MODEL_BONE_JOINTS.get(
+        _part(C.POINT_NAMES[far]), ()))) if hops[far] > hops[near] else ()
+                   for near, far in bones)
+    bone_hops = tuple(hops[a] + hops[b] for a, b in bones)
+    return {"points": points, "bones": Graph(bones, angles, joined, bone_hops)}
 
 
 def _steps(t):
@@ -68,9 +156,42 @@ def frame_features(state_deg, world_m, t_s, groups) -> np.ndarray:
     return np.concatenate(out, axis=-1).astype(np.float32)
 
 
-def node_features(world_m, t_s) -> np.ndarray:
-    """(..., m, 18, 6) float32: each point's position and velocity."""
-    return np.concatenate([world_m, _velocities(world_m, t_s)], axis=-1).astype(np.float32)
+GRAPHS = _graphs()
+
+
+def node_size(graph: str, groups) -> int:
+    """Features per node of graph_features."""
+    per = {"angles": 2 * GRAPHS[graph].slots, "positions": 3, "velocities": 3, "dt": 1}
+    return sum(per[g] for g in groups)
+
+
+def graph_features(graph: str, state_deg, world_m, t_s, groups) -> np.ndarray:
+    """
+    (..., m, nodes, F) float32 of graph "points" or "bones" (GRAPHS), for frames as in
+    frame_features: a point's position (a bone's vector, far point minus near) and its
+    velocity, the sine and cosine of its angles in its first slots (zeros after them), the
+    frame step; groups: keys of C.MODEL_INPUTS, in that order.
+    """
+    g = GRAPHS[graph]
+    near = np.array([a for a, _ in g.ends])
+    far = np.array([b for _, b in g.ends])
+    pos = world_m[..., far, :] - (world_m[..., near, :] if graph == "bones" else 0)
+    out = []
+    for group in C.MODEL_INPUTS:
+        if group not in groups:
+            continue
+        if group == "positions":
+            out.append(pos)
+        elif group == "velocities":
+            out.append(_velocities(pos, t_s))
+        elif group == "angles":
+            slots = np.zeros((*state_deg.shape[:-1], g.nodes, g.slots), np.float32)
+            for n, cols in enumerate(g.angles):
+                slots[..., n, :len(cols)] = np.radians(state_deg[..., list(cols)])
+            out += [np.sin(slots), np.cos(slots)]
+        elif group == "dt":
+            out.append(np.broadcast_to(_steps(t_s)[..., None, None], (*pos.shape[:-1], 1)))
+    return np.concatenate(out, axis=-1).astype(np.float32)
 
 
 @dataclass

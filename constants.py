@@ -455,6 +455,7 @@ SUBJECT_HEIGHT_RANGE_CM = (30, 250)
 SUBJECT_MASS_RANGE_KG = (1, 400)
 SUBJECT_LENGTH_RANGE_CM = (2, 100)   # body segments and widths
 NOTE_SHOWN_CHARS = 40    # of a take's note, in the lists of takes and chunks
+NO_SUBJECT_TEXT = "(none)"   # the Live tab's Individual box, for nobody
 # A take is named by its kind, its note and a number: pose_BarSquat_001.
 NOTE_NAME_CHARS = 40     # longest note in a name
 NO_NOTE_NAME = "NoNote"  # in the name of a take without a note
@@ -585,6 +586,7 @@ DATASET_NUMBER_DIGITS = 3           # of that number
 DATASET_SAMPLE_DIGITS = 5           # of a sample's number in its file name
 DATASET_PARTIAL = ".partial"        # a dataset being written is in ".<name>" + this
 DATASET_LIST_ROWS = 8               # rows of the take list of each split
+DATASET_STORE_ROWS = 6              # rows of the list of datasets written, under the tree
 
 FIT_FRAMES = 30            # spread frames used per take
 FIT_EFFECTIVE_FRAMES = 5   # independent frames that they are worth, per take
@@ -799,19 +801,75 @@ TRAINED_DIR = PROJECT_DIR / "trained"
 TRAINED_NAME = "model"
 TRAINED_NUMBER_DIGITS = 3
 # Kinds of network: key -> name shown. tcn: causal dilated convolutions; tcn_gru: the same
-# then a GRU; gcn: causal graph convolutions over the 18 points (POINT_EDGES).
-MODEL_KINDS = {"tcn": "TCN", "tcn_gru": "TCN + GRU", "gcn": "ST-GCN"}
+# then a GRU; gcn: causal graph convolutions over the 18 points (POINT_EDGES); bone_gcn: the
+# same over the bones (the edges, joined where they share a point); gcn_2s: both, their
+# features joined before the heads.
+MODEL_KINDS = {"tcn": "TCN", "tcn_gru": "TCN + GRU", "gcn": "ST-GCN", "bone_gcn": "Bone GCN",
+               "gcn_2s": "Two-stream GCN"}
+# The graphs each graph kind runs over: "points" and/or "bones".
+MODEL_GRAPH_STREAMS = {"gcn": ("points",), "bone_gcn": ("bones",), "gcn_2s": ("points", "bones")}
+# Joint angles on the graphs, by the body model's joint (the start of its STATE_COLUMNS name
+# after the side): on a point, by the point's name without its side; on a bone, by its far
+# point, the one farther from the hips (a bone between two equally far points has none).
+MODEL_POINT_JOINTS = {"neck": ("neck",), "hip": ("trunk", "hip"), "shoulder": ("shoulder",),
+                      "elbow": ("elbow", "forearm"), "wrist": ("wrist",), "knee": ("knee",),
+                      "ankle": ("ankle",)}
+MODEL_BONE_JOINTS = {"head": ("neck",), "shoulder": ("trunk",), "elbow": ("shoulder",),
+                     "wrist": ("elbow", "forearm"), "hand": ("wrist",), "knee": ("hip",),
+                     "ankle": ("knee",), "foot": ("ankle",)}
 MODEL_KIND = "tcn"
 MODEL_CHANNELS = 64          # features of each layer
-MODEL_LAYERS = 4             # layers; layer l looks back kernel - 1 times 2^l frames more
+MODEL_LAYERS = 4             # layers; layer l looks back (kernel - 1) * dilation^l frames more
 MODEL_KERNEL = 3             # frames each layer's convolution spans
 MODEL_DROPOUT = 0.2          # fraction of features dropped while training
 MODEL_CHANNELS_MAX = 1024
 MODEL_LAYERS_MAX = 12
 MODEL_KERNEL_MAX = 9
+MODEL_CONVS_MAX = 4          # convolutions per layer
+MODEL_DILATION_MAX = 4       # dilation base: layer l's dilation is base^l (base^(l mod reset))
+MODEL_GROWTH_MAX = 4.0       # channels times this per layer
+MODEL_GRU_LAYERS_MAX = 4
+MODEL_HEAD_LAYERS_MAX = 4    # dense (1x1) layers before the label and progress heads
+# Choices of the network tabs: key -> name shown.
+MODEL_ACTIVATIONS = {"relu": "ReLU", "leaky_relu": "Leaky ReLU", "elu": "ELU", "gelu": "GELU"}
+# layer: over the channels of each frame (causal); batch: over the batch, running mean at use;
+# weight: weight normalisation of the convolutions.
+MODEL_NORMS = {"none": "None", "batch": "Batch", "layer": "Layer", "weight": "Weight"}
+# Graph adjacency, after ST-GCN: spatial: itself, neighbours nearer the hips, the others;
+# distance: itself, its neighbours; uniform: itself and its neighbours in one.
+MODEL_PARTITIONS = {"spatial": "Spatial", "distance": "Distance", "uniform": "Uniform"}
+MODEL_POOLINGS = {"mean": "Mean", "max": "Max", "attention": "Attention"}   # over the nodes
+MODEL_FUSIONS = {"concat": "Concatenate", "sum": "Sum"}     # of the two streams' features
+# Settings of each kind (lib/learning/net_config.py), the start values of its tab on the
+# Train tab; they give the networks as first built. conv: the causal convolutions (of a graph
+# kind: its temporal ones), layer l with channels * growth^l channels (at most channels_max)
+# and convs convolutions of dilation base^l (base^(l mod reset) if reset); head: dense sizes
+# before the heads; gru: after the convolutions (layers 0: the GRU alone), skip adds the
+# convolutions' features to its output; graph: adjacency, learnable edge weights, an extra
+# learned adjacency (2s-AGCN's B); pooling over the nodes; fusion of the two streams.
+_MODEL_CONV = {"layers": MODEL_LAYERS, "convs": 1, "kernel": MODEL_KERNEL, "dilation": 2,
+               "reset": 0, "channels": MODEL_CHANNELS, "growth": 1.0,
+               "channels_max": MODEL_CHANNELS_MAX, "activation": "relu", "slope": 0.01,
+               "norm": "none", "residual": True, "dropout": MODEL_DROPOUT}
+_MODEL_HEAD = {"dense": [], "dropout": 0.0}
+_MODEL_GRAPH = {"partition": "spatial", "edges": True, "adaptive": False}
+MODEL_NET_DEFAULTS = {
+    "tcn": {"conv": _MODEL_CONV, "head": _MODEL_HEAD},
+    "tcn_gru": {"conv": _MODEL_CONV, "head": _MODEL_HEAD,
+                "gru": {"hidden": MODEL_CHANNELS, "layers": 1, "dropout": 0.0, "skip": False}},
+    "gcn": {"conv": _MODEL_CONV, "graph": _MODEL_GRAPH, "pooling": "mean", "head": _MODEL_HEAD},
+    "bone_gcn": {"conv": _MODEL_CONV, "graph": _MODEL_GRAPH, "pooling": "mean",
+                 "head": _MODEL_HEAD},
+    "gcn_2s": {"streams": {s: {"conv": _MODEL_CONV, "graph": _MODEL_GRAPH}
+                           for s in ("points", "bones")},
+               "fusion": "concat", "pooling": "mean", "head": _MODEL_HEAD},
+}
 # Inputs per frame: key -> name shown. angles: sine and cosine of the 32 joint angles;
 # positions: the 18 points in metres from the mid-hip; velocities: theirs, m/s; dt: the
-# frame's time step, s. The graph network uses positions and velocities only, per point.
+# frame's time step, s. The graph kinds take them per node: a point's position and velocity
+# or a bone's vector (far point minus near one) and its velocity, the sine and cosine of the
+# angles of MODEL_POINT_JOINTS / MODEL_BONE_JOINTS (zeros where a node has fewer), the time
+# step on every node.
 MODEL_INPUTS = {"angles": "Angles", "positions": "Positions", "velocities": "Velocities",
                 "dt": "Frame step"}
 MODEL_INPUTS_START = ("angles", "positions", "velocities", "dt")
@@ -828,11 +886,53 @@ TRAIN_SMOOTH_TAU = 4.0
 TRAIN_PROGRESS = 0.5
 TRAIN_DEVICES = ("auto", "cuda", "cpu")   # auto: cuda when there is one
 TRAIN_YIELD_BATCHES = 5      # batches between progress reports (and chances to cancel)
-# A label holds where its probability is at least this (metrics and predictions).
-TRAIN_THRESHOLD = 0.5
+# A label holds where its probability is at least its threshold. The thresholds are chosen per
+# label on the Validation windows by a rule, key -> name shown (lib/learning/metrics.py,
+# tune_thresholds): f1, the highest F1; balanced, precision closest to recall; youden, the
+# highest true minus false positive rate; recall, the highest recall with a precision of at
+# least TRAIN_MIN_PRECISION; fixed, TRAIN_THRESHOLD for all. They hold on Test and on Replay.
+TRAIN_THRESHOLD_RULES = {"f1": "Max F1", "balanced": "P = R", "youden": "Youden",
+                         "recall": "Recall at min. P", "fixed": "Fixed"}
+TRAIN_THRESHOLD_RULE = "f1"
+TRAIN_MIN_PRECISION = 0.6
+TRAIN_THRESHOLD = 0.5        # the fixed rule's threshold, also for a label that cannot be tuned
+# Results of a trained model (lib/learning/results.py, its Results window): the folder in the
+# model's folder for what is computed after training; bootstrap resamples, the share of them
+# the interval covers, its random seed, and the quantile bins of the scores in which it counts
+# frames as tied (its AUROC and AUPRC move by about 1 / bins at most); bins of the calibration
+# curves.
+RESULTS_DIR_NAME = "results"
+RESULTS_BOOTSTRAP = 1000
+RESULTS_CI = 0.95
+RESULTS_SEED = 0
+RESULTS_BOOTSTRAP_BINS = 1000
+RESULTS_CALIBRATION_BINS = 10
+# The Results window: its pages, key -> name of its button; the names of the levels of the
+# tree of labels; the size it opens with, px, and the resolution of its figures, dots per inch;
+# points per label in the progress scatter (drawn at random); how long a resize must rest
+# before the page is drawn again, ms.
+RESULTS_PAGES = {"summary": "Summary", "history": "History", "rocpr": "ROC / PR",
+                 "calibration": "Calibration", "confusion": "Confusion",
+                 "prevalence": "Prevalence", "timeline": "Timeline", "progress": "Progress"}
+RESULTS_LEVEL_NAMES = ("Exercise", "Variant", "Phase")
+RESULTS_SIZE_PX = (1200, 800)
+RESULTS_DPI = 100
+RESULTS_SCATTER_POINTS = 2000
+RESULTS_RESIZE_MS = 300
+# Base text size of the Results pages, points as Tk's (the screen's scaling is followed); titles
+# are a little larger, panels of many labels a little smaller. Its box on the Results window
+# stores it as the Settings field.
+RESULTS_FONT_PT = 25
 TRAIN_LIST_ROWS = 8          # rows of the lists of datasets and trained models
-TRAIN_PLOT_PX = (520, 220)   # loss curves in the training window, width and height
-TRAIN_PLOT_COLOURS = {"train": "#1f77b4", "validation": "#ff7f0e"}
+# The training window's plot, width and height: three panels over the epochs (losses; the
+# validation macro scores; the AUPRC of each level-1 label with each level's macro AUPRC bold).
+TRAIN_PLOT_PX = (600, 560)
+TRAIN_PLOT_COLOURS = {"train": "#1f77b4", "validation": "#ff7f0e"}     # of the losses
+# Dash of each loss line, by its part (key suffix of the history row): the total solid.
+TRAIN_PLOT_DASHES = {"": None, "_label": (6, 3), "_smooth": (2, 2), "_progress": (6, 2, 2, 2)}
+TRAIN_PLOT_SCORES = {"macro_f1": ("F1", "#2ca02c"), "macro_auroc": ("AUROC", "#d62728"),
+                     "macro_auprc": ("AUPRC", "#9467bd")}       # validation, name and colour
+TRAIN_PLOT_LEVEL_COLOURS = ("#000000", "#555555", "#999999")    # macro AUPRC of levels 1, 2, 3
 # Predictions on Replay: lanes (exercise, variant, phase), the least frames a predicted
 # label is kept before another may follow (against flicker).
 PREDICT_LANES = 3
@@ -841,8 +941,19 @@ PREDICT_HOLD_MAX = 300
 # What Replay can write on its video, key -> text of its tick, all ticked at first start
 # (the ticks are kept in settings.json): the model's label per level at the frame shown,
 # the annotated segments over it, the body angle.
-REPLAY_OVERLAYS = {"model": "Model results", "annotations": "Annotations",
+REPLAY_OVERLAYS = {"model": "Predicted poses", "annotations": "Annotations",
                    "orientation": "Orientation"}
+# The keys of REPLAY_OVERLAYS that Live shows; their ticks are the same as Replay's.
+LIVE_OVERLAYS = ("model", "orientation")
+# Predictions on Live: a trained model runs on every Nth corrected pose (frames), the label
+# held on the frames between; during a take those frames are all predicted, never dropped.
+PREDICT_EVERY_FRAMES = 1
+PREDICT_EVERY_MAX = 30
+# The fewest frames Live gives the model at once, even when its convolutions see fewer
+# (frames): a GRU starts anew on each window, so a longer one comes nearer to running on.
+LIVE_PREDICT_MIN_FRAMES = 30
+# A take's predictions made live while it was recorded, beside it: <stem> + this.
+PREDICTED_SUFFIX = "_predicted.json"
 # endregion
 
 

@@ -71,6 +71,13 @@ class GenerationCard:
         """Choose a sex; one that is not among the choices picks the first."""
         self.sex.set(sex if sex in self.sex_choices else self.sex_choices[0])
 
+    def set_variation(self, values: dict):
+        """Put noise limits (fields of kinematics.Variation -> number) in their boxes."""
+        for key, value in values.items():
+            if key in self.boxes:
+                self.boxes[key].delete(0, tk.END)
+                self.boxes[key].insert(0, f"{value:g}")
+
     def variation(self) -> tuple[kinematics.Variation | None, str]:
         """(the noise the boxes say, ""), or (None, what is wrong); bad boxes are marked."""
         values, _, text = check_form(

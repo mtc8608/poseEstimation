@@ -12,3 +12,6 @@
 - [Movement model plan](movement-model-plan.md): approved plan for 1 s annotated windows, a causal TCN/GCN, a Train tab and predictions on Replay; coded, torch parts untested
 - [Idea ledger](idea-ledger.md): adopted, parked and rejected ideas; movement datasets of 1 s windows and the causal TCN model adopted 2026-12-05
 - [Custom plots plan](custom-plots-plan.md): approved plan for plot layouts edited in pop-ups, a Signals window and the body angle on the video; coded, user check pending
+- [Explain in full sentences](explain-in-full-sentences.md): explanations in full sentences, and say what a thing is and why, not only how
+- [Network config plan](network-config-plan.md): approved plan for one Train tab per network kind with its own settings; coded, user check pending
+- [Live predict plan](live-predict-plan.md): approved plan for a subject box, live movement predictions (own process, saved as <stem>_predicted.json in takes) and shared Predict/Overlay cards on Live; coded, capture check pending
