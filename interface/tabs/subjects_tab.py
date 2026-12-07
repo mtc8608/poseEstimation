@@ -15,13 +15,17 @@ forms.
                     pressed.
     ModelTable      the fitted lengths next to the literature, as ratios or in cm,
                     and the tape measurements.
-    FitWindow       modal window: fits the active individual's body lengths from
+    FitWindow       window: fits the active individual's body lengths from
                     calibration takes, shows them and saves them on request.
-    ImportPrompt    modal window: kind and camera angle of a video to import.
-    NotePrompt      modal window: the note of a take.
-    ExportPrompt    modal window: format of the exported videos.
-    CapturePrompt   modal window: choose an individual, or add one by name, and
+    ImportPrompt    window: kind and camera angle of a video to import.
+    NotePrompt      window: the note of a take.
+    ExportPrompt    window: format of the exported videos.
+    CapturePrompt   window: choose an individual, or add one by name, and
                     the kind of take (constants.TAKE_KINDS).
+
+None of these windows blocks the main one (widgets.Popup); they give what was chosen to a
+function when they close. One of each kind is open at a time: its button brings it to the
+front. An import or export runs in a progress window, one at a time.
 """
 
 import shutil
@@ -33,8 +37,8 @@ from tkinter import filedialog, messagebox, ttk
 import constants as C
 from lib.modeling import kinematics
 from lib.recordings import subjects, video
-from interface.components.widgets import (Modal, ProgressWindow, RowList, TakeForm, check_form,
-                               clear_marks, radio_row, video_types)
+from interface.components.widgets import (Popup, ProgressWindow, RowList, TakeForm, check_form,
+                                          clear_marks, radio_row, raise_open, video_types)
 
 
 def _text(value) -> str:
@@ -190,6 +194,8 @@ class SubjectsTab:
         self.mode = "view"       # "view", "edit" (the active one) or "add"
         self.people = []         # Subjects in list order
         self.before = {}         # form contents when editing began
+        self.popups = {}         # kind -> its open window: fit, import, export, note, job
+        worker.watch(self._sync)
 
         pad = C.UI_PADDING
         self.frame = tk.Frame(parent)
@@ -373,10 +379,11 @@ class SubjectsTab:
                 self.inputs[field.key].config(state=tk.NORMAL if editing else "readonly")
         can_edit = not editing and self.active is not None and not self.active.error
         self.btn_edit.config(state=tk.NORMAL if can_edit else tk.DISABLED)
-        self.btn_fit.config(state=tk.NORMAL if can_edit else tk.DISABLED)
+        can_run = can_edit and not self.worker.busy
+        self.btn_fit.config(state=tk.NORMAL if can_run else tk.DISABLED)
         for button in (self.btn_save, self.btn_cancel):
             button.config(state=tk.NORMAL if editing else tk.DISABLED)
-        self.btn_import.config(state=tk.NORMAL if can_edit else tk.DISABLED)
+        self.btn_import.config(state=tk.NORMAL if can_run else tk.DISABLED)
         can_use = not editing and self.active is not None
         for name, (play, delete, export, note) in self.takes.buttons.items():
             has_video = can_use and self._video(name).is_file()
@@ -401,6 +408,29 @@ class SubjectsTab:
             return True
         return messagebox.askyesno("Unsaved changes", "Discard the unsaved changes?",
                                    parent=self.frame)
+
+    def _raised(self, *kinds) -> bool:
+        """Bring the open window of one of these kinds to the front; True if one was open."""
+        for kind in kinds:
+            popup = self.popups.get(kind)
+            if popup is None or (kind == "job" and not popup.running):  # failed ones stay
+                continue
+            if raise_open(popup):
+                self.error.config(text=f"Finish the open window first: {popup.win.title()}")
+                return True
+        return False
+
+    def _busy(self) -> bool:
+        """The worker runs a job; if so the error line says which."""
+        if self.worker.busy:
+            self.error.config(text=f"Busy with {self.worker.title}: wait for it to end")
+            return True
+        return False
+
+    def _refresh(self):
+        """Show the takes and lengths as they are now, unless editing (that keeps the form)."""
+        if self.mode == "view":
+            self.reload()
 
     # ------------------------------------------------------------------
     # Buttons
@@ -451,6 +481,8 @@ class SubjectsTab:
 
     def fit(self):
         """Pick calibration takes of the active individual and fit their lengths."""
+        if self._raised("fit") or self._busy():
+            return
         was = self.active.id
         self.reload()       # the height may have been edited in the file meanwhile
         if self.active is None or self.active.error:
@@ -474,8 +506,11 @@ class SubjectsTab:
             return
         if not takes:
             return
-        FitWindow(self.frame, person, takes, height, self.worker)
-        self.reload()
+        try:
+            self.popups["fit"] = FitWindow(self.frame, person, takes, height, self.worker,
+                                           lambda _model: self._refresh())
+        except Exception as err:     # busy, or its process cannot start
+            self.error.config(text=f"Could not fit: {err}")
 
     def _video(self, name: str) -> Path:
         """Where the video of a take of the active individual is."""
@@ -513,6 +548,8 @@ class SubjectsTab:
 
     def import_video(self):
         """Make a take of the active individual from a video file."""
+        if self._raised("import", "job") or self._busy():
+            return
         person = self.active
         chosen = filedialog.askopenfilename(parent=self.frame, title="Import video",
                                             filetypes=video_types())
@@ -522,24 +559,39 @@ class SubjectsTab:
         try:
             if path.suffix.lower() not in C.IMPORT_TYPES:
                 raise ValueError(f"{path.name}: not one of {', '.join(C.IMPORT_TYPES)}")
-            prompt = ImportPrompt(self.frame, person, path)
+            self.popups["import"] = ImportPrompt(
+                self.frame, person, path,
+                lambda result: self._import_chosen(person, path, result))
         except (OSError, ValueError) as err:
             self.error.config(text=f"Could not import: {err}")
+
+    def _import_chosen(self, person, path, result):
+        """The import prompt closed; result is (name, angle), None if cancelled."""
+        if result is None or self._raised("job") or self._busy():
             return
-        if prompt.result is None:
+        name, hfov = result
+        try:
+            steps = self.on_import(person, path, name, hfov)
+        except Exception as err:     # busy, or its process cannot start
+            self.error.config(text=f"Could not import: {err}")
             return
-        name, hfov = prompt.result
-        self._run(f"Import into {person.label}", self.on_import(person, path, name, hfov))
+        self._run(f"Import into {person.label}", steps)
 
     def export_take(self, name):
         """Write copies of a take's video to the exports folder."""
-        person = self.active
-        prompt = ExportPrompt(self.frame, name)
-        if prompt.result is None:
+        if self._raised("export", "job"):
             return
-        fmt, with_skeleton = prompt.result
+        person = self.active
+        self.popups["export"] = ExportPrompt(
+            self.frame, name, lambda result: self._export_chosen(person, name, result))
+
+    def _export_chosen(self, person, name, result):
+        """The export prompt closed; result is (format, with skeleton), None if cancelled."""
+        if result is None or self._raised("job"):
+            return
+        fmt, with_skeleton = result
         try:
-            stem, source = f"{person.id}_{name}", self._video(name)
+            stem, source = f"{person.id}_{name}", person.folder / f"{name}{C.VIDEO_EXT}"
             # (source, target, draw function or None)
             jobs = [(source, C.EXPORTS_DIR / f"{stem}_{fmt}{C.VIDEO_EXT}", None)]
             if with_skeleton:
@@ -556,17 +608,24 @@ class SubjectsTab:
 
     def edit_note(self, name):
         """Write the note of a take, whose files are renamed if it changed."""
-        prompt = NotePrompt(self.frame, name, self.notes_of[name])
-        if prompt.result is None or prompt.result == self.notes_of[name]:
+        if self._raised("note"):
+            return
+        person, note = self.active, self.notes_of[name]
+        self.popups["note"] = NotePrompt(
+            self.frame, name, note, lambda result: self._note_written(person, name, note, result))
+
+    def _note_written(self, person, name, note, result):
+        """The note prompt closed; result is the new note, None if cancelled."""
+        if result is None or result == note:
             return
         problem = ""
         try:
             # Renamed first: after a failure it can simply be saved again.
-            name = subjects.rename_take(self.active, name, prompt.result)
-            subjects.save_note(self.active, name, prompt.result)
+            name = subjects.rename_take(person, name, result)
+            subjects.save_note(person, name, result)
         except (OSError, ValueError) as err:
             problem = f"Could not save: {err}"
-        self._show()
+        self._refresh()
         if problem:
             self.error.config(text=problem)
 
@@ -588,12 +647,21 @@ class SubjectsTab:
         return f"{len(jobs)} file{'s' if len(jobs) > 1 else ''} in {C.EXPORTS_DIR}"
 
     def _run(self, title, steps):
-        """Run an import or export in its window, then show what there is now."""
-        window = ProgressWindow(self.frame, title, steps)
-        self._show()
-        text = window.result or self.worker.note
-        if text and not self.error.cget("text"):
-            self.takes_label.config(text=f"{self.takes_label.cget('text')}   {text}")
+        """Run an import or export in its window; when it ends, show what there is now."""
+        def ended(result):
+            self._refresh()
+            text = result or self.worker.note
+            if text and not self.error.cget("text"):
+                self.takes_label.config(text=f"{self.takes_label.cget('text')}   {text}")
+        self.popups["job"] = ProgressWindow(self.frame, title, steps, on_end=ended)
+
+    def close(self):
+        """The program is being closed: a job that runs is cancelled."""
+        for kind in ("job", "fit"):
+            popup = self.popups.get(kind)
+            if popup is not None and popup.running:
+                popup.on_end = popup.on_closed = None     # nothing to show any more
+                popup.close()
 
     @staticmethod
     def _read_takes(person, names):
@@ -615,16 +683,15 @@ class SubjectsTab:
         return takes
 
 
-class ImportPrompt(Modal):
+class ImportPrompt(Popup):
     """
-    Modal window asking for the kind and camera angle of a video to import;
-    blocks until it closes. result is (name of the take, angle), None if cancelled. A
-    video that lies in the person's folder under a take's name keeps that name.
-    ValueError or OSError if the video cannot be used.
+    Window asking for the kind and camera angle of a video to import; on_closed(result):
+    (name of the take, angle), None if cancelled. A video that lies in the person's folder
+    under a take's name keeps that name. ValueError or OSError if the video cannot be used.
     """
 
-    def __init__(self, parent, person, path):
-        self.result, self.folder = None, person.folder
+    def __init__(self, parent, person, path, on_closed):
+        self.folder = person.folder
         w, h = video.size(path)
         inside = path.parent.resolve() == person.folder.resolve()
         self.kept = path.stem if inside and path.suffix == C.VIDEO_EXT \
@@ -633,7 +700,7 @@ class ImportPrompt(Modal):
             raise ValueError(f"{path.name} is a take with CSVs already")
         pad = C.UI_PADDING
 
-        super().__init__(parent, f"Import into {person.label}")
+        super().__init__(parent, f"Import into {person.label}", on_closed)
         tk.Label(self.win, text=f"{path.name}   {w} x {h}", anchor="w") \
             .pack(side=tk.TOP, fill=tk.X, padx=pad, pady=pad)
         self.form = TakeForm(self.win, ("kind", "fov"), locked=bool(self.kept))
@@ -643,7 +710,6 @@ class ImportPrompt(Modal):
         self.form.frame.pack(side=tk.TOP, fill=tk.X)
         self.error = self.error_label()
         self.buttons("Import", self.start)
-        self.show()
 
     def start(self):
         try:
@@ -656,35 +722,29 @@ class ImportPrompt(Modal):
         self.close()
 
 
-class NotePrompt(Modal):
-    """
-    Modal window with the note of a take; blocks until it closes. result is the new one,
-    None if cancelled.
-    """
+class NotePrompt(Popup):
+    """Window with the note of a take; on_closed(note): the new one, None if cancelled."""
 
-    def __init__(self, parent, name, note):
-        super().__init__(parent, f"Note of {name}")
-        self.result = None
+    def __init__(self, parent, name, note, on_closed):
+        super().__init__(parent, f"Note of {name}", on_closed)
         self.form = TakeForm(self.win, ("note",))
         self.form.note_var.set(note)
         self.form.frame.pack(side=tk.TOP, fill=tk.X)
         self.buttons("Save", self.start)
-        self.show()
 
     def start(self):
         self.result = self.form.note()
         self.close()
 
 
-class ExportPrompt(Modal):
+class ExportPrompt(Popup):
     """
-    Modal window asking for the format of exported videos; blocks until it closes.
-    result is (key of constants.VIDEO_FORMATS, also with skeleton), None if cancelled.
+    Window asking for the format of exported videos; on_closed(result): (key of
+    constants.VIDEO_FORMATS, also with skeleton), None if cancelled.
     """
 
-    def __init__(self, parent, name):
-        super().__init__(parent, "Export")
-        self.result = None
+    def __init__(self, parent, name, on_closed):
+        super().__init__(parent, "Export", on_closed)
         pad = C.UI_PADDING
         tk.Label(self.win, text=name, anchor="w") \
             .pack(side=tk.TOP, fill=tk.X, padx=pad, pady=pad)
@@ -695,7 +755,6 @@ class ExportPrompt(Modal):
         tk.Checkbutton(self.win, text="Skeleton (as a second video)",
                        variable=self.skeleton_var).pack(side=tk.TOP, anchor="w", padx=pad)
         self.buttons("Export", self.start)
-        self.show()
 
     def start(self):
         self.result = self.fmt_var.get(), self.skeleton_var.get()
@@ -704,14 +763,17 @@ class ExportPrompt(Modal):
 
 class FitWindow(ProgressWindow):
     """
-    Modal window that runs lib.modeling.kinematics.fit in the worker, shows its log and the lengths,
-    and stores these when Save is pressed; blocks until it closes. Closing it cancels the fit.
+    Window that runs lib.modeling.kinematics.fit in the worker, shows its log and the lengths,
+    and stores these when Save is pressed; on_closed(model) when it closes. Closing it during
+    the fit cancels it. WorkerError if the worker runs another job.
     """
 
-    def __init__(self, parent, person, takes, height, worker):
+    def __init__(self, parent, person, takes, height, worker, on_closed):
         self.person, self.takes = person, takes
-        super().__init__(parent, f"Fit model: {person.label}", worker.run(
-            "lib.modeling.kinematics:fit", takes, height, person.data.get("sex")))
+        title = f"Fit model: {person.label}"
+        super().__init__(parent, title, worker.run(
+            "lib.modeling.kinematics:fit", takes, height, person.data.get("sex"), title=title),
+            on_closed=on_closed)
 
     def _above(self):
         tk.Label(self.win, text="  ".join(take.name for take in self.takes), anchor="w") \
@@ -760,16 +822,14 @@ class FitWindow(ProgressWindow):
         self.close()
 
 
-class CapturePrompt(Modal):
+class CapturePrompt(Popup):
     """
-    Modal window asking whom to record and for what; blocks until it closes.
-    result is the chosen or added individual, None if cancelled; kind is a key
-    of constants.TAKE_KINDS.
+    Window asking whom to record and for what; on_closed(person): the chosen or added
+    individual, None if cancelled; kind is then a key of constants.TAKE_KINDS.
     """
 
-    def __init__(self, parent, people, active_id):
-        super().__init__(parent, "Capture: who is recorded?")
-        self.result = None
+    def __init__(self, parent, people, active_id, on_closed):
+        super().__init__(parent, "Capture: who is recorded?", on_closed)
         self.form = TakeForm(self.win, ("people", "kind"), "Add new and start",
                              lambda: self._choose(self.form.add), self._show_notice)
         self.form.reload(people, active_id)
@@ -779,7 +839,6 @@ class CapturePrompt(Modal):
         self._show_notice()
         self.error = self.error_label()
         self.buttons("Start", self.start, state=tk.NORMAL if people else tk.DISABLED)
-        self.show()
 
     def _show_notice(self):
         """Say so when a pose take would be of someone without a kinematic model."""

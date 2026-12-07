@@ -23,7 +23,8 @@ import numpy as np
 import constants as C
 from interface.components.file_tree import with_tree
 from interface.components.playback_card import PlaybackCard
-from interface.components.widgets import ProgressWindow, fit_image, show_image, video_types
+from interface.components.widgets import (ProgressWindow, fit_image, raise_open, show_image,
+                                          video_types)
 
 
 class Timeline:
@@ -161,7 +162,8 @@ class VideoTab:
         self._job = None          # scheduled _tick
         self._start = None        # perf_counter time that the take's t = 0 counts from while playing
         self._last = None         # frame at which to stop playing, None: the end
-        self._steps = None        # generator of a job that is running
+        self._steps = None        # steps of a job of this tab that is running
+        self.progress = None      # its ProgressWindow
         self._photo = None        # keeps the image shown alive
         self.video_box = None     # the frame the video is in, from _video_label
         self._reserve = None      # px of its row that the other widgets need
@@ -170,6 +172,7 @@ class VideoTab:
         self.files = None         # the FileTree, with tree
         self.playback = None      # the PlaybackCard, with playback
         self.btn_start = None     # the buttons of _marks, if there are
+        self.btn_load = None      # Load, without tree
 
         pad = C.UI_PADDING
         self.frame = tk.Frame(parent)
@@ -197,6 +200,17 @@ class VideoTab:
         self.timeline = Timeline(self.main, self._sought, self.step, on_range, on_pick, lanes)
         if playback:
             self.playback.finish(self.timeline)
+        worker.watch(self._worker_changed)
+
+    def _worker_changed(self):
+        """A job of the worker, this tab's or another's, started or ended."""
+        if not self.closed:
+            self._sync()
+
+    @property
+    def free(self) -> bool:
+        """No job of this tab runs, and the worker can take one."""
+        return self._steps is None and not self.worker.busy and not self.closed
 
     def _main_frame(self, tree: bool):
         """The frame that everything but the tree is in; the tree is left of a divider."""
@@ -206,8 +220,8 @@ class VideoTab:
         return main
 
     def _load_button(self):
-        tk.Button(self.controls, text="Load", width=14, command=self.load_file) \
-            .pack(side=tk.LEFT, padx=C.UI_PADDING)
+        self.btn_load = tk.Button(self.controls, text="Load", width=14, command=self.load_file)
+        self.btn_load.pack(side=tk.LEFT, padx=C.UI_PADDING)
 
     def _video_label(self, parent, reserve=lambda: 0):
         """
@@ -271,6 +285,8 @@ class VideoTab:
         """Set the widgets from the current state, in one place."""
         for button in self.transport:
             button.config(state=tk.NORMAL if self.take else tk.DISABLED)
+        if self.btn_load is not None:
+            self.btn_load.config(state=tk.NORMAL if self.free else tk.DISABLED)
         self.btn_play.config(text="Pause" if self.playing else "Play")
         if self.btn_start is not None:
             span = self.timeline.range
@@ -336,7 +352,7 @@ class VideoTab:
 
     def open(self, path: Path):
         """Open a video in a progress window; if it fails the old one stays."""
-        if self._steps is not None or self.closed:
+        if not self._can_start():
             return
         self.pause()
         try:
@@ -344,8 +360,11 @@ class VideoTab:
         except ValueError as err:
             self.say(f"Not opened: {err}")
             return
-        take = self._run(f"Opening {path.name}", self.worker.run(
-            "lib.recordings.replay:open_take", path, *arguments))
+        self._start(f"Opening {path.name}", "lib.recordings.replay:open_take",
+                    (path, *arguments), lambda take: self._take_opened(path, take))
+
+    def _take_opened(self, path: Path, take):
+        """open_take has ended; take is None if it failed or was cancelled."""
         if take is None:
             if not self.closed:
                 self.say(f"Not opened: {path.name}   {self.worker.note}")
@@ -361,31 +380,53 @@ class VideoTab:
         self._opened()
         self.go(0)
 
-    def job(self, title, function, *args):
+    def job(self, title, function, *args, then):
         """
-        (result, note) of a job of the worker, run in a progress window; result is None if it
-        failed or was cancelled. None if it was not run, or the tab was closed meanwhile.
+        Run a job of the worker in a progress window; then(result, note) when it ended, result
+        None if it failed or was cancelled; not called if it could not start or the tab was
+        closed meanwhile.
         """
-        if self._steps is not None or self.closed:
-            return None
+        if not self._can_start():
+            return
         self.pause()
-        result = self._run(title, self.worker.run(function, *args))
-        if self.closed:
-            return None
-        return result, self.worker.note
+        self._start(title, function, args, lambda result: None if self.closed
+                    else then(result, self.worker.note))
 
-    def _run(self, title, steps):
-        """What steps return, None if they failed or were cancelled."""
-        self._steps = steps
+    def _can_start(self) -> bool:
+        """Whether a job can start now; if not, the status line says why."""
+        if self.closed:
+            return False
+        if self._steps is not None:
+            raise_open(self.progress)
+            self.say("Wait for the job in its window to end")
+            return False
+        if self.worker.busy:
+            self.say(f"Busy with {self.worker.title}: wait for it to end")
+            return False
+        return True
+
+    def _start(self, title, function, args, then):
+        """Run function of the worker with args in a progress window; then(result)."""
         try:
-            return ProgressWindow(self.frame, title, steps).result
-        except tk.TclError:
-            if not self.closed:      # the program is not being closed
-                raise
-            return None
-        finally:
-            steps.close()
+            steps = self.worker.run(function, *args, title=title)
+        except Exception as err:     # busy, or its process cannot start
+            self.say(f"Not started: {err}")
+            return
+        self._run(title, steps, then)
+
+    def _run(self, title, steps, then):
+        """
+        Run steps in a progress window, which blocks nothing; then(result) when they ended,
+        result None if they failed or were cancelled, also if the tab was closed meanwhile.
+        """
+        def ended(result):
             self._steps = None
+            then(result)
+            if not self.closed:
+                self._sync()
+        self._steps = steps
+        self.progress = ProgressWindow(self.frame, title, steps, on_end=ended)
+        self._sync()
 
     # ------------------------------------------------------------------
     # Marking a range
@@ -504,7 +545,7 @@ class VideoTab:
         """The program is being closed."""
         self.closed = True
         self.pause()
-        if self._steps is not None:
-            self._steps.close()
+        if self.progress is not None:
+            self.progress.close()          # a job that runs is cancelled
         if self.take is not None:
             self.take.close()

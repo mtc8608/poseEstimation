@@ -18,7 +18,8 @@ The file also holds the signals ticked for the trails and the table of Replay
 (train_networks(), save_train_networks()): {"selected": kind, "tabs": {kind: {"net": {...},
 "inputs": [...]}}}, checked by the Train tab (lib/learning/net_config.py). And the Predict card
 of the Live tab (live_predict(), save_live_predict()): {"model": name, "tuned": bool,
-"threshold": text, "hold": text, "every": text, "on": bool}, checked by that card.
+"threshold": text, "hold": text, "every": text, "on": bool, "reps_method": key of
+C.REPS_METHODS (the Reps card's)}, checked by those cards.
 
 Values are handled as plain JSON types: numbers, booleans, "#rrggbb" for colours
 and text for paths (relative to the project folder when inside it). _apply()

@@ -3,8 +3,9 @@ interface/components/widgets.py
 
 The parts that the tabs and windows share:
 
-    Modal           a window over the others
-    ProgressWindow  one that runs a long job
+    Popup           a window over the others that blocks nothing
+    raise_open      brings an open one to the front
+    ProgressWindow  one that runs a long job, a step at a time
     ScrollArea      a frame that scrolls
     RowList         rows of a text and buttons in it
     ViewCard        what is drawn on the video, and the buttons of the windows
@@ -109,14 +110,40 @@ def check_form(fields, parse, raw: dict, boxes: dict):
 # ----------------------------------------------------------------------------
 # Windows
 # ----------------------------------------------------------------------------
-class Modal:
-    """A window in front of the one of parent; show() blocks until it closes."""
+def raise_open(popup) -> bool:
+    """Bring popup (a Popup or None) to the front if it is open; True if it was."""
+    if popup is None or not popup.is_open:
+        return False
+    popup.lift()
+    return True
 
-    def __init__(self, parent, title: str):
+
+class Popup:
+    """
+    A window in front of the one of parent that blocks nothing: the main window stays usable.
+    result is what it gives, None until then; on_closed(result) is called once when it closes.
+    One of a kind is open at a time: its opener keeps it, and raise_open brings it to the front.
+    """
+
+    def __init__(self, parent, title: str, on_closed=None):
+        self.result = None
+        self.on_closed = on_closed
+        self.is_open = True
         self.win = tk.Toplevel(parent)
         self.win.title(title)
         self.win.transient(parent.winfo_toplevel())
         self.win.protocol("WM_DELETE_WINDOW", self.close)
+        # Destroyed with its parent: no longer open, and on_closed is not called.
+        self.win.bind("<Destroy>", self._destroyed, add="+")
+
+    def _destroyed(self, event):
+        if event.widget is self.win:
+            self.is_open = False
+
+    def lift(self):
+        self.win.deiconify()
+        self.win.lift()
+        self.win.focus_set()
 
     def buttons(self, text: str, command, other="Cancel", state=tk.NORMAL):
         """The row of buttons at the end; returns the first one. The other one closes."""
@@ -133,31 +160,32 @@ class Modal:
         label.pack(side=tk.TOP, fill=tk.X, padx=C.UI_PADDING)
         return label
 
-    def show(self):
-        self.win.wait_visibility()     # a grab needs a visible window
-        self.win.grab_set()
-        self._visible()
-        self.win.wait_window()
-
-    def _visible(self):
-        """The window has just appeared."""
-
     def close(self):
-        self.win.destroy()
+        if not self.is_open:
+            return
+        self.is_open = False
+        try:
+            self.win.destroy()
+        except tk.TclError:          # the program is being closed
+            pass
+        if self.on_closed is not None:
+            self.on_closed(self.result)
 
 
-class ProgressWindow(Modal):
+class ProgressWindow(Popup):
     """
-    Runs steps, a generator of (fraction done, text), or (fraction done, text, new lines of
-    a log), and blocks until it closes; result
-    is what that returned, None if it failed or was cancelled. It closes by itself when
-    all went well; closing it earlier cancels.
+    Runs steps, an iterator of (fraction done, text), or (fraction done, text, new lines of
+    a log), a step at a time between the main window's events; result is what it returned,
+    None if it failed or was cancelled. on_end(result) is called once when the job ends:
+    done, failed, or cancelled by closing the window. It closes by itself when all went
+    well; one that failed stays to say why.
     """
 
-    def __init__(self, parent, title, steps):
-        super().__init__(parent, title)
-        self.steps = steps
-        self.result = self.job = None
+    def __init__(self, parent, title, steps, on_end=None, on_closed=None):
+        super().__init__(parent, title, on_closed)
+        self.steps, self.on_end = steps, on_end
+        self.job = None
+        self.running = True          # the job has not ended
         pad = C.UI_PADDING
         self._above()
         self.bar = ttk.Progressbar(self.win, maximum=1.0, length=420)
@@ -165,7 +193,7 @@ class ProgressWindow(Modal):
         self.status = tk.Label(self.win, anchor="w", justify=tk.LEFT, wraplength=420)
         self.status.pack(side=tk.TOP, fill=tk.X, padx=pad)
         self._below()
-        self.show()
+        self.job = self.win.after(1, self._step)
 
     def _above(self):
         """Widgets above the bar."""
@@ -176,9 +204,6 @@ class ProgressWindow(Modal):
         self.btn = tk.Button(self.win, text="Cancel", width=10, command=self.close)
         self.btn.pack(side=tk.TOP, anchor="e", padx=pad, pady=pad)
 
-    def _visible(self):
-        self.job = self.win.after(1, self._step)
-
     def _step(self):
         """One step, then give the window time to react."""
         self.job = None
@@ -186,9 +211,11 @@ class ProgressWindow(Modal):
             done, text, *lines = next(self.steps)
         except StopIteration as end:
             self.result = end.value
+            self._ended()
             self._done()
             return
         except Exception as err:     # files, codecs, models and processes fail in many ways
+            self._ended()
             self._failed(err)
             return
         self.bar.config(value=done)
@@ -207,10 +234,27 @@ class ProgressWindow(Modal):
         self.status.config(text=f"Failed: {err}", fg="red")
         self.btn.config(text="Close")
 
-    def close(self):
-        if self.job is not None:
-            self.win.after_cancel(self.job)
+    def _ended(self):
+        """The job has ended: tell on_end, once."""
+        if not self.running:
+            return
+        self.running = False
         self.steps.close()
+        if self.on_end is not None:
+            self.on_end(self.result)
+
+    def close(self):
+        """Close it; a job that runs is cancelled."""
+        if not self.is_open:
+            return
+        if self.job is not None:
+            try:
+                self.win.after_cancel(self.job)
+            except tk.TclError:
+                pass
+            self.job = None
+        self.result = None if self.running else self.result
+        self._ended()
         super().close()
 
 

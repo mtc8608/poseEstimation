@@ -5,7 +5,8 @@ The labels a trained model (lib/learning/train.py) gives a take's corrected pose
 timeline of Replay:
 
     predict    a job of the worker (lib/common/worker.py): per level of the tree, the chunks
-               (first, last, label) the model finds
+               (first, last, label) the model finds, and what Replay counts the reps from
+               (lib.learning.reps.count)
     Predictor  a trained model loaded once, which gives frames their label paths; predict and
                the Live tab's process (interface/processes/predict_process.py) use it
     Hold       a label per frame, each kept at least some frames (against flicker), one frame at
@@ -120,15 +121,27 @@ def levels_of(paths: list, depth: int) -> dict:
 def predict(model_dir, corrected, times, threshold: float | None = None,
             hold_frames: int = C.PREDICT_HOLD_FRAMES):
     """
-    Generator of (fraction done, text) that returns {level (1..): [(first, last, label path)]}
-    for corrected poses (PoseResults or None) at times, by the model in model_dir; threshold
-    None: the model's tuned one per label, a number: that one for all.
+    Generator of (fraction done, text) that returns (levels, reps): levels is
+    {level (1..): [(first, last, label path)]} for corrected poses (PoseResults or None) at
+    times, by the model in model_dir; threshold None: the model's tuned one per label, a
+    number: that one for all. reps is what lib.learning.reps.count needs to count the take's
+    repetitions: {"nodes", "peaks" (reps.learn_peaks of the model's dataset, or the text of why
+    they could not be learned), "paths" (held, per frame), "state", "t", "valid"}.
     """
+    from lib.learning import reps
+
     yield 0.0, f"Loading {Path(model_dir).name}"
     model = Predictor(model_dir, threshold)
     yield 0.3, "Predicting"
-    paths = hold(model.paths(*features.from_poses(corrected, times)), hold_frames)
-    return levels_of(paths, model.levels)
+    state, world, t, valid = features.from_poses(corrected, times)
+    paths = hold(model.paths(state, world, t, valid), hold_frames)
+    try:
+        peaks = reps.learn_peaks(C.DATASETS_DIR / model.config.get("dataset", ""), model.nodes)
+    except (OSError, ValueError, KeyError) as err:
+        peaks = str(err) or type(err).__name__
+    return levels_of(paths, model.levels), {"nodes": model.nodes, "peaks": peaks,
+                                            "paths": paths, "state": state, "t": t,
+                                            "valid": valid}
 
 
 def save_live(path: Path, model: str, threshold: float | None, hold_frames: int,

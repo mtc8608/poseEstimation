@@ -33,6 +33,7 @@ from lib.ui.layouts import Layout
 from interface.components.plot_editor import PlotEditor
 from interface.processes.plot_process import Pose, cursor_at
 from interface.components.style_window import StyleWindow
+from interface.components.widgets import raise_open
 
 
 class PlotWindow:
@@ -71,6 +72,7 @@ class PlotWindow:
         self._busy = False         # one is being made
         self._job = None           # scheduled _poll
         self.names = None          # version -> name in the legends, None: the usual ones
+        self.editor = None         # the PlotEditor, once opened; it closes with the window
 
     @property
     def is_open(self) -> bool:
@@ -273,11 +275,19 @@ class PlotWindow:
         self._change(lambda: self.layouts.changed(shown.resized(*size)))
 
     def _edit(self, plot, row: int, column: int):
-        """Change a plot, or add one (None) in a cell."""
+        """Change a plot, or add one (None) in a cell; one editor at a time."""
+        if raise_open(self.editor):
+            self.note.config(text="Finish the open plot editor first")
+            return
         shown = self.layouts.shown
-        new = PlotEditor(self.win, shown, plot, row, column).result
-        if new is not None:
-            self._change(lambda: self.layouts.changed(shown.put(new, plot)))
+
+        def done(new):
+            # The editor is not modal: only into the layout it was opened on, if unchanged.
+            if new is not None and self.layouts.shown is shown:
+                self._change(lambda: self.layouts.changed(shown.put(new, plot)))
+            elif new is not None:
+                self.note.config(text="Not changed: the layout changed while it was edited")
+        self.editor = PlotEditor(self.win, shown, plot, row, column, done)
 
     def _toggle_legend(self, plot):
         self._change(lambda: self.layouts.changed(

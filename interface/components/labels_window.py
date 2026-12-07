@@ -25,18 +25,17 @@ from tkinter import messagebox, ttk
 
 import constants as C
 from lib.recordings import annotations
-from interface.components.widgets import Modal
+from interface.components.widgets import Popup
 
 SEP = "\x1f"      # between the levels of a row's id
 
 
-class LabelsWindow(Modal):
-    """result: the tree that was saved, None if it was not."""
+class LabelsWindow(Popup):
+    """on_closed(tree): the tree that was saved, None if it was not."""
 
-    def __init__(self, parent, tree: dict):
-        super().__init__(parent, "Labels")
+    def __init__(self, parent, tree: dict, on_closed):
+        super().__init__(parent, "Labels", on_closed)
         self.tree = copy.deepcopy(tree)
-        self.result = None
         pad = C.UI_PADDING
         body = tk.Frame(self.win)
         body.pack(side=tk.TOP, fill=tk.BOTH, expand=True, padx=pad, pady=pad)
@@ -65,7 +64,6 @@ class LabelsWindow(Modal):
         self.error = self.error_label()
         self.buttons("Save", self.save)
         self._fill()
-        self.show()
 
     # ------------------------------------------------------------------
     def _path(self) -> tuple[str, ...]:

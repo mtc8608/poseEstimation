@@ -14,7 +14,7 @@ import constants as C
 from lib.common.values import parse_number
 from lib.ui.layouts import AXES, TIME, VERSIONS, Curve, Layout, Plot
 from lib.ui.signals import SIGNALS
-from interface.components.widgets import Modal, ScrollArea, free_colour
+from interface.components.widgets import Popup, ScrollArea, free_colour
 
 NAMES = {TIME: "Time", **{key: signal.label for key, signal in SIGNALS.items()}}
 IDS = {name.lower(): key for key, name in NAMES.items()}
@@ -91,17 +91,17 @@ class CurveRow:
         return Curve(*keys, self.version_var.get(), self.axis_var.get(), self.colour)
 
 
-class PlotEditor(Modal):
+class PlotEditor(Popup):
     """
-    For a plot of a layout, or for a new one (None) in a cell; blocks until it closes.
-    result: the Plot, None if it was cancelled.
+    For a plot of a layout, or for a new one (None) in a cell. on_closed(plot): the Plot, None
+    if it was cancelled.
     """
 
-    def __init__(self, parent, layout: Layout, plot: Plot | None, row: int, column: int):
-        super().__init__(parent, "Edit plot" if plot else "Add plot")
+    def __init__(self, parent, layout: Layout, plot: Plot | None, row: int, column: int,
+                 on_closed):
+        super().__init__(parent, "Edit plot" if plot else "Add plot", on_closed)
         self.layout, self.plot = layout, plot
         self.row, self.column = row, column
-        self.result = None
         self.rows = []
         pad = C.UI_PADDING
         head = tk.Frame(self.win)
@@ -134,7 +134,6 @@ class PlotEditor(Modal):
             self.add_curve()
         self.win.update_idletasks()      # the area asks for no width itself
         self.area.canvas.config(width=self.area.inside.winfo_reqwidth())
-        self.show()
 
     def _add_row(self, curve):
         self.rows.append(CurveRow(self, curve))

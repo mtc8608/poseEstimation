@@ -14,6 +14,7 @@ model, and below it eight tabs. Live:
     |                                                   |  [Plots]          |
     |                                                   | Individual [P001v]|
     |                                                   | Predict   ...     |
+    |                                                   | Reps      ...     |
     |                                                   | Overlay   ...     |
     +---------------------------------------------------+-------------------+
     |  fps, delay, inference time, recording time, file name                |  status
@@ -100,6 +101,15 @@ What each control does
                          labels of its frames are written beside it
                          (<stem> + constants.PREDICTED_SUFFIX), also when its
                          labels are not shown.
+    Reps                 the repetitions counted while Predict is On, per
+                         top-level movement of the model's labels that has an
+                         Eccentric and a Concentric, by the method chosen
+                         (lib/learning/reps.py); a RepsCard
+                         (interface/components/reps_card.py), its method kept in
+                         settings.json with the Predict card and shared with
+                         Replay's Reps card (either box sets both). Reset,
+                         another method or another model count from 0; never
+                         saved.
     Overlay              what is written on the video: the predicted label per
                          level, the body angle, and the text height; the same
                          ticks as Replay's Overlay card
@@ -174,6 +184,7 @@ from interface.tabs.dataset_tab import DatasetTab
 from interface.components.overlay_card import OverlayCard, predicted_lines
 from interface.components.playback import PlotWindow
 from interface.components.predict_card import PredictCard
+from interface.components.reps_card import RepsCard
 from interface.tabs.population_tab import PopulationTab
 from interface.tabs.replay_tab import ReplayTab
 from interface.components.settings_window import SettingsWindow
@@ -199,6 +210,7 @@ class PoseApp:
         self.stuck = None           # Pipeline whose camera could not be released yet
         self.config = None          # what they run, see _configure
         self.dialog_open = False    # the Capture prompt is showing
+        self.capture_prompt = None  # the CapturePrompt, once opened
         self.settings_open = False  # the Settings window is open
         self.closing = False        # the window is being closed
         self.tick_job = None        # id of the scheduled _tick, to cancel it
@@ -239,9 +251,11 @@ class PoseApp:
         self.body_reason = ""       # why there is no model to use
         self.corrected_with = None  # (body model, field of view) last corrected with
 
-        # For long jobs of the other tabs; started now so that it is warm.
+        # For long jobs of the other tabs; started now so that it is warm. Training has a
+        # process of its own, so the other tabs can go on while a model trains.
         self.worker = Worker()
         self.worker.start()
+        self.train_worker = Worker()
 
         # Tk needs a reference to the current image kept alive somewhere,
         # otherwise Python garbage-collects it and the label goes blank.
@@ -308,6 +322,10 @@ class PoseApp:
         self.predict_card = PredictCard(controls, live=True, start=settings.live_predict(),
                                         on_change=self._prediction_changed)
         self.predict_card.frame.pack(side=tk.TOP, fill=tk.X, pady=(0, pad))
+        self.reps_card = RepsCard(controls,
+                                  settings.live_predict().get("reps_method", C.REPS_METHOD),
+                                  self._reps_method_chosen, self._reps_reset)
+        self.reps_card.frame.pack(side=tk.TOP, fill=tk.X, pady=(0, pad))
         self.live_overlay = OverlayCard(controls, C.LIVE_OVERLAYS, settings.overlay(),
                                         self._save_overlay, self._save_correction,
                                         lambda text: self.status_rec.config(text=text),
@@ -337,7 +355,8 @@ class PoseApp:
 
         self.replay = ReplayTab(self.notebook, self._replay_context, self._signals_changed,
                                 settings.plot_signals(), self.worker, self._save_correction,
-                                self.plot, settings.overlay(), self._save_overlay)
+                                self.plot, settings.overlay(), self._save_overlay,
+                                self.reps_card.method(), self._replay_reps_method)
         self.notebook.add(self.replay.frame, text="Replay")
         self.population = PopulationTab(self.notebook, self._replay_context,
                                         self._signals_changed, settings.plot_signals(),
@@ -345,7 +364,7 @@ class PoseApp:
         self.notebook.add(self.population.frame, text="Population")
         self.dataset = DatasetTab(self.notebook, self._body_model, self.worker)
         self.notebook.add(self.dataset.frame, text="Dataset")
-        self.train = TrainTab(self.notebook, self.worker)
+        self.train = TrainTab(self.notebook, self.train_worker)
         self.notebook.add(self.train.frame, text="Train")
 
         self.subjects_tab = None     # not there yet when it first reports
@@ -392,8 +411,10 @@ class PoseApp:
         self.view.chk_corrected.config(
             state=tk.NORMAL if self._can_correct else tk.DISABLED,
             disabledforeground=self.grey if self.body_model is not None else "red")
-        self.predict_card.set_state(not locked and self._can_correct and train.torch_found()
-                                    and self.predict_card.folder() is not None)
+        usable = (not locked and self._can_correct and train.torch_found()
+                  and self.predict_card.folder() is not None)
+        self.predict_card.set_state(usable)
+        self.reps_card.set_state(usable)
         self._push_prediction()
 
     def _load_layouts(self):
@@ -459,7 +480,7 @@ class PoseApp:
         """The Predict card changed: store it, and give the threads what it asks for."""
         if store:
             try:
-                settings.save_live_predict(self.predict_card.state())
+                self._store_live_predict()
             except (OSError, ValueError) as err:
                 self.status_rec.config(text=f"Could not save the Predict card: {err}")
         card, self.prediction = self.predict_card, None
@@ -469,6 +490,36 @@ class PoseApp:
                 self.prediction = Prediction(card.folder(), values["threshold"],
                                              values["hold"], values["every"])
         self._sync_buttons()
+
+    def _store_live_predict(self):
+        """Keep the Predict card and the Reps card's method. OSError, ValueError."""
+        settings.save_live_predict({**self.predict_card.state(),
+                                    "reps_method": self.reps_card.method()})
+
+    def _reps_method_chosen(self, method: str):
+        """Another way to count the repetitions: kept, shown on Replay too (which counts its
+        take again), and counted from 0."""
+        try:
+            self._store_live_predict()
+        except (OSError, ValueError) as err:
+            self.status_rec.config(text=f"Could not save the Reps card: {err}")
+        self.replay.show_reps_method(method)
+        if self.pipeline is not None:
+            self.pipeline.set_reps(method)
+
+    def _replay_reps_method(self, method: str):
+        """Replay's Reps card chose another method: Live's card takes it, and it is kept."""
+        self.reps_card.set_method(method)
+        try:
+            self._store_live_predict()
+        except (OSError, ValueError) as err:
+            self.replay.say(f"Could not save the Reps card: {err}")
+        if self.pipeline is not None:
+            self.pipeline.set_reps(method)
+
+    def _reps_reset(self):
+        if self.pipeline is not None:
+            self.pipeline.reset_reps()
 
     def _push_prediction(self):
         """The threads label the movement only with a corrected pose."""
@@ -655,6 +706,7 @@ class PoseApp:
             self.dataset.files.reload()
             self.dataset.reload()
         elif new == str(self.train.frame):
+            self.train.files.reload()
             self.train.reload()
         elif new == str(self.subjects_tab.frame):
             self.subjects_tab.reload()
@@ -684,6 +736,7 @@ class PoseApp:
         self.t_prev = None
         self.shown_s.value = self.delay_ms.value = None
         self.pipeline = Pipeline(cap, self.config, self.t_app_start)
+        self.pipeline.set_reps(self.reps_card.method())
         self._push_prediction()
         self.pipeline.start()
         self.plot_frozen = False
@@ -721,18 +774,20 @@ class PoseApp:
 
         self.subjects_tab.reload()
         active = self.subjects_tab.active
-        # The frame loop keeps running behind the prompt, so lock the buttons.
+        # The frame loop keeps running beside the prompt, so lock the buttons.
         self.dialog_open = True
         self._sync_buttons()
-        try:
-            prompt = CapturePrompt(self.root, self.subjects_tab.people,
-                                   active.id if active else None)
-        finally:
-            self.dialog_open = False
-            if not self.closing:
-                self._sync_buttons()
-        person = prompt.result
-        if self.closing or person is None:
+        self.capture_prompt = CapturePrompt(self.root, self.subjects_tab.people,
+                                            active.id if active else None, self._capture_chosen)
+
+    def _capture_chosen(self, person):
+        """The Capture prompt closed; person is None if it was cancelled."""
+        prompt = self.capture_prompt
+        self.dialog_open = False
+        if self.closing:
+            return
+        self._sync_buttons()
+        if person is None:
             return
         self.subjects_tab.reload()       # it may have been added in the prompt
         self.subjects_tab.select(person.id)
@@ -758,6 +813,7 @@ class PoseApp:
         self.replay.files.reload()               # it shows that folder
         self.population.files.reload()
         self.dataset.files.reload()
+        self.train.files.reload()
         self.annotate.files.reload()
         text = "Settings saved"
         if waiting:
@@ -905,6 +961,7 @@ class PoseApp:
         """Compose and show a frame of the video, and the status lines."""
         config, res, take = result.config, result.res, self.take
         shown = self._compose(image, result)
+        self.reps_card.show(result.reps)
         now = time.perf_counter()
         if self.take_state == "countdown":
             remaining = max(take.deadline - now, 0.0)
@@ -1001,9 +1058,11 @@ class PoseApp:
         self.train.close()
         self.cut.close()
         self.annotate.close()
+        self.subjects_tab.close()
         self.plot.close()
         self.plot_generated.close()
         self.worker.stop()
+        self.train_worker.stop()
         for model in self.models.values():
             model.close()
         self.root.destroy()

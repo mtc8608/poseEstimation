@@ -16,10 +16,14 @@ expressed by parameterising something already here.
 - **Wiring**: `interface/user_interface.py` (Tkinter) calls `lib/`.
 - **Individuals**: `lib/recordings/subjects.py` (fields, checks, files); their UI is
   `interface/tabs/subjects_tab.py`.
-- **Windows, lists and forms**: `interface/components/widgets.py` (`Modal`, `ProgressWindow`,
+- **Windows, lists and forms**: `interface/components/widgets.py` (`Popup`, `raise_open`, `ProgressWindow`,
   `ScrollArea`, `RowList`, `ViewCard`, `TakeForm`, `radio_row`, `show_image`, `fit_image` (a frame scaled to its room, Live and
   `VideoTab`), `video_types`, `check_form`, `mark`). The Predict and Overlay cards of Replay and Live: `interface/components/predict_card.py`
   and `interface/components/overlay_card.py` (with `predicted_lines`).
+- **Pop-ups never block the main window**: a window of the app is a `Popup` (no grab, no `wait_window`) that hands
+  its result to `on_closed(result)`; a `ProgressWindow` steps its job between the main window's events and calls
+  `on_end(result)`. One of a kind is open at a time: its opener keeps it, and its button brings it to the front
+  (`raise_open`). Native dialogs (confirmations, file pickers, colour chooser, name prompts) stay modal.
 - **Tree of folders and videos** (Replay, Population, Dataset): `interface/components/file_tree.py`, placed
   beside a tab by `with_tree`; options: no open, no "Other file...", several rows (`selected()`). It only reads, the rest is the tab's.
 - **Number checks and JSON files**: `lib/common/values.py`; it must not import `constants`.
@@ -54,7 +58,11 @@ expressed by parameterising something already here.
 - **Threads and processes**: only Tk's thread touches widgets; `_tick`, rescheduled with
   `root.after`, shows what the others did. The Live work is in the threads of
   `interface/processes/pipeline.py` (no other threads, locks only there); long jobs of the other tabs run
-  in the process of `lib/common/worker.py` (`Worker.run`, a generator for `ProgressWindow`); it may
+  in the process of `lib/common/worker.py` (`Worker.run`, the steps for a `ProgressWindow`), one job at a
+  time: `run` refuses a second (`busy`, `title`), and the tabs' `_sync` follow it through `watch`, so their job
+  buttons are off while it is busy. Training has a `Worker` of its own (the Train tab's), so the other tabs go on
+  meanwhile; `Worker.finish` throws `Finish` into the job, which ends it early keeping what it has (training:
+  the best epoch), or is cancelled if it does not catch it. A worker may
   start `Helpers`, which it must stop, for the parallel parts (the fit does).
   These two, the helpers and `serve` in `interface/processes/plot_process.py`, `interface/processes/results_process.py` and
   `interface/processes/predict_process.py` (Live's movement model, started by the pipeline's predict thread) are the only loops outside the UI.
@@ -71,15 +79,16 @@ expressed by parameterising something already here.
 - **Datasets** of generated subjects: `lib/recordings/dataset.py` (`build`, a job of the worker), its UI
   `interface/tabs/dataset_tab.py`, whose Datasets list under the tree holds those written (`train.datasets`); a click
   loads one's takes (`dataset.take_video`) and settings into the cards, Delete deletes it (`train.delete`); a take's corrected poses without its video: `lib.recordings.replay.read_movement`.
-- **Movement models**: `lib/learning/` (`features`, `net_config`, `networks`, `metrics`, `train`, `predict`, `results`), the only place that
+- **Movement models**: `lib/learning/` (`features`, `net_config`, `networks`, `metrics`, `train`, `predict`, `results`, `reps`, `net_diagram`), the only place that
   imports torch, and only inside the jobs of the worker or Live's predictor process (`predict.Predictor`); their UI is `interface/tabs/train_tab.py` (also where both are deleted, `train.delete`), their predictions
   the Predict card and timeline lanes of `interface/tabs/replay_tab.py`, and live the predict thread of the pipeline with Live's
-  Predict card (a held label every Nth frame, over the last frames the network sees; `predict.Hold`). Training and predicting share `features.py`; Replay and the
+  Predict card (a held label every Nth frame, over the last frames the network sees; `predict.Hold`); the repetitions counted on the held labels in that thread (`reps`, a counter per method of `C.REPS_METHODS`; the angle peaks learned in the predictor process from the model's dataset) and shown on Live's Reps card (`interface/components/reps_card.py`), never saved. Training and predicting share `features.py`; Replay and the
   results decode a frame's label path alike, by `metrics.decode`. scikit-learn is imported inside the functions of `metrics`. A trained
   model's results are its Results window (`interface/components/results_window.py`, one per model, `open_results`), whose pages
   `interface/processes/results_process.py` draws in a process of its own. A network's settings: a default in
   `C.MODEL_NET_DEFAULTS`, a field in `net_config.PAGES` (its tab on the Train tab and its check follow) and its use in
-  `networks.py`; at the defaults the networks keep their weights' names, so older models load.
+  `networks.py`, with its box and parameter count in `net_diagram.py` (the Train tab's Diagram window,
+  `interface/components/net_diagram_window.py`); at the defaults the networks keep their weights' names, so older models load.
 - **Regression script** of the pose correction: `tools/regression.py`, run from the command line; outside the app, it only
   reads recordings. A change of the correction, the model or the fit is compared with its baseline.
 - **Import of videos, and of clips**: `lib/recordings/importing.py`.

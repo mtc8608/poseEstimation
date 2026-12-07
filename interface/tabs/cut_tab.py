@@ -88,12 +88,13 @@ class CutTab(VideoTab):
         on = {True: tk.NORMAL, False: tk.DISABLED}
         span = self.timeline.range
         for button in (self.btn_add, self.btn_clear):
-            button.config(state=on[span is not None])
+            button.config(state=on[span is not None and self._steps is None])
         self.btn_add.config(text="Add chunk" if self.edited is None else "Update chunk")
         for number, buttons in self.rows.buttons.items():
-            for button in buttons:
-                button.config(state=on[not self.chunks[number].name])
-        self.btn_save_all.config(state=on[bool(self.unsaved)])
+            save, remove = buttons
+            save.config(state=on[not self.chunks[number].name and self.free])
+            remove.config(state=on[not self.chunks[number].name and self._steps is None])
+        self.btn_save_all.config(state=on[bool(self.unsaved) and self.free])
 
     @property
     def unsaved(self) -> list[int]:
@@ -216,11 +217,15 @@ class CutTab(VideoTab):
 
     def save(self, numbers: list[int]):
         """Make takes of chunks; those made before a failure or a cancel stay."""
-        if self._steps is not None or self.closed:
+        if not self._can_start():
             return
         self.pause()
         names = {}          # number -> name its take gets
-        done = self._run("Saving chunks", self._save_steps(numbers, names))
+        self._run("Saving chunks", self._save_steps(numbers, names),
+                  lambda done: self._saved(numbers, names, done))
+
+    def _saved(self, numbers, names, done):
+        """Saving has ended; done is a text about the last one, None if it failed."""
         if self.closed:
             return
         for number, name in names.items():
@@ -229,6 +234,7 @@ class CutTab(VideoTab):
             if (chunk.person.folder / f"{name}.csv").is_file():
                 chunk.name = name
         saved = [number for number in numbers if self.chunks[number].name]
+        # Chunks cannot be removed or changed while they are saved (_sync).
         if self.edited in saved:
             self.clear()
         else:

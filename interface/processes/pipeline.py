@@ -15,7 +15,9 @@ The work of the Live tab, in threads, so that the window only has to show the re
 The predict thread gives the corrected poses to a trained movement model, which runs in a
 process of its own (interface/processes/predict_process.py), on every Nth frame and on the
 last frames it sees back; the label is held between, and kept at least some frames
-(lib.learning.predict.Hold). Without a Prediction it only passes the results on. The labels of a
+(lib.learning.predict.Hold). The held labels and the poses' joint angles also count the
+repetitions, by the method set with set_reps (lib.learning.reps); the counts start at 0 when
+the model or the method changes, or with reset_reps, and are never saved. Without a Prediction it only passes the results on. The labels of a
 take's frames are written beside it when it ends (lib.learning.predict.save_live); a Prediction
 given during a take counts from the end of that take.
 
@@ -42,7 +44,7 @@ import constants as C
 from lib.common.smoothing import Ema
 from lib.common.take_csv import TakeWriter
 from lib.common.worker import spawn
-from lib.learning import features
+from lib.learning import features, reps
 from lib.learning.predict import Hold, save_live
 from lib.modeling.kinematics import Correction, PoseSolver
 from lib.modeling.models import PoseResult
@@ -116,6 +118,7 @@ class Result:
     end: bool = False         # no poses: the take is over
     predicted: tuple | None = None    # label path of the movement model, held
     predict_text: str = ""    # for the status line
+    reps: tuple | None = None     # (method, {movement: reps}, problem text); None: no model
 
 
 class Inbox:
@@ -207,6 +210,8 @@ class Pipeline:
         self._to_recorder = Inbox(max_packets=C.STAGE_QUEUE_FRAMES)
         self._to_predict = Inbox(max_packets=C.STAGE_QUEUE_FRAMES)
         self._prediction = None   # Prediction asked for, None: none
+        self._reps_method = C.REPS_METHOD     # key of C.REPS_METHODS
+        self._reps_reset = 0      # grows with every reset_reps
         self._threads = {name: threading.Thread(target=self._guard, args=(name, body),
                                                 name=f"pipeline {name}", daemon=True)
                          for name, body in (("camera", self._camera), ("model", self._model),
@@ -237,6 +242,14 @@ class Pipeline:
     def set_prediction(self, prediction: Prediction | None):
         """Label the movement with another model or none, from the next frame outside a take."""
         self._prediction = prediction
+
+    def set_reps(self, method: str):
+        """Count the repetitions by another method (key of C.REPS_METHODS), from 0."""
+        self._reps_method = method
+
+    def reset_reps(self):
+        """Count the repetitions from 0 again."""
+        self._reps_reset += 1
 
     def arm(self, take: Take):
         """Start a take with the first frame at its deadline or after."""
@@ -389,6 +402,7 @@ class Pipeline:
         model = _Model()
         prediction, take = None, None         # in use, and the take its labels are of
         labels, ran = [], False               # of that take's frames; the model ran on one
+        counter, counting = None, None        # reps.Counter, and (model, method, reset) it is of
         try:
             while (packet := self._to_predict.get()) is not None:
                 result = packet.result
@@ -405,6 +419,12 @@ class Pipeline:
                         model.use(prediction)
                     model.generation(packet.config.generation)
                     result.predicted, result.predict_text = model.step(result)
+                    if model.ready and not model.failed:
+                        now = (model.loaded, self._reps_method, self._reps_reset)
+                        if now != counting:
+                            counter, counting = reps.make(now[1], model.nodes, model.peaks), now
+                        counter.step(result.predicted, model.state, result.t, model.valid)
+                        result.reps = (now[1], dict(counter.counts), counter.problem)
                     if take is not None:
                         labels.append(result.predicted)
                         ran = ran or model.ready
@@ -487,6 +507,9 @@ class _Model:
         self.ready = False        # loaded
         self.failed = ""          # why it cannot be used
         self.frames = 0           # how many frames it is given at once
+        self.nodes, self.peaks = [], {}     # its label paths; reps.learn_peaks' answer
+        self.loaded = 0           # grows with every model that is ready
+        self.state, self.valid = None, False    # joint angles of the last frame, it has a pose
         self._buffer = deque()    # (state, world, t, valid) of the last frames
         self._hold = None
         self._count = 0           # frames since the start, for every
@@ -530,6 +553,7 @@ class _Model:
         if not self.ready:
             return None, "   predict: loading"
         state, world, t, valid = features.from_poses([result.corrected], [result.t])
+        self.state, self.valid = state[0], bool(valid[0])
         self._buffer.append((state[0], world[0], t[0], valid[0]))
         while len(self._buffer) > self.frames:
             self._buffer.popleft()
@@ -556,8 +580,10 @@ class _Model:
             self.failed = "its process ended"
             return
         if kind == "ready":
-            frames, _levels = about
+            frames, _levels, nodes, self.peaks = about
+            self.nodes = [tuple(n) for n in nodes]
             self.frames, self.ready = max(frames, C.LIVE_PREDICT_MIN_FRAMES), True
+            self.loaded += 1
         elif kind == "path":
             path, self._ms = about
             self._raw = tuple(path) if path is not None else None

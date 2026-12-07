@@ -30,7 +30,11 @@ The tree is that of Replay (interface/components/file_tree.py), with several row
 "Add to ..." puts the selected videos, and those in the selected folders, in a split. A take
 can be in one split only; adding it to another moves it. Only takes that can be generated
 are added: MediaPipe's, in an individual's folder whose model is accepted, with annotated
-segments (Annotate tab); a row shows how many, the line below a split the labels found. The
+segments (Annotate tab); a row shows how many, the lines below a split the labels found, one
+label path per line on the colour of its exercise (constants.ANNOTATE_COLOURS), in white
+on the dark ones. The take list and the labels have a fixed height (C.DATASET_LIST_ROWS,
+C.DATASET_LABEL_ROWS) and scroll, so the cards below stay in the window. In the
+tree each video in a split has that split's background (constants.DATASET_SPLIT_TINTS). The
 Generate card is that of the Population tab (interface/components/generation_card.py);
 "mixed" draws each sample's sex. The Windows card sets how many 1 s windows (Window s) are
 cut, how far apart, and how many movements are spliced from pieces of several takes. The
@@ -63,7 +67,7 @@ from lib.learning import train
 from lib.recordings import annotations, dataset, replay, subjects
 from interface.components.file_tree import with_tree
 from interface.components.generation_card import GenerationCard
-from interface.components.widgets import ProgressWindow, RowList, check_form, mark
+from interface.components.widgets import ProgressWindow, RowList, ScrollArea, check_form, mark
 
 SPLITS = dataset.SPLITS
 SEED_MAX = 2 ** 32 - 1
@@ -80,6 +84,8 @@ class DatasetTab:
         self.takes = {split: {} for split in SPLITS}   # split -> {path: TakeSource}
         self.closed = False
         self._busy = False        # a dataset is being written
+        self.progress = None      # its ProgressWindow
+        worker.watch(lambda: None if self.closed else self._sync())
 
         pad = C.UI_PADDING
         self.frame = tk.Frame(parent)
@@ -91,7 +97,8 @@ class DatasetTab:
 
         card = tk.LabelFrame(main, text="Splits", padx=pad, pady=pad)
         card.pack(side=tk.TOP, fill=tk.X, padx=pad, pady=pad)
-        self.titles, self.lists, self.label_lines, self.btn_add = {}, {}, {}, {}
+        self.titles, self.lists, self.btn_add = {}, {}, {}
+        self.label_titles, self.label_lines = {}, {}
         for col, (split, (name, _)) in enumerate(C.DATASET_SPLITS.items()):
             card.columnconfigure(col, weight=1, uniform="split")
             column = tk.Frame(card)
@@ -101,9 +108,14 @@ class DatasetTab:
             box = tk.Frame(column, relief=tk.SUNKEN, borderwidth=1)
             box.pack(side=tk.TOP, fill=tk.X)
             self.lists[split] = RowList(box, C.DATASET_LIST_ROWS)
-            self.label_lines[split] = tk.Label(column, anchor="w", justify=tk.LEFT,
-                                               wraplength=C.REPLAY_TREE_WIDTH_PX)
-            self.label_lines[split].pack(side=tk.TOP, fill=tk.X)
+            self.label_titles[split] = tk.Label(column, anchor="w")
+            self.label_titles[split].pack(side=tk.TOP, fill=tk.X)
+            box = tk.Frame(column, relief=tk.SUNKEN, borderwidth=1)
+            box.pack(side=tk.TOP, fill=tk.X)
+            probe = tk.Label(box, text=" ")
+            self.label_lines[split] = ScrollArea(box, C.DATASET_LABEL_ROWS
+                                                 * probe.winfo_reqheight())
+            probe.destroy()
             self.btn_add[split] = tk.Button(column, text=f"Add to {name}",
                                             command=lambda s=split: self.add(s))
             self.btn_add[split].pack(side=tk.TOP, anchor="w", pady=(pad, 0))
@@ -180,7 +192,7 @@ class DatasetTab:
         for button in (*self.btn_add.values(), self.btn_new):
             button.config(state=free)
         self.btn_delete.config(state=free if self.loaded_dir is not None else tk.DISABLED)
-        has_takes = any(self.takes.values())
+        has_takes = any(self.takes.values()) and not self.worker.busy
         self.btn_generate.config(state=free if has_takes else tk.DISABLED)
         for rows in self.lists.values():
             for buttons in rows.buttons.values():
@@ -189,6 +201,9 @@ class DatasetTab:
 
     def _show(self):
         """The takes and labels of each split, as they are now."""
+        # One colour per exercise (first label), the same in every split.
+        firsts = sorted({label.split(" > ")[0] for takes in self.takes.values()
+                         for t in takes.values() for label in t.label_paths})
         for split, (name, _) in C.DATASET_SPLITS.items():
             takes = self.takes[split]
             self.titles[split].config(
@@ -198,7 +213,23 @@ class DatasetTab:
                  for path, t in takes.items()},
                 [("Remove", lambda p, s=split: self.remove(s, p))])
             labels = sorted({label for t in takes.values() for label in t.label_paths})
-            self.label_lines[split].config(text=f"Labels: {', '.join(labels) or '-'}")
+            self.label_titles[split].config(text="Labels:" if labels else "Labels: -")
+            area = self.label_lines[split]
+            lines = area.inside
+            for child in lines.winfo_children():
+                child.destroy()
+            lines.config(height=1)       # an emptied frame keeps its height otherwise
+            for label in labels:
+                colour = C.ANNOTATE_COLOURS[firsts.index(label.split(" > ")[0])
+                                            % len(C.ANNOTATE_COLOURS)]
+                r, g, b = (int(colour[i:i + 2], 16) / 255 for i in (1, 3, 5))
+                dark = 0.299 * r + 0.587 * g + 0.114 * b < C.ANNOTATE_DARK_BELOW
+                line = tk.Label(lines, text=label, anchor="w", bg=colour,
+                                fg="white" if dark else "black")
+                line.pack(side=tk.TOP, fill=tk.X)
+                area.add_wheel(line)
+            area.canvas.yview_moveto(0)
+        self.files.mark({path: split for split in SPLITS for path in self.takes[split]})
         self._sync()
 
     # ------------------------------------------------------------------
@@ -323,23 +354,28 @@ class DatasetTab:
         """Write a dataset in a progress window."""
         if self._busy or self.closed:
             return
+        if self.worker.busy:
+            self.say(f"Busy with {self.worker.title}: wait for it to end")
+            return
         spec, text = self._spec()
         if spec is None:
             self.say(f"Not generated: {text}")
             return
         counts = dataset.counts(spec.total, spec.percents)
-        self._busy = True
-        self._sync()
-        steps = self.worker.run("lib.recordings.dataset:build", spec)
+        title = f"Dataset {spec.name}"
         try:
-            folder = ProgressWindow(self.frame, f"Dataset {spec.name}", steps).result
-        except tk.TclError:
-            if not self.closed:       # the program is not being closed
-                raise
+            steps = self.worker.run("lib.recordings.dataset:build", spec, title=title)
+        except Exception as err:     # busy, or its process cannot start
+            self.say(f"Not generated: {err}")
             return
-        finally:
-            steps.close()
-            self._busy = False
+        self._busy = True
+        self.progress = ProgressWindow(self.frame, title, steps,
+                                       on_end=lambda folder: self._generated(folder, counts))
+        self._sync()
+
+    def _generated(self, folder, counts):
+        """Writing a dataset has ended; folder is None if it failed or was cancelled."""
+        self._busy = False
         if self.closed:
             return
         self._sync()
@@ -467,3 +503,5 @@ class DatasetTab:
 
     def close(self):
         self.closed = True
+        if self.progress is not None:
+            self.progress.close()          # a dataset being written is cancelled

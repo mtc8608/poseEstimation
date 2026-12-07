@@ -4,33 +4,41 @@ interface/tabs/train_tab.py
 The Train tab of interface/user_interface.py: trains movement models on the datasets of the
 Dataset tab and shows how well they do (lib/learning/train.py):
 
-    +--------------------------------------+---------------------------------------------+
-    |  Datasets                            |  Trained models                             |
-    |   dataset_001  train n ... [Delete]  |   model_001  dataset_001  TCN  F1           |
-    |   facts of the picked one            |                         [Results] [Delete]  |
-    +------------------+-------------------+---------------------------------------------+
-    |  Network                         |  Training                                       |
-    |  [TCN][TCN + GRU][ST-GCN]...     |  Epochs, Batch, Learning rate, Smoothing,       |
-    |   Depth & dilation  Width  Block |  Progress, Seed                                 |
-    |   Head (GRU, Graph)              |  Device (o) auto ( ) cuda ( ) cpu               |
-    |   Inputs [x] Angles ...          |  Thresholds (o) Max F1 ...  Min. P, Fixed       |
-    |                                  |  Name [model_001]   [Train]                     |
-    +------------------+-----------------------------------------------------------------+
-    |  status                                                                            |
-    +------------------------------------------------------------------------------------+
+    +---------+--------------------------------------+-----------------------------------------+
+    | tree of |  Datasets                            |  Trained models                         |
+    | folders |   dataset_001  train n ... [Delete]  |   model_001  dataset_001  TCN  F1       |
+    | and     |   facts of the picked one            |                     [Results] [Delete]  |
+    | videos, +--------------------------------------+-----------------------------------------+
+    | coloured|  Network                         |  Training                                   |
+    | by the  |  [TCN][TCN + GRU][ST-GCN]...     |  Epochs, Batch, Learning rate, Smoothing,   |
+    | picked  |   Depth & dilation  Width  Block |  Progress, Seed                             |
+    | dataset |   Head (GRU, Graph)              |  Device (o) auto ( ) cuda ( ) cpu           |
+    |         |   Inputs [x] Angles ...          |  Thresholds (o) Max F1 ...  Min. P, Fixed   |
+    |         |                                  |  Name [model_001]   [Train]                 |
+    |         +----------------------------------+---------------------------------------------+
+    |         |  status                                                                        |
+    +---------+--------------------------------------------------------------------------------+
 
-Click a dataset to train on it. Results opens a trained model's Results window
+Click a dataset to train on it. The tree is that of Replay (interface/components/file_tree.py),
+without open: a click shows what a video is. The videos of the picked dataset's takes, from its
+manifest, have the background of their split (constants.DATASET_SPLIT_TINTS); with none picked,
+none has. Results opens a trained model's Results window
 (interface/components/results_window.py): its history, curves, confusions and intervals on
 Validation and Test, and the network it is. The Thresholds of the Training card are the rule
 by which each label's threshold is tuned on Validation at the end of a training.
 The Network card has a tab per kind of network (C.MODEL_KINDS) with its settings
 (lib/learning/net_config.py) and inputs; the two-stream one has a page per stream and one
-shared. The open tab is the network trained. When Train starts, the tabs whose settings are
+shared. The open tab is the network trained. Diagram opens a window that draws it, with its
+parameters, on every change (interface/components/net_diagram_window.py). When Train starts, the tabs whose settings are
 right are stored in settings.json, with the open one, and come back at the next start.
 Delete deletes a dataset or trained model for good, after a confirmation; the models trained on
 a deleted dataset are kept.
-Train runs lib.learning.train:train in the worker, in a window that draws the losses and
-validation scores of each epoch (TrainWindow) and stays open at the end, with a Results button. Without torch, Train is off and the status
+Train runs lib.learning.train:train in a worker of its own (the other tabs' jobs go on meanwhile),
+in a window that blocks nothing, draws the losses and validation scores of each epoch over its
+whole room (TrainWindow) and stays open at the end, with a Results button. Its Stop ends the
+training at once and keeps the best epoch so far; Early-stop patience ends it when the
+validation loss has not improved for that many epochs (0: off). Train is off while one runs; a
+finished window may stay open beside the next one. Without torch, Train is off and the status
 says how to install it; the rest works. torch is never imported in this process.
 """
 
@@ -41,9 +49,11 @@ from types import SimpleNamespace
 
 import constants as C
 import settings
-from lib.common.values import parse_number
-from lib.learning import net_config, train
+from lib.common.values import parse_number, read_json
+from lib.learning import net_config, net_diagram, train
 from lib.recordings import dataset
+from interface.components.file_tree import with_tree
+from interface.components.net_diagram_window import NetDiagramWindow
 from interface.components.results_window import close_results, open_results
 from interface.components.widgets import (ProgressWindow, RowList, check_form, mark,
                                           radio_row)
@@ -60,49 +70,88 @@ class TrainWindow(ProgressWindow):
     The progress of a training, with three panels over the epochs: the train and validation
     loss and their parts (dashed); the validation macro F1, AUROC and AUPRC; the validation
     AUPRC of each level-1 label, with the macro AUPRC of each level bold. The kept epoch so
-    far is a dotted line. A row of the history is a dict of lib.learning.train.
+    far is a dotted line. A row of the history is a dict of lib.learning.train. The figure
+    fills the window and follows its size. It blocks nothing; Stop ends the training after the
+    batch under way and keeps the best epoch so far (on_stop(), Worker.finish), Cancel throws
+    it all away. It stays open at the end, with Results.
     """
 
-    SMALL = ("TkDefaultFont", 8)
+    FONT = ("TkDefaultFont", C.TRAIN_PLOT_FONT_PT)
+
+    def __init__(self, parent, title, steps, on_end, on_stop):
+        self.on_stop = on_stop
+        self.stopping = False         # Stop was pressed
+        super().__init__(parent, title, steps, on_end=on_end)
 
     def _above(self):
-        w, h = C.TRAIN_PLOT_PX
+        self.size = C.TRAIN_PLOT_PX
         self.rows = []
-        self.plot = tk.Canvas(self.win, width=w, height=h, bg="white", highlightthickness=0)
-        self.plot.pack(side=tk.TOP, padx=C.UI_PADDING, pady=C.UI_PADDING)
+        self.plot = tk.Canvas(self.win, width=self.size[0], height=self.size[1], bg="white",
+                              highlightthickness=0)
+        self.plot.bind("<Configure>", self._resized)
+
+    def _below(self):
+        """Stop and Cancel; the figure takes the room left, so it is packed last."""
+        pad = C.UI_PADDING
+        self.bar.pack_forget()
+        self.status.pack_forget()
+        self.buttons_row = tk.Frame(self.win)
+        self.buttons_row.pack(side=tk.BOTTOM, fill=tk.X, padx=pad, pady=pad)
+        self.btn = tk.Button(self.buttons_row, text="Cancel", width=10, command=self.close)
+        self.btn.pack(side=tk.RIGHT)
+        self.btn_stop = tk.Button(self.buttons_row, text="Stop", width=10, command=self.stop,
+                                  state=tk.DISABLED)
+        self.btn_stop.pack(side=tk.RIGHT, padx=pad)
+        self.status.config(wraplength=0, font=self.FONT)
+        self.status.pack(side=tk.BOTTOM, fill=tk.X, padx=pad)
+        self.bar.pack(side=tk.BOTTOM, fill=tk.X, padx=pad, pady=pad)
+        self.plot.pack(side=tk.TOP, fill=tk.BOTH, expand=True, padx=pad, pady=pad)
+
+    def stop(self):
+        """End the training now; the best epoch so far is evaluated and written."""
+        self.stopping = True
+        self.btn_stop.config(state=tk.DISABLED)
+        self.on_stop()
+        self.status.config(text="Stopping: the epoch under way is dropped, the best one is kept")
+
+    def _resized(self, event):
+        self.size = (max(event.width, 1), max(event.height, 1))
+        self._draw()
 
     def _log(self, lines):
         self.rows += lines
+        if self.running and not self.stopping:      # a whole epoch is there: it can be kept
+            self.btn_stop.config(state=tk.NORMAL)
         self._draw()
 
     def _draw(self):
         self.plot.delete("all")
         if not self.rows:
             return
-        w, h = C.TRAIN_PLOT_PX
+        _, h = self.size
         third = h / 3
         losses = []
         for split, colour in C.TRAIN_PLOT_COLOURS.items():
             for part, dash in C.TRAIN_PLOT_DASHES.items():
-                losses.append((split + part, colour, dash, 2 if not part else 1,
+                losses.append((split + part, colour, dash, 3 if not part else 2,
                                split if not part else ""))
         self._panel(0, third, "Loss: total solid; label, smoothing, progress dashed", losses)
-        scores = [(f"validation_{key}", colour, None, 2, name)
+        scores = [(f"validation_{key}", colour, None, 3, name)
                   for key, (name, colour) in C.TRAIN_PLOT_SCORES.items()]
         self._panel(third, 2 * third, "Validation, macro", scores, (0.0, 1.0))
         level1 = sorted({k for r in self.rows for k in r
                          if k.startswith("validation_auprc:") and " > " not in k})
-        labels = [(k, C.PLOT_PALETTE[i % len(C.PLOT_PALETTE)], None, 1, "")
+        labels = [(k, C.PLOT_PALETTE[i % len(C.PLOT_PALETTE)], None, 2, "")
                   for i, k in enumerate(level1)]
-        levels = [(f"validation_level{d}_macro_auprc", colour, None, 3, f"level {d}")
+        levels = [(f"validation_level{d}_macro_auprc", colour, None, 4, f"level {d}")
                   for d, colour in enumerate(C.TRAIN_PLOT_LEVEL_COLOURS, start=1)]
         self._panel(2 * third, h, "Validation AUPRC, level-1 labels (thin), levels (bold)",
                     labels + levels, (0.0, 1.0))
 
     def _panel(self, top, bottom, title, series, fixed=None):
         """Lines of series, (key, colour, dash, width, legend), between top and bottom."""
-        c, (w, _) = self.plot, C.TRAIN_PLOT_PX
-        font = tkfont.Font(font=self.SMALL)        # its size on this screen
+        c, (w, _) = self.plot, self.size
+        font = tkfont.Font(font=self.FONT)         # its size on this screen
         line = font.metrics("linespace")
         points = {key: [(r["epoch"], r[key]) for r in self.rows
                         if isinstance(r.get(key), (int, float))] for key, *_ in series}
@@ -111,7 +160,7 @@ class TrainWindow(ProgressWindow):
         hi = hi if hi > lo else lo + 1
         m = max(font.measure(f"{v:.3g}") for v in (lo, hi)) + 8
         y0, y1 = top + line + 6, bottom - line - 2
-        c.create_text(m, top + 2, text=title, anchor="nw", font=self.SMALL)
+        c.create_text(m, top + 2, text=title, anchor="nw", font=self.FONT)
         if not values:
             return
         last = max(r["epoch"] for r in self.rows)
@@ -121,20 +170,20 @@ class TrainWindow(ProgressWindow):
                     y1 - (value - lo) / (hi - lo) * (y1 - y0))
         c.create_line(m, y1, w - 8, y1)
         c.create_line(m, y0, m, y1)
-        c.create_text(m - 4, y0, text=f"{hi:.3g}", anchor="e", font=self.SMALL)
-        c.create_text(m - 4, y1, text=f"{lo:.3g}", anchor="e", font=self.SMALL)
-        c.create_text(w - 8, y1 + 2, text=f"epoch {last}", anchor="ne", font=self.SMALL)
+        c.create_text(m - 4, y0, text=f"{hi:.3g}", anchor="e", font=self.FONT)
+        c.create_text(m - 4, y1, text=f"{lo:.3g}", anchor="e", font=self.FONT)
+        c.create_text(w - 8, y1 + 2, text=f"epoch {last}", anchor="ne", font=self.FONT)
         legend = 0
         for key, colour, dash, width, name in series:
             xy = [p for e, v in points[key] for p in at(e, v)]
             if len(xy) > 2:
                 c.create_line(*xy, fill=colour, width=width, dash=dash or ())
             elif xy:
-                c.create_oval(xy[0] - 2, xy[1] - 2, xy[0] + 2, xy[1] + 2, fill=colour,
+                c.create_oval(xy[0] - 3, xy[1] - 3, xy[0] + 3, xy[1] + 3, fill=colour,
                               outline=colour)
             if name and points[key]:
                 c.create_text(w - 8, y0 + line * legend, text=name, fill=colour, anchor="ne",
-                              font=self.SMALL)
+                              font=self.FONT)
                 legend += 1
         best = next((r for r in reversed(self.rows) if r.get("best")), None)
         if best is not None:                 # the epoch kept so far
@@ -142,20 +191,34 @@ class TrainWindow(ProgressWindow):
             c.create_line(x, y0, x, y1, dash=(2, 3), fill="grey50")
 
     def _done(self):
-        """Stays open, so the curves can be looked at, but no longer holds the app: the
-        Results window it opens must be usable."""
+        """Stays open, so the curves can be looked at, with Results; says why it stopped."""
         self.job = None
         self.bar.config(value=1.0)
-        self.status.config(text=f"Written: {self.result}")
-        self.btn.config(text="Close")
-        self.win.grab_release()
-        tk.Button(self.win, text="Results", width=10,
+        try:
+            result = read_json(Path(self.result) / train.METRICS)
+        except (OSError, ValueError):
+            result = {}
+        why = {"early": "stopped early: the validation loss stopped improving",
+               "user": "stopped by you"}.get(result.get("stopped"), "")
+        self.status.config(text=f"Written: {self.result}   best epoch "
+                                f"{result.get('best_epoch', '?')} of "
+                                f"{result.get('epochs_run', '?')} run" + (f", {why}" if why else ""))
+        self._finished()
+        tk.Button(self.buttons_row, text="Results", width=10,
                   command=lambda: open_results(self.win.master, self.result)).pack(
-            side=tk.TOP, anchor="e", padx=C.UI_PADDING, pady=(0, C.UI_PADDING))
+            side=tk.RIGHT, padx=(0, C.UI_PADDING))
+
+    def _failed(self, err):
+        super()._failed(err)
+        self._finished()
+
+    def _finished(self):
+        self.btn.config(text="Close")
+        self.btn_stop.config(state=tk.DISABLED)
 
 
 class TrainTab:
-    """worker: the lib.common.worker.Worker that trains."""
+    """worker: the lib.common.worker.Worker that trains, the Train tab's own."""
 
     def __init__(self, parent, worker):
         self.worker = worker
@@ -165,23 +228,27 @@ class TrainTab:
         self.dataset_dir = None          # picked dataset folder
         self.model_dir = None            # picked trained model folder
         self._datasets, self._trained = {}, {}
+        self.diagram = None              # the NetDiagramWindow, once opened
+        self.window = None               # the TrainWindow of the last training
 
         pad = C.UI_PADDING
         self.frame = tk.Frame(parent)
-        lists = tk.Frame(self.frame)
+        self.files, main = with_tree(self.frame, None, None, self.say)
+        lists = tk.Frame(main)
         lists.pack(side=tk.TOP, fill=tk.X, padx=pad, pady=pad)
         lists.columnconfigure(0, weight=1, uniform="list")
         lists.columnconfigure(1, weight=1, uniform="list")
         self.data_list, self.data_facts = self._list(lists, 0, "Datasets")
         self.model_list, _ = self._list(lists, 1, "Trained models", facts=False)
 
-        cards = tk.Frame(self.frame)
+        cards = tk.Frame(main)
         cards.pack(side=tk.TOP, fill=tk.BOTH, expand=True, padx=pad, pady=(0, pad))
         self._network_card(cards).pack(side=tk.LEFT, fill=tk.Y)
         self._training_card(cards).pack(side=tk.LEFT, fill=tk.Y, padx=(pad, 0))
 
-        self.status = tk.Label(self.frame, anchor="w", font=("monospace", 10))
+        self.status = tk.Label(main, anchor="w", font=("monospace", 10))
         self.status.pack(side=tk.BOTTOM, fill=tk.X, padx=pad, pady=(0, pad))
+        self.files.reload()
         self.reload()
         if not self.torch:
             self.say(TORCH_HINT)
@@ -228,6 +295,9 @@ class TrainTab:
             self._net_tab(kind, frame, stored.get("tabs", {}).get(kind))
         if stored.get("selected") in self.kind_frames:
             self.kinds.select(self.kind_frames[stored["selected"]])
+        self.kinds.bind("<<NotebookTabChanged>>", lambda _e: self._draw_diagram())
+        tk.Button(card, text="Diagram", command=self.show_diagram).pack(
+            side=tk.TOP, anchor="w", pady=(C.UI_PADDING, 0))
         return card
 
     def _net_tab(self, kind, frame, stored):
@@ -265,6 +335,7 @@ class TrainTab:
         self.inputs[kind] = {}
         for key, name in C.MODEL_INPUTS.items():
             self.inputs[kind][key] = tk.BooleanVar(value=key in inputs)
+            self.inputs[kind][key].trace_add("write", lambda *_: self._draw_diagram())
             tk.Checkbutton(row, text=name, variable=self.inputs[kind][key]).pack(side=tk.LEFT)
         self.reach_labels[kind] = tk.Label(frame, anchor="w", fg="grey30",
                                            font=("TkDefaultFont", 8))
@@ -328,10 +399,44 @@ class TrainTab:
                 net_config.put(net, f.path, net_config.parse(f, self.net_raw[kind][f.path]()))
             except ValueError:
                 self.reach_labels[kind].config(text="Sees ? frames (a setting is not right)")
+                self._draw_diagram()
                 return
-        self.reach_labels[kind].config(
-            text=f"The convolutions see {net_config.reach(kind, net)} frames, this one included"
-                 + ("; the GRU sees all frames before" if "gru" in net else ""))
+        self.reach_labels[kind].config(text=self._reach_text(kind, net))
+        self._draw_diagram()
+
+    @staticmethod
+    def _reach_text(kind, net):
+        return (f"The convolutions see {net_config.reach(kind, net)} frames, this one included"
+                + ("; the GRU sees all frames before" if "gru" in net else ""))
+
+    def show_diagram(self):
+        """The window of the diagram of the open network tab, drawn again on every change."""
+        if self.diagram is not None and self.diagram.open:
+            self.diagram.lift()
+        else:
+            self.diagram = NetDiagramWindow(self.frame)
+        self._draw_diagram()
+
+    def _draw_diagram(self):
+        """Draw the open tab's network in the diagram window, if it is open; with the picked
+        dataset's number of labels, if one is picked."""
+        if self.diagram is None or not self.diagram.open:
+            return
+        kind = self._selected_kind()
+        title = C.MODEL_KINDS[kind]
+        net, _, text = self._read_net(kind, quiet=True)
+        inputs = [g for g, v in self.inputs.get(kind, {}).items() if v.get()]
+        if not text and not inputs:
+            text = "Inputs: tick at least one"
+        if text:
+            self.diagram.show(title, None, f"Not drawn: {text}")
+            return
+        m = self._datasets.get(self.dataset_dir)
+        labels = len(m["nodes"]) if m is not None else None
+        if m is not None:
+            title += f"   on {self.dataset_dir.name}, {labels} labels"
+        self.diagram.show(title, net_diagram.layout(kind, net, inputs, labels),
+                          self._reach_text(kind, net))
 
     def _selected_kind(self):
         tab = self.kinds.nametowidget(self.kinds.select())
@@ -360,9 +465,21 @@ class TrainTab:
                                    start=start, unit=unit)
         self.fields = [
             field("epochs", "Epochs", 1, C.TRAIN_EPOCHS_MAX, True, C.TRAIN_EPOCHS),
+            field("early_stop", "Early-stop patience", 0, C.TRAIN_EPOCHS_MAX, True,
+                  C.TRAIN_EARLY_STOP, "epochs without a better validation loss; 0 = off"),
             field("batch", "Batch", 1, C.TRAIN_BATCH_MAX, True, C.TRAIN_BATCH, "windows"),
             field("learning_rate", "Learning rate", 1e-7, 1, False, C.TRAIN_LEARNING_RATE,
-                  "Adam"),
+                  "Adam; the start or peak of the schedule"),
+            field("lr_warmup", "Warmup", 0, C.TRAIN_EPOCHS_MAX, True, C.TRAIN_LR_WARMUP,
+                  "epochs of linear rise (Cosine)"),
+            field("lr_rise", "Rise", 0, 1, False, C.TRAIN_LR_RISE,
+                  "share of the steps rising (One-cycle)"),
+            field("lr_factor", "Factor", 0, 1, False, C.TRAIN_LR_FACTOR,
+                  "rate times this on a plateau (Plateau)"),
+            field("lr_patience", "Patience", 1, C.TRAIN_EPOCHS_MAX, True, C.TRAIN_LR_PATIENCE,
+                  "epochs without a gain before a cut (Plateau)"),
+            field("lr_final", "Final rate", 0, 1, False, C.TRAIN_LR_FINAL,
+                  "share of the rate: end (Cosine, One-cycle), floor (Plateau)"),
             field("smooth", "Smoothing", 0, 100, False, C.TRAIN_SMOOTH,
                   "weight of the frame-to-frame change"),
             field("progress", "Progress", 0, 100, False, C.TRAIN_PROGRESS,
@@ -373,7 +490,19 @@ class TrainTab:
             field("fixed_threshold", "Fixed threshold", 0, 1, False, C.TRAIN_THRESHOLD,
                   "for Fixed, and untunable labels")]
         self.boxes = {}
-        row = self._fields(grid, self.fields[:-2], self.boxes)
+        lr_keys = {k for keys in C.TRAIN_LR_FIELDS.values() for k in keys}
+        lr_fields = [f for f in self.fields if f.key in lr_keys]
+        rest = [f for f in self.fields if f.key not in lr_keys]
+        row = self._fields(grid, rest[:4], self.boxes)
+        # How the learning rate changes as training runs; boxes it does not use are greyed.
+        tk.Label(grid, text="Schedule").grid(row=row, column=0, sticky="w")
+        self.schedule = tk.StringVar(value=C.TRAIN_LR_SCHEDULE)
+        schedules = tk.Frame(grid)
+        schedules.grid(row=row, column=1, columnspan=2, sticky="w", padx=C.UI_PADDING)
+        radio_row(schedules, C.TRAIN_LR_SCHEDULES, self.schedule, command=self._sync_schedule)
+        row = self._fields(grid, lr_fields, self.boxes, row + 1)
+        row = self._fields(grid, rest[4:-2], self.boxes, row)
+        self._sync_schedule()
         tk.Label(grid, text="Device").grid(row=row, column=0, sticky="w")
         self.device = tk.StringVar(value=C.TRAIN_DEVICES[0])
         devices = tk.Frame(grid)
@@ -393,6 +522,12 @@ class TrainTab:
         self.btn_train = tk.Button(card, text="Train", command=self.start)
         self.btn_train.pack(side=tk.TOP, anchor="w", pady=(C.UI_PADDING, 0))
         return card
+
+    def _sync_schedule(self):
+        """Grey the schedule boxes the chosen schedule does not use."""
+        used = C.TRAIN_LR_FIELDS[self.schedule.get()]
+        for key in {k for keys in C.TRAIN_LR_FIELDS.values() for k in keys}:
+            self.boxes[key].config(state=tk.NORMAL if key in used else tk.DISABLED)
 
     @staticmethod
     def _next_name():
@@ -445,7 +580,9 @@ class TrainTab:
             f"{len(m['nodes'])} labels, window {m.get('window_s', '?')} s, "
             f"spliced {m.get('splice_percent', '?')} %, sex {m.get('sex', '?')}\n"
             + ", ".join(" > ".join(n) for n in m["nodes"] if len(n) == 1)))
+        self.files.mark(dataset.split_videos(m))
         self._sync()
+        self._draw_diagram()
 
     def pick_dataset(self, path):
         self.dataset_dir = path
@@ -504,16 +641,23 @@ class TrainTab:
                 inner, body = self.pages[kind][page]
                 inner.select(body)
             return None, f"{C.MODEL_KINDS[kind]}: {text}"
+        # Greyed schedule boxes are not checked; the spec keeps their defaults.
+        schedule = self.schedule.get()
+        unused = {k for keys in C.TRAIN_LR_FIELDS.values() for k in keys
+                  } - set(C.TRAIN_LR_FIELDS[schedule])
+        fields = [f for f in self.fields if f.key not in unused]
         values, _, text = check_form(
-            self.fields, lambda f, raw: parse_number(raw, f.lo, f.hi, f.whole),
-            {key: box.get() for key, box in self.boxes.items()}, self.boxes)
+            fields, lambda f, raw: parse_number(raw, f.lo, f.hi, f.whole),
+            {f.key: self.boxes[f.key].get() for f in fields}, self.boxes)
         if text:
             return None, text
+        schedule_values = {k: values[k] for k in C.TRAIN_LR_FIELDS[schedule]}
         spec = train.TrainSpec(
             name=self.name_box.get().strip(), dataset=str(self.dataset_dir), kind=kind, net=net,
             inputs=[k for k, v in self.inputs[kind].items() if v.get()],
-            epochs=values["epochs"], batch=values["batch"],
-            learning_rate=values["learning_rate"], smooth=values["smooth"],
+            epochs=values["epochs"], early_stop=values["early_stop"], batch=values["batch"],
+            learning_rate=values["learning_rate"], lr_schedule=schedule, **schedule_values,
+            smooth=values["smooth"],
             progress=values["progress"], device=self.device.get(), seed=values["seed"],
             threshold_rule=self.rule.get(), min_precision=values["min_precision"],
             fixed_threshold=values["fixed_threshold"])
@@ -531,18 +675,20 @@ class TrainTab:
             self.say(f"Not trained: {text}")
             return
         saved = self._save_networks(spec.kind)
-        self._busy = True
-        self._sync()
-        steps = self.worker.run("lib.learning.train:train", spec)
+        title = f"Training {spec.name}"
         try:
-            folder = TrainWindow(self.frame, f"Training {spec.name}", steps).result
-        except tk.TclError:
-            if not self.closed:       # the program is not being closed
-                raise
+            steps = self.worker.run("lib.learning.train:train", spec, title=title)
+        except Exception as err:     # busy, or its process cannot start
+            self.say(f"Not trained: {err}")
             return
-        finally:
-            steps.close()
-            self._busy = False
+        self._busy = True
+        self.window = TrainWindow(self.frame, title, steps,
+                                  lambda folder: self._trained(folder, saved), self.worker.finish)
+        self._sync()
+
+    def _trained(self, folder, saved):
+        """The training has ended; folder is None if it failed or was cancelled."""
+        self._busy = False
         if self.closed:
             return
         if folder is None:
@@ -556,4 +702,7 @@ class TrainTab:
         self.say(f"Written: {folder}{saved}")
 
     def close(self):
+        """The program is being closed: a training that runs is cancelled."""
         self.closed = True
+        if self.window is not None and self.window.running:
+            self.window.close()

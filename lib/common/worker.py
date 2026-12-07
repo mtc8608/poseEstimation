@@ -4,7 +4,9 @@ lib/common/worker.py
 Work in other processes, so that it does not hold up the window:
 
     spawn        starts a process that runs a function, with this process's settings
-    Worker       a process that runs generators of (fraction done, text), one at a time
+    Worker       a process that runs generators of (fraction done, text), one at a time;
+                 finish() asks the running one to end early but keep what it has
+    Finish       what a job gets at a yield when finish() was called
     Helpers      processes that answer calls, for the parallel parts of a job
     relayed      the steps of a generator, shown in another way
     scaled       the steps of a generator as a part of a longer job
@@ -27,6 +29,14 @@ import settings
 
 class WorkerError(Exception):
     pass
+
+
+class Finish(Exception):
+    """Thrown into a job at a yield by Worker.finish: end early, keeping what there is. A job
+    that does not catch it is cancelled."""
+
+
+FINISH = "finish"        # in a message, instead of a job's target: throw Finish into it
 
 
 def _function(target: str):
@@ -63,24 +73,35 @@ def spawn(target: str, *args, daemon=True):
 # Jobs
 # ----------------------------------------------------------------------------
 def _serve(conn):
-    """Run the jobs that arrive: (number, target, arguments, settings); no target: cancel."""
+    """
+    Run the jobs that arrive: (number, target, arguments, settings). During a job, a message
+    with no target cancels it; one with FINISH throws Finish into it (the first one only).
+    """
     while True:
         number, target, args, values = conn.recv()
-        if target is None:       # of a job that has ended by itself
+        if target is None or target == FINISH:     # of a job that has ended by itself
             continue
         steps = None
         try:
             settings.apply(values)
             steps = _function(target)(*args)
+            finish, asked = False, False
             while True:
                 try:
-                    progress = next(steps)
+                    progress = steps.throw(Finish()) if finish else next(steps)
                 except StopIteration as end:
                     reply = "done", end.value
                     break
+                except Finish:           # a job that does not end early is cancelled
+                    reply = "cancelled", None
+                    break
+                finish = False
                 conn.send((number, "progress", progress))
                 if conn.poll():
-                    conn.recv()      # only its cancellation can come now
+                    _, what, _, _ = conn.recv()
+                    if what == FINISH:
+                        finish, asked = not asked, True
+                        continue
                     reply = "cancelled", None
                     break
         except (EOFError, BrokenPipeError, ConnectionResetError):
@@ -98,13 +119,75 @@ def _serve(conn):
             conn.send((number, "error", str(err)))
 
 
+class _Job:
+    """The steps of a job of a Worker, an iterator; close() cancels it, also before it began."""
+
+    def __init__(self, worker, steps):
+        self.worker, self.steps, self.ended = worker, steps, False
+
+    def __iter__(self):
+        return self
+
+    def __next__(self):
+        try:
+            return next(self.steps)
+        except BaseException:
+            self._end()
+            raise
+
+    def close(self):
+        try:
+            self.steps.close()
+        finally:
+            self._end()
+
+    def _end(self):
+        if not self.ended:
+            self.ended = True
+            self.worker._ended(self)
+
+
 class Worker:
-    """run() gives a job's steps; note says that a cancelled job is still tidying up."""
+    """
+    run() gives a job's steps; note says that a cancelled job is still tidying up. One job at
+    a time: busy says whether one runs and title what it is; the functions given to watch()
+    are called when one starts and when it ends.
+    """
 
     def __init__(self):
         self._process = self._conn = None
         self._tidying = None     # number of a cancelled job that has not ended yet
         self._number = 0
+        self._job = None         # the _Job that runs
+        self._running = None     # its number, once it was sent
+        self.title = ""          # what the job that runs is
+        self._watchers = []
+
+    @property
+    def busy(self) -> bool:
+        return self._job is not None
+
+    def watch(self, function):
+        """Call function() when a job starts and when it ends."""
+        self._watchers.append(function)
+
+    def _tell(self):
+        for function in self._watchers:
+            function()
+
+    def _ended(self, job):
+        if job is self._job:
+            self._job, self._running, self.title = None, None, ""
+            self._tell()
+
+    def finish(self):
+        """Ask the job that runs to end early and keep what it has (Finish); it may not."""
+        if self._running is None or self._conn is None:
+            return
+        try:
+            self._conn.send((self._running, FINISH, (), None))
+        except OSError:
+            pass                 # the job's steps notice that the process ended
 
     def start(self):
         """Start the process, unless it runs. It stays for the next job."""
@@ -121,13 +204,22 @@ class Worker:
             self._conn.close()
         self._process = self._conn = self._tidying = None
 
-    def run(self, target: str, *args):
+    def run(self, target: str, *args, title: str = ""):
         """
-        Generator of (fraction done, text) that runs a generator function, given as
+        Iterator of (fraction done, text) that runs a generator function, given as
         "module:function", in the process, and returns what that returns. Closing it
-        cancels. WorkerError with the text of what went wrong. If the function also
-        yields the new lines of a log, third, all of them are handed on.
+        cancels. WorkerError with the text of what went wrong; at once if a job runs
+        already. If the function also yields the new lines of a log, third, all of them are
+        handed on. title: what the job is, for busy.
         """
+        if self.busy:
+            raise WorkerError(f"busy with {self.title}")
+        self._job = _Job(self, self._steps(target, args))
+        self.title = title or target
+        self._tell()
+        return self._job
+
+    def _steps(self, target, args):
         self._number += 1
         number, last, ended = self._number, (0.0, "Starting"), False
         lines = []               # of the log, not handed on yet
@@ -135,6 +227,7 @@ class Worker:
             try:
                 self.start()
                 self._conn.send((number, target, args, settings.snapshot()))
+                self._running = number
                 while self._conn is not None:        # None once stop() was called
                     wait = C.WORKER_POLL_S
                     while self._conn.poll(wait):

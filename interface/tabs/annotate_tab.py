@@ -48,7 +48,7 @@ from lib.recordings.annotations import Segment
 from lib.recordings.replay import FileClock
 from interface.tabs.video_tab import VideoTab
 from interface.components.labels_window import LabelsWindow
-from interface.components.widgets import RowList
+from interface.components.widgets import RowList, raise_open
 
 
 class AnnotateTab(VideoTab):
@@ -62,6 +62,7 @@ class AnnotateTab(VideoTab):
         self.writable = False     # its file could be read, so it may be written
         self.unsaved = False      # the last change could not be stored
         self.labels = {}          # the tree of labels offered, see annotations
+        self.labels_window = None    # the LabelsWindow, once opened
 
         pad = C.UI_PADDING
         # The Playback card takes the whole width, so the timeline does; Mark is below it.
@@ -170,12 +171,17 @@ class AnnotateTab(VideoTab):
                 self.label_vars[k].set("")
 
     def edit_labels(self):
-        """Make the tree of labels in the Labels window."""
-        self.pause()
-        window = LabelsWindow(self.frame, self.labels)
-        if window.result is None:
+        """Make the tree of labels in the Labels window, or bring the open one to the front."""
+        if raise_open(self.labels_window):
             return
-        self.labels = window.result
+        self.pause()
+        self.labels_window = LabelsWindow(self.frame, self.labels, self._labels_saved)
+
+    def _labels_saved(self, tree):
+        """The Labels window closed; tree is the one it saved, None if it was not."""
+        if tree is None or self.closed:
+            return
+        self.labels = tree
         self._chosen(-1)
         self._show_segments()
         self.say(f"Labels saved in {C.LABELS_FILE.name}")

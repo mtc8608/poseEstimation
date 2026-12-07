@@ -42,7 +42,15 @@ corrected poses of the open take, in the worker: its labels are chunks in the la
 timeline, one lane per level (exercise, variant, phase), coloured per label; a click on one
 goes to its first frame. The card is a PredictCard (interface/components/predict_card.py), shared
 with Live; its values are not kept. Clear takes the chunks away, as opening another take or
-correcting again does.
+correcting again does. In the tree, the videos of the takes of the dataset the chosen model was
+trained on have the background of their split (constants.DATASET_SPLIT_TINTS), as on the Train
+tab; none if that dataset is gone.
+
+The Reps card (interface/components/reps_card.py, shared with Live, without Reset) shows the
+repetitions of the whole take, per top-level movement of the model's labels that has phases,
+counted from the labels and joint angles of the last Predict (lib.learning.reps.count). Another
+method counts again at once; the method is the one Live keeps in settings.json. Clear, opening
+another take or correcting again empties it.
 
 The Overlay card's ticks (interface/components/overlay_card.py, shared with Live) choose what is written on the video at the frame shown: Predicted poses,
 the predicted label of each level of the pose tree, its own part only (bottom left, "pose 2: ArmsCross");
@@ -54,13 +62,14 @@ videos, here and on Live: the Settings field "Overlay text height", saved as it 
 import tkinter as tk
 
 import constants as C
-from lib.learning import train
+from lib.learning import reps, train
 from lib.common.drawing import put_label
 from lib.modeling import kinematics
-from lib.recordings import annotations
+from lib.recordings import annotations, dataset
 from interface.components.correction_panel import CorrectionPanel
 from interface.components.overlay_card import OverlayCard, predicted_lines
 from interface.components.predict_card import PredictCard
+from interface.components.reps_card import RepsCard
 from interface.components.view_area import ViewArea
 from interface.tabs.video_tab import VideoTab
 
@@ -74,11 +83,12 @@ class ReplayTab(VideoTab):
     returns a text if it cannot.
     plot: the PlotWindow, which is this tab's while it is selected. overlay: the ticks of the
     Overlay card to start with, key of C.REPLAY_OVERLAYS -> bool (missing: ticked);
-    on_overlay(ticks) stores them and returns a text if it cannot.
+    on_overlay(ticks) stores them and returns a text if it cannot. reps_method: the Reps card's
+    method to start with; on_reps_method(key) stores another one.
     """
 
     def __init__(self, parent, context, on_signals, selection: dict, worker, on_save, plot,
-                 overlay: dict, on_overlay):
+                 overlay: dict, on_overlay, reps_method: str, on_reps_method):
         super().__init__(parent, worker, on_pick=self.pick_chunk, tree=True, playback=True,
                          lanes=C.PREDICT_LANES)
         self.context, self.plot = context, plot
@@ -86,13 +96,15 @@ class ReplayTab(VideoTab):
         self.predicted = {}       # chunk key -> (first, last, label path)
         self.levels = []          # levels predicted, in order
         self.segments = []        # annotated segments of the open take
+        self.reps_data = None     # what the last Predict gives reps.count, None: none
+        self.on_reps_method = on_reps_method
         self.on_save = on_save
 
         pad = C.UI_PADDING
         middle = tk.Frame(self.main)
         self.area = ViewArea(self.playback.cards, middle, plot, selection, on_signals,
                              self.job, self.say, on_video=self.refresh)
-        self.predict_card = PredictCard(self.playback.cards)
+        self.predict_card = PredictCard(self.playback.cards, on_change=self._mark_dataset)
         self.btn_predict = tk.Button(self.predict_card.buttons, text="Predict", width=8,
                                      command=self.predict)
         self.btn_predict.pack(side=tk.LEFT)
@@ -100,6 +112,8 @@ class ReplayTab(VideoTab):
                                    command=self.clear_predicted)
         self.btn_clear.pack(side=tk.LEFT, padx=(pad, 0))
         self.predict_card.frame.pack(side=tk.LEFT, fill=tk.Y, padx=(pad, 0))
+        self.reps_card = RepsCard(self.playback.cards, reps_method, self._reps_method_chosen)
+        self.reps_card.frame.pack(side=tk.LEFT, fill=tk.Y, padx=(pad, 0))
         self.overlay = OverlayCard(self.playback.cards, C.REPLAY_OVERLAYS, overlay, on_overlay,
                                    on_save, self.say, self.refresh)
         self.overlay.frame.pack(side=tk.LEFT, fill=tk.Y, padx=(pad, 0))
@@ -113,6 +127,7 @@ class ReplayTab(VideoTab):
         self.correction.frame.pack(fill=tk.BOTH, expand=True)
         self._status_label()
         self.files.reload()          # what it reports needs the status line
+        self._mark_dataset()
         self._sync()
 
     def _sync(self):
@@ -122,10 +137,11 @@ class ReplayTab(VideoTab):
         take = self.take
         can = (take is not None and take.corrected is not None
                and any(c is not None for c in take.corrected) and train.torch_found())
-        self.btn_predict.config(state=tk.NORMAL if can and self._steps is None else tk.DISABLED)
+        self.btn_predict.config(state=tk.NORMAL if can and self.free else tk.DISABLED)
         self.btn_clear.config(state=tk.NORMAL if self.predicted else tk.DISABLED)
         self.correction.set_state(
-            self.take is not None and self.take.body_model is not None, not self.locked)
+            self.take is not None and self.take.body_model is not None and self.free,
+            not self.locked)
 
     def lock(self, locked: bool):
         """The Settings window is open or not: both must not store the parameters."""
@@ -144,6 +160,7 @@ class ReplayTab(VideoTab):
     def _opened(self):
         take = self.take
         self.predicted, self.levels = {}, []      # the timeline dropped its chunks
+        self._set_reps(None)
         self.playback.reset_speed()
         self.files.select(take.path)
         self._show_poses()
@@ -160,16 +177,19 @@ class ReplayTab(VideoTab):
     def reanalyze(self):
         """Correct the poses of the open take again with the parameters of the panel."""
         take = self.take
-        if self._steps is not None or self.closed or take is None or take.body_model is None:
+        if take is None or take.body_model is None or not self._can_start():
             return
         correction = self.correction.correction()
         if correction is None:       # a value is wrong, and marked
             return
         self.pause()
-        corrected = self._run("Correcting", self.worker.run(
-            "lib.recordings.replay:correct", take.results, take.times, take.w, take.h, take.body_model,
-            take.hfov, correction))
-        if self.closed:
+        self._start("Correcting", "lib.recordings.replay:correct",
+                    (take.results, take.times, take.w, take.h, take.body_model, take.hfov,
+                     correction), lambda corrected: self._corrected(take, corrected))
+
+    def _corrected(self, take, corrected):
+        """Correcting has ended; corrected is None if it failed or was cancelled."""
+        if self.closed or self.take is not take:
             return
         if corrected is None:
             self.say(f"Not corrected again   {self.worker.note}")
@@ -195,7 +215,7 @@ class ReplayTab(VideoTab):
     def predict(self):
         """Run the model of the box on the corrected poses of the open take."""
         take = self.take
-        if self._steps is not None or self.closed or take is None or take.corrected is None:
+        if take is None or take.corrected is None or not self._can_start():
             return
         folder = self.predict_card.folder()
         if folder is None:
@@ -205,15 +225,19 @@ class ReplayTab(VideoTab):
         if values is None:
             return
         self.pause()
-        levels = self._run(f"Predicting with {folder.name}", self.worker.run(
-            "lib.learning.predict:predict", folder, take.corrected, take.times,
-            values["threshold"], values["hold"]))
+        self._start(f"Predicting with {folder.name}", "lib.learning.predict:predict",
+                    (folder, take.corrected, take.times, values["threshold"], values["hold"]),
+                    lambda answer: self._predicted(take, folder, answer))
+
+    def _predicted(self, take, folder, answer):
+        """Predicting has ended; answer is None if it failed or was cancelled."""
         if self.closed or self.take is not take:
             return
-        if levels is None:
+        if answer is None:
             self.say(f"Not predicted   {self.worker.note}")
             self._sync()
             return
+        levels, reps_data = answer
         self.predicted, blocks = {}, {}
         self.levels = sorted(level for level in levels if level <= C.PREDICT_LANES)
         for level, chunks in levels.items():
@@ -226,9 +250,39 @@ class ReplayTab(VideoTab):
                 blocks[key] = (first, last, C.ANNOTATE_COLOURS[
                     names.index(label) % len(C.ANNOTATE_COLOURS)], level - 1)
         self.timeline.set_chunks(blocks)
+        self._set_reps(reps_data)
         self.say(f"{folder.name}: " + "   ".join(
             f"level {level} {len(chunks)} chunks" for level, chunks in levels.items()))
         self._sync()
+
+    def _set_reps(self, data):
+        """Count the take's reps from what Predict gave (None: none) by the card's method."""
+        self.reps_data = data
+        if data is None:
+            self.reps_card.show(None)
+            return
+        method = self.reps_card.method()
+        counter = reps.count(method, data["nodes"], data["peaks"], data["paths"],
+                             data["state"], data["t"], data["valid"])
+        self.reps_card.show((method, dict(counter.counts), counter.problem))
+
+    def show_reps_method(self, method: str):
+        """Live's Reps card chose another method: show it, and count the take again."""
+        self.reps_card.set_method(method)
+        self._set_reps(self.reps_data)
+
+    def _reps_method_chosen(self, method: str):
+        """Another way to count: kept, and the take counted again."""
+        self.on_reps_method(method)
+        self._set_reps(self.reps_data)
+
+    def _mark_dataset(self):
+        """Tint in the tree the takes of the dataset the chosen model was trained on."""
+        folder = self.predict_card.folder()
+        name = next((config.get("dataset") for p, config, _ in train.trained() if p == folder),
+                    None)
+        manifest = next((m for p, m in train.datasets() if p.name == name), None)
+        self.files.mark(dataset.split_videos(manifest))
 
     def pick_chunk(self, key):
         """A predicted chunk was clicked: go to its first frame and say what it is."""
@@ -241,6 +295,7 @@ class ReplayTab(VideoTab):
 
     def clear_predicted(self):
         self.predicted, self.levels = {}, []
+        self._set_reps(None)
         self.timeline.set_chunks({})
         self._sync()
 

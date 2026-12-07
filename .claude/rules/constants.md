@@ -18,7 +18,7 @@ It only defines values; its last line overlays `settings.json` on them.
   as default on Replay (the fields of the tab "Correction"). Do not add a
   second mechanism (env var, module global, config file). `settings.json` also keeps the
   ticked signals (`settings.save_plot_signals`), the Train tab's network tabs (`settings.save_train_networks`) and Live's
-  Predict card (`settings.save_live_predict`),
+  Predict card with the Reps card's method (`settings.save_live_predict`),
   which override nothing; nor does `plots.json`
   (`C.PLOTS_FILE`), the layouts of the plots and their style, whose start values are `C.PLOT_STYLE`, written only
   by `lib.ui.layouts.save`. Nor does `labels.json` (`C.LABELS_FILE`), the tree of labels of the

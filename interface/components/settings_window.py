@@ -11,20 +11,20 @@ from pathlib import Path
 from tkinter import colorchooser, filedialog, messagebox, ttk
 
 import settings
-from interface.components.widgets import Modal, check_form, clear_marks
+from interface.components.widgets import Popup, check_form, clear_marks
 
 PAD = 6
 
 
-class SettingsWindow(Modal):
+class SettingsWindow(Popup):
     """
     on_saved(n) is called after a save, n being the number of changes that wait
     for the next launch. on_closed() is called whenever the window closes.
     """
 
     def __init__(self, parent, on_saved, on_closed):
-        self.on_saved, self.on_closed = on_saved, on_closed
-        super().__init__(parent, "Settings")      # not show(): the other windows go on
+        self.on_saved = on_saved
+        super().__init__(parent, "Settings", lambda _result: on_closed())
 
         self.vars = {}      # key -> StringVar or BooleanVar
         self.entries = {}   # key -> Entry (checkboxes have none)
@@ -136,7 +136,3 @@ class SettingsWindow(Modal):
             return
         self.close()
         self.on_saved(waiting)
-
-    def close(self):
-        super().close()
-        self.on_closed()

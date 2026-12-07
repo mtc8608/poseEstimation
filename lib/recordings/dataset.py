@@ -218,6 +218,17 @@ def take_video(take_id: str, root: Path = C.RECORDINGS_DIR) -> Path | None:
     return None
 
 
+def split_videos(manifest: dict | None) -> dict:
+    """{video: split} of the takes a manifest names (None: none); those not found are left out."""
+    found = {}
+    for split, takes in ((manifest or {}).get("takes") or {}).items():
+        for t in takes:
+            video = take_video(t.get("take", ""))
+            if video is not None:
+                found[video] = split
+    return found
+
+
 def label_tree(spec: DatasetSpec) -> dict:
     """The tree of labels of C.LABELS_FILE, with those of the takes' segments added."""
     try:

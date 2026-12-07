@@ -308,6 +308,9 @@ DATASET_CLASS_LEVEL = 1
 # video); the one being changed has TIMELINE_RANGE_COLOUR.
 ANNOTATE_COLOURS = ("#2ca02c", "#ff7f0e", "#9467bd", "#8c564b", "#e377c2", "#17becf",
                     "#bcbd22", "#d62728")
+# Text on one of those colours is white when the colour's brightness (0.299 R + 0.587 G +
+# 0.114 B, 0..1) is below this, else black.
+ANNOTATE_DARK_BELOW = 0.5
 # describe() reads this much of the end of a CSV, bytes; a row is about 2 kB.
 CSV_TAIL_BYTES = 16384
 # A frame up to this many ahead is reached by reading on, others by seeking.
@@ -581,11 +584,15 @@ DATASET_BLEND_S = 0.2
 # Splits: key (folder name) -> (name shown, percent of the samples to start with).
 DATASET_SPLITS = {"train": ("Train", 70), "validation": ("Validation", 15),
                   "test": ("Test", 15)}
+# Background of a video in the trees of the Dataset and Train tabs, by the split it is in
+# (keys of DATASET_SPLITS); light, so the text and the selection stay readable.
+DATASET_SPLIT_TINTS = {"train": "#c8efc8", "validation": "#f6c8c8", "test": "#c8d8f6"}
 DATASET_NAME = "dataset"            # a new dataset's name: this, "_" and the next number
 DATASET_NUMBER_DIGITS = 3           # of that number
 DATASET_SAMPLE_DIGITS = 5           # of a sample's number in its file name
 DATASET_PARTIAL = ".partial"        # a dataset being written is in ".<name>" + this
-DATASET_LIST_ROWS = 8               # rows of the take list of each split
+DATASET_LIST_ROWS = 4               # rows of the take list of each split; more scroll
+DATASET_LABEL_ROWS = 4              # lines of the labels of each split; more scroll
 DATASET_STORE_ROWS = 6              # rows of the list of datasets written, under the tree
 
 FIT_FRAMES = 30            # spread frames used per take
@@ -860,7 +867,9 @@ MODEL_NET_DEFAULTS = {
     "gcn": {"conv": _MODEL_CONV, "graph": _MODEL_GRAPH, "pooling": "mean", "head": _MODEL_HEAD},
     "bone_gcn": {"conv": _MODEL_CONV, "graph": _MODEL_GRAPH, "pooling": "mean",
                  "head": _MODEL_HEAD},
-    "gcn_2s": {"streams": {s: {"conv": _MODEL_CONV, "graph": _MODEL_GRAPH}
+    # each stream its own copy: shared dicts stay shared through deepcopy, and then
+    # net_config.net_of would give both streams the settings of the last one merged
+    "gcn_2s": {"streams": {s: {"conv": dict(_MODEL_CONV), "graph": dict(_MODEL_GRAPH)}
                            for s in ("points", "bones")},
                "fusion": "concat", "pooling": "mean", "head": _MODEL_HEAD},
 }
@@ -879,13 +888,37 @@ TRAIN_EPOCHS_MAX = 10000
 TRAIN_BATCH = 64
 TRAIN_BATCH_MAX = 4096
 TRAIN_LEARNING_RATE = 1e-3
+# How the learning rate changes as training runs (lib/learning/train.py, lr_at), key -> name
+# shown: constant, the rate throughout; cosine, a linear rise from 0 over TRAIN_LR_WARMUP epochs,
+# then a cosine fall to TRAIN_LR_FINAL times the rate at the end; onecycle, from the rate /
+# TRAIN_LR_ONECYCLE_DIV a cosine rise over TRAIN_LR_RISE of the steps to the rate, then a cosine
+# fall to TRAIN_LR_FINAL times it (Smith's one-cycle, as torch's OneCycleLR); plateau, the rate
+# times TRAIN_LR_FACTOR each time the validation loss (without validation windows, the training
+# loss) has not improved for TRAIN_LR_PATIENCE epochs, never below TRAIN_LR_FINAL times the rate.
+# The rate is set before every batch.
+TRAIN_LR_SCHEDULES = {"constant": "Constant", "cosine": "Cosine", "onecycle": "One-cycle",
+                      "plateau": "Plateau"}
+TRAIN_LR_SCHEDULE = "constant"
+TRAIN_LR_WARMUP = 2          # epochs (cosine)
+TRAIN_LR_FINAL = 0.01        # share of the learning rate (cosine and one-cycle end; plateau floor)
+TRAIN_LR_RISE = 0.3          # share of all steps (one-cycle)
+TRAIN_LR_ONECYCLE_DIV = 25.0 # one-cycle starts at the learning rate / this
+TRAIN_LR_FACTOR = 0.5        # the rate is multiplied by this on a plateau
+TRAIN_LR_PATIENCE = 3        # epochs without improvement before a plateau cut
+# Which schedule uses which box of the Training card (the others are greyed out).
+TRAIN_LR_FIELDS = {"constant": (), "cosine": ("lr_warmup", "lr_final"),
+                   "onecycle": ("lr_rise", "lr_final"),
+                   "plateau": ("lr_factor", "lr_patience", "lr_final")}
 # Weight of the smoothing term (squared change of each label's log-probability from frame to
 # frame, cut at TRAIN_SMOOTH_TAU) and of the progress error, beside the label error.
 TRAIN_SMOOTH = 0.15
 TRAIN_SMOOTH_TAU = 4.0
 TRAIN_PROGRESS = 0.5
 TRAIN_DEVICES = ("auto", "cuda", "cpu")   # auto: cuda when there is one
-TRAIN_YIELD_BATCHES = 5      # batches between progress reports (and chances to cancel)
+TRAIN_YIELD_BATCHES = 5      # batches between progress reports (and chances to cancel or stop)
+# Early stopping: training ends when the validation loss has not beaten its best for this many
+# epochs (0 = off; without validation windows it never stops early). The best epoch is kept.
+TRAIN_EARLY_STOP = 10
 # A label holds where its probability is at least its threshold. The thresholds are chosen per
 # label on the Validation windows by a rule, key -> name shown (lib/learning/metrics.py,
 # tune_thresholds): f1, the highest F1; balanced, precision closest to recall; youden, the
@@ -924,15 +957,27 @@ RESULTS_RESIZE_MS = 300
 # stores it as the Settings field.
 RESULTS_FONT_PT = 25
 TRAIN_LIST_ROWS = 8          # rows of the lists of datasets and trained models
-# The training window's plot, width and height: three panels over the epochs (losses; the
-# validation macro scores; the AUPRC of each level-1 label with each level's macro AUPRC bold).
-TRAIN_PLOT_PX = (600, 560)
+# The training window's plot, width and height it opens with (it follows the window's size):
+# three panels over the epochs (losses; the validation macro scores; the AUPRC of each level-1
+# label with each level's macro AUPRC bold); its text size, points as Tk's.
+TRAIN_PLOT_PX = (1100, 850)
+TRAIN_PLOT_FONT_PT = 11
 TRAIN_PLOT_COLOURS = {"train": "#1f77b4", "validation": "#ff7f0e"}     # of the losses
 # Dash of each loss line, by its part (key suffix of the history row): the total solid.
 TRAIN_PLOT_DASHES = {"": None, "_label": (6, 3), "_smooth": (2, 2), "_progress": (6, 2, 2, 2)}
 TRAIN_PLOT_SCORES = {"macro_f1": ("F1", "#2ca02c"), "macro_auroc": ("AUROC", "#d62728"),
                      "macro_auprc": ("AUPRC", "#9467bd")}       # validation, name and colour
 TRAIN_PLOT_LEVEL_COLOURS = ("#000000", "#555555", "#999999")    # macro AUPRC of levels 1, 2, 3
+# Diagram of the network set on the Train tab (interface/components/net_diagram_window.py):
+# window size, px; a box's width, the gap between boxes and between rows, px; the fill of
+# each kind of box (lib/learning/net_diagram.py, Box.kind), RGB hex.
+NET_DIAGRAM_WINDOW_PX = (1100, 380)
+NET_DIAGRAM_BOX_W = 170
+NET_DIAGRAM_GAP = 36
+NET_DIAGRAM_ROW_GAP = 48
+NET_DIAGRAM_COLOURS = {"input": "#e8e8e8", "conv": "#dbe9f6", "block": "#c6dbef",
+                       "graph": "#c7e9c0", "gru": "#fdd0a2", "pool": "#e5f5e0",
+                       "fusion": "#dadaeb", "head": "#fde0dd", "out": "#fcc5c0"}
 # Predictions on Replay: lanes (exercise, variant, phase), the least frames a predicted
 # label is kept before another may follow (against flicker).
 PREDICT_LANES = 3
@@ -954,6 +999,39 @@ PREDICT_EVERY_MAX = 30
 LIVE_PREDICT_MIN_FRAMES = 30
 # A take's predictions made live while it was recorded, beside it: <stem> + this.
 PREDICTED_SUFFIX = "_predicted.json"
+# endregion
+
+
+# region Reps (counted on Live from the movement model's labels, lib/learning/reps.py)
+# The methods of the Reps card, key -> name shown; the one at first start.
+REPS_METHODS = {"phases": "Phases", "peaks": "Angle peaks", "autocorr": "Autocorrelation"}
+REPS_METHOD = "phases"
+# The phase labels a counted movement has below it (a top-level label without both has no row).
+REPS_DOWN_PHASE = "Eccentric"
+REPS_UP_PHASE = "Concentric"
+# Phases: the least frames (after the hold) the Eccentric and the Concentric each last before
+# the end of the Concentric counts a rep.
+REPS_MIN_PHASE_FRAMES = 3
+# Angle peaks, learned from the train split of the model's dataset: the top of a rep is where
+# the Eccentric's progress is at most this, the bottom where it is at least 1 - this.
+REPS_EDGE_PROGRESS = 0.1
+# Angle peaks: a rep goes down past this fraction of the top-to-bottom swing, and counts once
+# it is back up past the second (fractions from the top).
+REPS_PEAK_DOWN = 0.7
+REPS_PEAK_UP = 0.3
+# Autocorrelation (of the joint angles' first principal component): seconds of joint angles
+# looked at, the shortest and longest period (seconds), the least correlation at that period, how often it is found again (frames), the
+# rate the angles are resampled to (Hz) and the least SD an angle needs to be used (degrees).
+REPS_AUTOCORR_WINDOW_S = 12.0
+REPS_PERIOD_MIN_S = 0.5
+REPS_PERIOD_MAX_S = 4.0
+REPS_AUTOCORR_MIN = 0.4
+REPS_AUTOCORR_EVERY = 5
+REPS_AUTOCORR_HZ = 30
+REPS_ANGLE_MIN_SD_DEG = 2.0
+# Angle peaks and Autocorrelation: seconds another counted movement must last before the counts
+# go to it (the model flickers to another movement for moments in the middle of a set).
+REPS_SWITCH_S = 2.0
 # endregion
 
 

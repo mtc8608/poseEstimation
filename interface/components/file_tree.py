@@ -1,8 +1,8 @@
 """
 interface/components/file_tree.py
 
-The tree of folders and videos on the Replay, Population and Dataset tabs, as they are on
-disk in constants.RECORDINGS_DIR. It only reads them.
+The tree of folders and videos on the Replay, Population, Dataset and Train tabs, as they are
+on disk in constants.RECORDINGS_DIR. It only reads them.
 
 with_tree places it beside the rest of a tab.
 
@@ -10,7 +10,8 @@ A click shows what a video is (lib.recordings.replay.describe) below the tree, u
 False; a double click or
 Enter opens it, and folds or unfolds a folder. With multiple (Dataset tab), several rows,
 videos and folders, can be selected; selected() gives them. The disk is read by reload() and by the
-Refresh button, not by itself.
+Refresh button, not by itself. mark() gives videos the background of the dataset split they
+are in (constants.DATASET_SPLIT_TINTS); the marks stay over a reload.
 """
 
 import os
@@ -47,6 +48,7 @@ class FileTree:
 
     def __init__(self, parent, on_open, on_other, on_problem, multiple=False, facts=True):
         self.on_open, self.on_problem = on_open, on_problem
+        self._marks = {}           # row (a video's path) -> split it is in
         pad = C.UI_PADDING
         self.frame = tk.Frame(parent)
         buttons = tk.Frame(self.frame)
@@ -79,6 +81,8 @@ class FileTree:
         self.tree.bind("<Double-Button-1>", self._double_click)
         self.tree.bind("<<TreeviewSelect>>", lambda _e: self._describe())
         self.tree.bind("<Return>", lambda _e: self._open(self.tree.focus()))
+        for split, tint in C.DATASET_SPLIT_TINTS.items():
+            self.tree.tag_configure(split, background=tint)
 
     def reload(self):
         """Read the disk again; unfolded folders and the selection are kept."""
@@ -102,6 +106,16 @@ class FileTree:
         tree.see(row)              # unfolds the folders it is in
         tree.selection_set(row)
         tree.focus(row)
+
+    def mark(self, splits: dict):
+        """Give each video of splits ({path: split key}) its split's background; the others none."""
+        self._marks = {str(Path(path).resolve()): split for path, split in splits.items()}
+        for row in self._rows():
+            self.tree.item(row, tags=self._tags(row))
+
+    def _tags(self, row):
+        split = self._marks.get(row)
+        return (split,) if split in C.DATASET_SPLIT_TINTS else ()
 
     def selected(self) -> list[Path]:
         """The selected rows, videos and folders, in the order of the tree."""
@@ -137,7 +151,7 @@ class FileTree:
                 self.tree.insert(parent, tk.END, row, text=name, open=row in unfolded)
                 self._add(row, folder / name, unfolded)
             elif is_file and name.lower().endswith(C.IMPORT_TYPES):
-                self.tree.insert(parent, tk.END, row, text=name)
+                self.tree.insert(parent, tk.END, row, text=name, tags=self._tags(row))
 
     def _double_click(self, event):
         # Not a double click beside the rows; the arrow of a folder folds it itself.

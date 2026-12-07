@@ -46,8 +46,8 @@ class ViewArea:
     """
     cards: the row its card goes in; bodies: where its 3D view is made (the tab packs
     body.frame). plot: the PlotWindow it fills. selection, on_signals(selection): the ticked
-    signals to start with, and what is called when they change. run(title, function, *args)
-    runs a job of the worker and gives (result, note), None if it did not run; say(text)
+    signals to start with, and what is called when they change. run(title, function, *args,
+    then=then) runs a job of the worker and calls then(result, note) when it ended; say(text)
     writes the status line. on_video() is called by the video boxes; with video=False there
     are none. kind: the part of a saved video's name before its number. empty: shown while it
     has no poses. names: version -> what it is called in the plots, the 3D view and the
@@ -223,12 +223,10 @@ class ViewArea:
         except OSError as err:
             self.say(f"Not saved: {err}")
             return
-        out = self.run("Saving video", "interface.processes.plot_video:save", target, take,
-                       self.history, self.body.bodies, layouts.shown, layouts.style, look, show,
-                       self.names)
-        if out is not None:
-            saved, note = out
-            self.say(f"Saved {saved}" if saved else f"Not saved: {target.name}   {note}")
+        self.run("Saving video", "interface.processes.plot_video:save", target, take,
+                 self.history, self.body.bodies, layouts.shown, layouts.style, look, show,
+                 self.names, then=lambda saved, note: self.say(
+                     f"Saved {saved}" if saved else f"Not saved: {target.name}   {note}"))
 
     def close(self):
         self.signals.close()

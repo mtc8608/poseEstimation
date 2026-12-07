@@ -10,23 +10,30 @@ Training a movement model (lib/learning/networks.py) on a dataset of windows
     trained      the trained models, with their config and metrics
     delete       deletes a dataset or trained model for good, only on the user's request
     check       what is wrong with a TrainSpec
+    lr_at        the learning rate of a batch, by the spec's schedule (C.TRAIN_LR_SCHEDULES)
     train        trains, evaluates and writes a model; a job of the worker (lib/common/worker.py)
 
 The loss of a window is, over its frames (not its padding): the binary cross-entropy of each
 label, plus smooth times the squared change of each label's log-probability from the frame
 before (cut at C.TRAIN_SMOOTH_TAU, the previous frame held fixed), plus progress times the
 squared error of the progress where the frame has one. The features are scaled by the mean and
-SD of the training frames. After each epoch the Validation windows give the loss and its parts,
+SD of the training frames. The learning rate is set before every batch by lr_at; Plateau cuts it
+after an epoch whose loss has not improved for the spec's patience. After each epoch the Validation windows give the loss and its parts,
 and, with a threshold per label tuned on them by the spec's rule, the scores of
 metrics.epoch_scores (macro F1, AUROC, AUPRC, per level, AUPRC per label); the row also has the
 learning rate and the epoch's seconds. The epoch with the least validation loss is kept (with no
-validation windows, the last one). Its thresholds are tuned on Validation (without it, the fixed
+validation windows, the last one). Training ends after the spec's epochs, or earlier: when the
+validation loss has not beaten its best for early_stop epochs (0: never), or when the user
+stops it (lib.common.worker.Finish, Worker.finish; the epoch under way is dropped). Either way
+the kept epoch is evaluated and written; metrics.json says which ("stopped": "end", "early" or
+"user") and how many epochs ran. Stopped before an epoch ended, nothing is written. Its thresholds are tuned on Validation (without it, the fixed
 threshold for all) and hold on Test: both are evaluated with them (lib/learning/metrics.py).
 
 On disk, in C.TRAINED_DIR/<name>/: model.pt (the network's weights); config.json (the kind, its
 settings "net" (lib/learning/net_config.py), inputs, scaling, labels, the thresholds
 {rule, min_precision, fixed, values} and the TrainSpec); history.csv (a row per epoch, written
-as each ends); metrics.json (best epoch, the rows, the evaluations); predictions.npz (per split
+as each ends); metrics.json (best epoch, why it stopped, the epochs run, the rows, the
+evaluations); predictions.npz (per split
 <split>_labels, _prob, _progress, _progress_true and _valid, (windows, frames, labels) or
 (windows, frames), for the Results window). Written in ".<name>.partial" first and renamed when
 done; an existing model is never overwritten, and the dataset is only read. Both are deleted
@@ -39,6 +46,7 @@ No user interface here. Fixed values are in constants.py.
 
 import csv
 import importlib.util
+import math
 import os
 import shutil
 import time
@@ -50,6 +58,7 @@ import numpy as np
 
 import constants as C
 from lib.common.values import read_json, write_json
+from lib.common.worker import Finish
 from lib.learning import features, metrics, net_config
 from lib.recordings import dataset
 
@@ -69,8 +78,15 @@ class TrainSpec:
     net: dict = field(default_factory=dict)    # the kind's settings (net_config); {} = defaults
     inputs: list = field(default_factory=lambda: list(C.MODEL_INPUTS_START))
     epochs: int = C.TRAIN_EPOCHS
+    early_stop: int = C.TRAIN_EARLY_STOP            # epochs without a better validation loss
     batch: int = C.TRAIN_BATCH
     learning_rate: float = C.TRAIN_LEARNING_RATE
+    lr_schedule: str = C.TRAIN_LR_SCHEDULE         # key of C.TRAIN_LR_SCHEDULES
+    lr_warmup: int = C.TRAIN_LR_WARMUP             # epochs (cosine)
+    lr_final: float = C.TRAIN_LR_FINAL             # share of learning_rate
+    lr_rise: float = C.TRAIN_LR_RISE               # share of the steps (one-cycle)
+    lr_factor: float = C.TRAIN_LR_FACTOR           # plateau cut
+    lr_patience: int = C.TRAIN_LR_PATIENCE         # epochs (plateau)
     smooth: float = C.TRAIN_SMOOTH
     progress: float = C.TRAIN_PROGRESS
     device: str = C.TRAIN_DEVICES[0]
@@ -151,11 +167,46 @@ def check(spec: TrainSpec, root: Path = C.TRAINED_DIR) -> str:
         return f"Device: one of {', '.join(C.TRAIN_DEVICES)}"
     if not (spec.learning_rate > 0 and spec.smooth >= 0 and spec.progress >= 0):
         return "Learning rate above 0; weights 0 or more"
+    if spec.early_stop < 0:
+        return "Early-stop patience: 0 or more"
+    if spec.lr_schedule not in C.TRAIN_LR_SCHEDULES:
+        return f"Schedule: one of {', '.join(C.TRAIN_LR_SCHEDULES.values())}"
+    if not (spec.lr_warmup >= 0 and 0 <= spec.lr_final <= 1 and 0 < spec.lr_rise < 1
+            and 0 < spec.lr_factor < 1 and spec.lr_patience >= 1):
+        return ("Warmup 0 or more; final rate from 0 to 1; rise and factor above 0 and below 1; "
+                "patience 1 or more")
     if spec.threshold_rule not in C.TRAIN_THRESHOLD_RULES:
         return f"Thresholds: one of {', '.join(C.TRAIN_THRESHOLD_RULES.values())}"
     if not (0 <= spec.min_precision <= 1 and 0 <= spec.fixed_threshold <= 1):
         return "Min. precision and fixed threshold from 0 to 1"
     return ""
+
+
+def lr_at(spec: TrainSpec, step: int, batches: int, cuts: int = 0) -> float:
+    """
+    The learning rate of batch step (from 0, over all epochs) of spec's schedule, with batches
+    batches per epoch; cuts, the plateau cuts so far (plateau only). See C.TRAIN_LR_SCHEDULES.
+    """
+    rate, final = spec.learning_rate, spec.learning_rate * spec.lr_final
+    steps = max(spec.epochs * batches, 1)
+
+    def fall(f):            # cosine from rate (f = 0) to final (f = 1)
+        return final + (rate - final) * (1 + math.cos(math.pi * min(max(f, 0.0), 1.0))) / 2
+
+    if spec.lr_schedule == "cosine":
+        warm = min(spec.lr_warmup * batches, steps)
+        if step < warm:
+            return rate * (step + 1) / warm
+        return fall((step - warm) / max(steps - 1 - warm, 1))
+    if spec.lr_schedule == "onecycle":
+        start = rate / C.TRAIN_LR_ONECYCLE_DIV
+        up = max(int(spec.lr_rise * steps), 1)
+        if step < up:
+            return rate + (start - rate) * (1 + math.cos(math.pi * step / up)) / 2
+        return fall((step - up) / max(steps - 1 - up, 1))
+    if spec.lr_schedule == "plateau":
+        return max(rate * spec.lr_factor ** cuts, final)
+    return rate
 
 
 # ----------------------------------------------------------------------------
@@ -284,7 +335,8 @@ def train(spec: TrainSpec, root: Path = C.TRAINED_DIR):
     """
     Generator of (fraction done, text[, [epoch dict]]) that trains the model of spec, writes it
     in root and returns its folder. An epoch dict has epoch, train and validation (loss, None
-    without validation windows). ValueError if spec is not right (check).
+    without validation windows). ValueError if spec is not right (check). Finish thrown in
+    ends the training early and keeps the best epoch so far.
     """
     problem = check(spec, root)
     if problem:
@@ -315,6 +367,8 @@ def train(spec: TrainSpec, root: Path = C.TRAINED_DIR):
     optimiser = torch.optim.Adam(net.parameters(), lr=spec.learning_rate)
     batches = -(-len(x) // spec.batch)
     best, best_loss = None, np.inf
+    cuts, calm, plateau_best = 0, 0, np.inf     # plateau: cuts so far, epochs without a gain
+    since_best, stopped = 0, "end"              # epochs since the kept one; why it ended
 
     final = Path(root) / spec.name
     partial = Path(root) / f".{spec.name}{C.DATASET_PARTIAL}"
@@ -322,52 +376,70 @@ def train(spec: TrainSpec, root: Path = C.TRAINED_DIR):
     partial.mkdir()           # FileExistsError if another one is being written
     history = _History(partial / HISTORY)
     try:
-        for epoch in range(1, spec.epochs + 1):
-            start = time.monotonic()
-            net.train()
-            order = rng.permutation(len(x))
-            sums, frames = np.zeros(len(LOSS_PARTS)), 0
-            for b in range(batches):
-                pick = order[b * spec.batch:(b + 1) * spec.batch]
-                mask = torch.from_numpy(valid[pick]).to(device)
-                logits, prog = net(torch.from_numpy(x[pick]).to(device))
-                parts = _losses(logits, prog, torch.from_numpy(y[pick]).to(device),
-                                torch.from_numpy(p[pick]).to(device), mask, spec)
-                optimiser.zero_grad()
-                parts[0].backward()
-                optimiser.step()
-                n = int(mask.sum())
-                sums += np.array([v.item() for v in parts]) * n
-                frames += n
-                if b % C.TRAIN_YIELD_BATCHES == 0:
-                    yield ((epoch - 1 + b / batches) / spec.epochs,
-                           f"Epoch {epoch} / {spec.epochs}   batch {b + 1} / {batches}   "
-                           f"on {device.type}")
-            row = {"epoch": epoch, "best": False}
-            row.update({f"train{s}": v for s, v in zip(LOSS_PARTS, sums / max(frames, 1))})
-            if validation is not None:
-                yield epoch / spec.epochs, f"Epoch {epoch} / {spec.epochs}   validating"
-                losses, probs, _ = _validate(net, validation, device, spec)
-                row.update({f"validation{s}": v for s, v in zip(LOSS_PARTS, losses)})
-                vy, vv = validation[1][validation[3]], probs[validation[3]]
-                scores = metrics.epoch_scores(vy, vv, config["nodes"],
-                                              _thresholds(spec, vy, vv))
-                row.update({f"validation_{k}": v for k, v in scores.items()})
-            else:
-                row.update({f"validation{s}": None for s in LOSS_PARTS})
-            row["lr"] = optimiser.param_groups[0]["lr"]
-            row["seconds"] = time.monotonic() - start
-            score = row["validation"] if validation is not None else -epoch
-            if score < best_loss:
-                best_loss, best = score, {k: v.detach().cpu().clone()
-                                          for k, v in net.state_dict().items()}
-                row["best"] = True
-            history.add(row)
-            yield (epoch / spec.epochs,
-                   f"Epoch {epoch} / {spec.epochs}   train {row['train']:.4f}" +
-                   (f"   validation {row['validation']:.4f}" if validation is not None else "")
-                   + f"   lr {row['lr']:.3g}   {row['seconds']:.1f} s",
-                   [row])
+        try:
+            for epoch in range(1, spec.epochs + 1):
+                start = time.monotonic()
+                net.train()
+                order = rng.permutation(len(x))
+                sums, frames = np.zeros(len(LOSS_PARTS)), 0
+                for b in range(batches):
+                    pick = order[b * spec.batch:(b + 1) * spec.batch]
+                    for group in optimiser.param_groups:
+                        group["lr"] = lr_at(spec, (epoch - 1) * batches + b, batches, cuts)
+                    mask = torch.from_numpy(valid[pick]).to(device)
+                    logits, prog = net(torch.from_numpy(x[pick]).to(device))
+                    parts = _losses(logits, prog, torch.from_numpy(y[pick]).to(device),
+                                    torch.from_numpy(p[pick]).to(device), mask, spec)
+                    optimiser.zero_grad()
+                    parts[0].backward()
+                    optimiser.step()
+                    n = int(mask.sum())
+                    sums += np.array([v.item() for v in parts]) * n
+                    frames += n
+                    if b % C.TRAIN_YIELD_BATCHES == 0:
+                        yield ((epoch - 1 + b / batches) / spec.epochs,
+                               f"Epoch {epoch} / {spec.epochs}   batch {b + 1} / {batches}   "
+                               f"on {device.type}")
+                row = {"epoch": epoch, "best": False}
+                row.update({f"train{s}": v for s, v in zip(LOSS_PARTS, sums / max(frames, 1))})
+                if validation is not None:
+                    yield epoch / spec.epochs, f"Epoch {epoch} / {spec.epochs}   validating"
+                    losses, probs, _ = _validate(net, validation, device, spec)
+                    row.update({f"validation{s}": v for s, v in zip(LOSS_PARTS, losses)})
+                    vy, vv = validation[1][validation[3]], probs[validation[3]]
+                    scores = metrics.epoch_scores(vy, vv, config["nodes"],
+                                                  _thresholds(spec, vy, vv))
+                    row.update({f"validation_{k}": v for k, v in scores.items()})
+                else:
+                    row.update({f"validation{s}": None for s in LOSS_PARTS})
+                row["lr"] = optimiser.param_groups[0]["lr"]
+                row["seconds"] = time.monotonic() - start
+                score = row["validation"] if validation is not None else -epoch
+                if score < best_loss:
+                    best_loss, best = score, {k: v.detach().cpu().clone()
+                                              for k, v in net.state_dict().items()}
+                    row["best"] = True
+                history.add(row)
+                since_best = 0 if row["best"] else since_best + 1
+                watched = row["validation"] if validation is not None else row["train"]
+                if watched < plateau_best:
+                    plateau_best, calm = watched, 0
+                else:
+                    calm += 1
+                    if calm >= spec.lr_patience:
+                        cuts, calm = cuts + 1, 0
+                yield (epoch / spec.epochs,
+                       f"Epoch {epoch} / {spec.epochs}   train {row['train']:.4f}" +
+                       (f"   validation {row['validation']:.4f}" if validation is not None else "")
+                       + f"   lr {row['lr']:.3g}   {row['seconds']:.1f} s",
+                       [row])
+                if spec.early_stop and validation is not None and since_best >= spec.early_stop:
+                    stopped = "early"
+                    break
+        except Finish:          # the user stopped it: the epoch under way is dropped
+            if best is None:
+                raise ValueError("Stopped before the first epoch ended; nothing to keep") from None
+            stopped = "user"
 
         net.load_state_dict(best)
         best_epoch = max((r["epoch"] for r in history.rows if r["best"]), default=spec.epochs)
@@ -375,7 +447,12 @@ def train(spec: TrainSpec, root: Path = C.TRAINED_DIR):
         for split in dataset.SPLITS[1:]:
             if split not in data or not len(data[split][0]):
                 continue
-            yield 1.0, f"Evaluating {C.DATASET_SPLITS[split][0]}"
+            try:
+                yield 1.0, f"Evaluating {C.DATASET_SPLITS[split][0]}" + {
+                    "end": "", "early": f"   stopped early, kept epoch {best_epoch}",
+                    "user": f"   stopped, kept epoch {best_epoch}"}[stopped]
+            except Finish:      # stopping now changes nothing: it is being written
+                pass
             xs, ys, ps, vs = data[split]
             probs, progs = _run(net, xs, device, spec.batch)
             outputs[split] = (ys, probs, progs, ps, vs)
@@ -403,8 +480,9 @@ def train(spec: TrainSpec, root: Path = C.TRAINED_DIR):
             "window_s": manifest.get("window_s"), "dataset": folder.name,
             "created": datetime.now().isoformat(timespec="seconds"),
             "torch": torch.__version__, "device": device.type, "spec": asdict(spec)})
-        write_json(partial / METRICS, {"best_epoch": best_epoch, "history": history.rows,
-                                       "results": results})
+        write_json(partial / METRICS, {"best_epoch": best_epoch, "stopped": stopped,
+                                       "epochs_run": len(history.rows),
+                                       "history": history.rows, "results": results})
         if final.exists():
             raise ValueError(f"Name: {spec.name} exists already")
         os.rename(partial, final)

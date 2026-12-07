@@ -1,13 +1,13 @@
 ---
 name: plan
-description: Enter plan mode to research and design an implementation before any code is written. Use when asked to plan a change, to "make a plan for X", or when work is non-trivial enough to design first. Produces a reviewable plan and, once approved, a .claude/memory/<topic>-plan.md.
+description: Enter plan mode to research and design an implementation before any code is written. Use when asked to plan a change, to "make a plan for X", or when work is non-trivial enough to design first. Produces a reviewable plan and, once approved, implements it; a .claude/memory/<topic>-plan.md only when the user asks for one.
 ---
 
 # Plan
 
 Enter plan mode and design before touching code. This skill writes no code and
-creates no files while planning; it may persist an approved plan as a memory
-file at the end.
+creates no files while planning; once the plan is approved, it is implemented.
+It is saved as a memory file only when the user asks.
 
 ## Procedure
 
@@ -26,9 +26,8 @@ file at the end.
    solve in the plan.
 6. **Decision checks, then present via `ExitPlanMode`**: goal; the decisions and their tradeoffs (take a position); the
    design at file/function detail; implementation order.
-7. **On approval, if the plan is worth persisting**, write
-   `.claude/memory/<topic>-plan.md`: memory frontmatter (`type: project`), goal,
-   decisions already made, design, open decisions, implementation order. Quality
-   bar: a session months later that never saw this discussion can execute from
-   it.
-8. **Index**: add the one-line pointer to `.claude/memory/MEMORY.md`.
+7. **On approval, implement it.** Do not ask whether to persist the plan.
+8. **Memory only on request**: write `.claude/memory/<topic>-plan.md` (memory
+   frontmatter `type: project`; goal, decisions made, design, open decisions,
+   implementation order, so a session months later can execute from it) and its
+   one-line pointer in `.claude/memory/MEMORY.md` only when the user asks for it.
