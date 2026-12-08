@@ -916,6 +916,7 @@ TRAIN_SMOOTH_TAU = 4.0
 TRAIN_PROGRESS = 0.5
 TRAIN_DEVICES = ("auto", "cuda", "cpu")   # auto: cuda when there is one
 TRAIN_YIELD_BATCHES = 5      # batches between progress reports (and chances to cancel or stop)
+TRAIN_CHUNK_WINDOWS = 512    # windows at a time when the features are built and scaled (memory)
 # Early stopping: training ends when the validation loss has not beaten its best for this many
 # epochs (0 = off; without validation windows it never stops early). The best epoch is kept.
 TRAIN_EARLY_STOP = 10
@@ -944,6 +945,9 @@ SEARCH_NUMBER_DIGITS = 3
 SEARCH_TRIAL_DIGITS = 3
 SEARCH_MODELS = 50
 SEARCH_MODELS_MAX = 500
+SEARCH_PREPARED = ".prepared"  # in a search's folder while it runs: the scaled arrays, built
+                               # once and memory-mapped by every trial (train.prepare), deleted
+                               # when the search ends
 SEARCH_GPU = 2               # trials at once on the Train tab's Device
 SEARCH_GPU_MAX = 4
 SEARCH_CPU = 0               # trials at once on the CPU
@@ -1027,7 +1031,24 @@ SEARCH_PLOT_PX = (1000, 420)
 SEARCH_PLOT_COLOURS = {"complete": "#1f77b4", "running": "#2ca02c", "pruned": "#999999",
                        "failed": "#d62728", "best": "#ff7f0e", "best_f1": "#9467bd"}
 SEARCH_TABLE_ROWS = 12
-SEARCH_REDRAW_MS = 500       # the plot and table are drawn again at most this often, ms
+SEARCH_REDRAW_MS = 500       # the plot, grid and table are drawn again at most this often, ms
+# Its grid of trial boxes, one per trial: height of the grid's room, px; the boxes take the
+# largest size, width over height SEARCH_GRID_ASPECT, at which all the trials fit that room at
+# the window's width, between SEARCH_GRID_BOX_MIN_PX and SEARCH_GRID_BOX_MAX_PX (below the
+# least the grid scrolls); the gap between boxes, px; the fill by state, with the text on it;
+# the outline of the best trial by loss and by Validation F1, and its width, px.
+SEARCH_GRID_HEIGHT_PX = 180
+SEARCH_GRID_ASPECT = 1.6
+SEARCH_GRID_BOX_MIN_PX = 40
+SEARCH_GRID_BOX_MAX_PX = 120
+SEARCH_GRID_GAP_PX = 3
+SEARCH_GRID_COLOURS = {"queued": ("#dddddd", "#000000"), "running": ("#2ca02c", "#ffffff"),
+                       "complete": ("#1f77b4", "#ffffff"), "pruned": ("#777777", "#ffffff"),
+                       "failed": ("#d62728", "#ffffff"), "cancelled": ("#ff7f0e", "#000000")}
+SEARCH_GRID_BEST = {"best": "#ffbf00", "best_f1": "#9467bd"}
+SEARCH_GRID_BEST_WIDTH = 4
+# The trial window of a search (a box clicked): width and height it opens with, px.
+SEARCH_TRIAL_PX = (900, 750)
 # Diagram of the network set on the Train tab (interface/components/net_diagram_window.py):
 # window size, px; a box's width, the gap between boxes and between rows, px; the fill of
 # each kind of box (lib/learning/net_diagram.py, Box.kind), RGB hex.

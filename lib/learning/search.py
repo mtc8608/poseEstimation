@@ -37,7 +37,10 @@ kind, base spec, GPU and CPU trials at once, the dimensions, per trial its numbe
 pruned, failed, cancelled), least validation loss, epochs run, sampled values and what went
 wrong, its Validation macro F1 and whether its model was deleted ("deleted"); the names of
 the best trials by loss ("best") and by F1 ("best_f1"); why it stopped ("end", "user" or
-"cancelled"). Only search writes it; the folder is never overwritten.
+"cancelled"). Only search writes it; the folder is never overwritten. While the search runs
+the folder also holds C.SEARCH_PREPARED: the dataset's scaled arrays, built once before the
+first trial (train.prepare) and memory-mapped by every trial, so the trials at once share one
+copy in memory; it is deleted when the search ends, however it ends.
 
 optuna is imported inside the job only. No user interface here. Fixed values in constants.py.
 """
@@ -46,6 +49,7 @@ import dataclasses
 import importlib.util
 import math
 import os
+import shutil
 from dataclasses import asdict, dataclass, replace
 from datetime import datetime
 from pathlib import Path
@@ -227,13 +231,13 @@ def check(spec: SearchSpec, root: Path = C.SEARCHES_DIR,
     return ""
 
 
-def run_trial(spec: train.TrainSpec, root: Path, threads: int = 0):
-    """train(spec, root), with torch's threads set to threads first (0: left as they are).
-    Finish and closing reach train through yield from."""
+def run_trial(spec: train.TrainSpec, root: Path, threads: int = 0, prepared: Path | None = None):
+    """train(spec, root, prepared), with torch's threads set to threads first (0: left as they
+    are). Finish and closing reach train through yield from."""
     if threads:
         import torch
         torch.set_num_threads(threads)
-    return (yield from train.train(spec, root))
+    return (yield from train.train(spec, root, prepared))
 
 
 def _best(record: dict):
@@ -274,7 +278,8 @@ def search(spec: SearchSpec, root: Path = C.SEARCHES_DIR, trained_root: Path = C
     Generator of (fraction done, text, [trial dicts that changed]) that runs the search of
     spec and returns {"study": its study.json, "best": the folder of the trial with the least
     validation loss, "best_f1": that of the highest Validation macro F1; None if none}.
-    A trial dict is its entry of study.json. ValueError if spec is not right (check).
+    A trial dict is its entry of study.json; one sent after an epoch also has "row", that
+    epoch's dict of train (not in study.json). ValueError if spec is not right (check).
     """
     problem = check(spec, root, trained_root)
     if problem:
@@ -306,6 +311,7 @@ def search(spec: SearchSpec, root: Path = C.SEARCHES_DIR, trained_root: Path = C
 
     devices = ["gpu"] * spec.gpu + ["cpu"] * spec.cpu      # of each worker, by its index
     threads = cpu_threads(spec)
+    prepared = folder / C.SEARCH_PREPARED   # the trials' shared data, while the search runs
     workers = [Worker() for _ in devices]
     slots = {}                  # index of a worker -> {"trial", "job", "entry", "done"}
     events = []                 # trial dicts that changed since the last yield
@@ -327,6 +333,13 @@ def search(spec: SearchSpec, root: Path = C.SEARCHES_DIR, trained_root: Path = C
         save()
 
     try:
+        try:
+            yield 0.0, f"Preparing {record['dataset']} once for all trials", []
+        except Finish:
+            stopping = True
+            record["stopped"] = "user"
+        if not stopping:
+            train.prepare(spec.base, prepared)
         while True:
             while not stopping and launched < spec.models and len(slots) < len(workers):
                 i = next(k for k in range(len(workers)) if k not in slots)
@@ -347,7 +360,8 @@ def search(spec: SearchSpec, root: Path = C.SEARCHES_DIR, trained_root: Path = C
                     try:
                         slots[i]["job"] = workers[i].run("lib.learning.search:run_trial",
                                                          trial_spec, Path(trained_root),
-                                                         threads if cpu else 0, title=name)
+                                                         threads if cpu else 0, prepared,
+                                                         title=name)
                     except WorkerError as err:
                         problem = str(err)
                 if problem:
@@ -378,7 +392,7 @@ def search(spec: SearchSpec, root: Path = C.SEARCHES_DIR, trained_root: Path = C
                         best = s["entry"]["value"]
                         s["entry"]["value"] = loss if best is None else min(best, loss)
                         s["trial"].report(loss, row["epoch"])
-                    events.append(dict(s["entry"]))
+                    events.append({**s["entry"], "row": row})
                     if not stopping and s["trial"].should_prune():
                         s["job"].close()            # cancelled: nothing of it is kept
                         end(i, "pruned")
@@ -409,6 +423,7 @@ def search(spec: SearchSpec, root: Path = C.SEARCHES_DIR, trained_root: Path = C
             s["entry"]["state"] = "cancelled"
         for w in workers:
             w.stop()
+        shutil.rmtree(prepared, ignore_errors=True)
         if cancelled:
             record["stopped"] = "cancelled"
             _thin(record, trained_root)

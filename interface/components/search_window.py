@@ -8,26 +8,38 @@ ProgressWindow that blocks nothing:
     |  best validation loss of each trial, by trial number          |
     |  (complete, running, pruned and failed; the best so far)      |
     +--------------------------------------------------------------+
+    |  [t001][t002][t003] ...   a box per trial, coloured by state  |
+    +--------------------------------------------------------------+
     |  t001  gpu  complete  8 epochs  0.0923  F1 0.556  lr ...      |
     |  ...                                                          |
     +--------------------------------------------------------------+
     |  bar, status   [Results (loss)] [Load (loss)] [Results (F1)] [Load (F1)] [Stop] [Cancel] |
 
-A trial dict is the entry of study.json that search yields when it changes. Stop starts no
+A trial dict is the entry of study.json that search yields when it changes; one sent after an
+epoch also has "row", that epoch's dict of train, which the window keeps per trial. The grid
+has a box per trial of the search (Models), queued until it starts, coloured by its state, the
+best by loss and by F1 outlined; its boxes take the largest size at which all fit the grid's
+room at the window's width (C.SEARCH_GRID_*), below the least the grid scrolls. A click on a
+box shows that trial in the TrialWindow, one for the search, which closes with it: its state,
+its sampled settings and the fixed ones (the Train tab's, the same for every trial), and its
+curves over the epochs so far (EpochPlot), live while it runs. Stop starts no
 new trial and lets the running ones finish with their best epoch (on_stop(), Worker.finish);
 Cancel cancels the running ones. However it ends, the search keeps only the best trial by
 validation loss and the best by Validation F1. It stays open at the end, with Results and Load
 (on_load(folder of the trial)) for each of the two, one pair if they are the same trial.
 """
 
+import math
 import tkinter as tk
 from pathlib import Path
 from tkinter import font as tkfont
 
 import constants as C
+from interface.components.epoch_plot import EpochPlot
 from interface.components.results_window import open_results
-from interface.components.widgets import ProgressWindow, RowList
+from interface.components.widgets import Popup, ProgressWindow, RowList, raise_open
 from lib.common.values import read_json
+from lib.learning import net_config
 
 FONT = ("TkDefaultFont", C.TRAIN_PLOT_FONT_PT)
 
@@ -38,13 +50,94 @@ def _value(v) -> str:
     return str(v)
 
 
+def _bests(trials: dict) -> tuple:
+    """(number of the completed trial with the least validation loss, of the one with the
+    highest Validation F1); None where there is none."""
+    done = [(n, t) for n, t in trials.items() if t["state"] == "complete"]
+    loss = [(n, t) for n, t in done if t["value"] is not None]
+    f1 = [(n, t) for n, t in done if t.get("f1") is not None]
+    return (min(loss, key=lambda p: p[1]["value"])[0] if loss else None,
+            max(f1, key=lambda p: p[1]["f1"])[0] if f1 else None)
+
+
+def _fixed(base: dict, searched) -> list[tuple[str, object]]:
+    """(name, value) of the settings of base (a TrainSpec as dict) that the search does not
+    sample, searched being the names of its dimensions; the device is the trial's own."""
+    out = [(k, v) for k, v in base.items()
+           if k not in ("name", "dataset", "net", "device") and k not in searched]
+    net = net_config.net_of(base)
+    for _, f in net_config.fields(base["kind"]):
+        dotted = ".".join(str(k) for k in f.path)
+        section = (f"{f.path[-2]}.{f.path[-1]}" if len(f.path) > 1
+                   and f.path[-2] in ("conv", "graph") else None)
+        if dotted in searched or section in searched:
+            continue
+        try:
+            out.append((dotted, net_config.get(net, f.path)))
+        except (KeyError, TypeError):
+            pass
+    return out
+
+
+class TrialWindow(Popup):
+    """One trial of a search: what it is, its settings and its curves; show() changes it."""
+
+    def __init__(self, parent):
+        super().__init__(parent, "Trial")
+        pad = C.UI_PADDING
+        w, _ = C.SEARCH_TRIAL_PX
+        tk.Button(self.win, text="Close", width=10, command=self.close).pack(
+            side=tk.BOTTOM, anchor="e", padx=pad, pady=pad)
+        self.head = tk.Label(self.win, anchor="w", justify=tk.LEFT, font=FONT, wraplength=w)
+        self.head.pack(side=tk.TOP, fill=tk.X, padx=pad, pady=(pad, 0))
+        self.searched = tk.Label(self.win, anchor="w", justify=tk.LEFT, font=FONT, wraplength=w)
+        self.searched.pack(side=tk.TOP, fill=tk.X, padx=pad, pady=(pad, 0))
+        self.fixed = tk.Label(self.win, anchor="w", justify=tk.LEFT, font=FONT, wraplength=w,
+                              fg="grey40")
+        self.fixed.pack(side=tk.TOP, fill=tk.X, padx=pad, pady=(pad, 0))
+        self.figure = EpochPlot(self.win, C.SEARCH_TRIAL_PX)
+        self.figure.canvas.pack(side=tk.TOP, fill=tk.BOTH, expand=True, padx=pad, pady=pad)
+        self.win.bind("<Configure>", self._resized, add="+")
+
+    def _resized(self, event):
+        if event.widget is self.win:
+            room = max(event.width - 2 * C.UI_PADDING, 1)
+            for label in (self.head, self.searched, self.fixed):
+                label.config(wraplength=room)
+
+    def show(self, number, trial, rows, fixed):
+        """trial: its latest dict, None while it is queued; rows: its epochs so far."""
+        self.win.title(f"Trial {number}" + (f": {trial['name']}" if trial else ""))
+        if trial is None:
+            self.head.config(text=f"t{number}   queued: Optuna samples its settings when it "
+                                  "starts")
+            self.searched.config(text="")
+        else:
+            loss = (f"   best validation loss {trial['value']:.4f}"
+                    if trial["value"] is not None else "")
+            f1 = f"   Validation F1 {trial['f1']:.3f}" if trial.get("f1") is not None else ""
+            error = f"\n{trial['error']}" if trial["error"] else ""
+            self.head.config(text=f"{trial['name']}   {trial['state']} on "
+                                  f"{trial.get('device', '?')}   {trial['epochs']} epochs"
+                                  f"{loss}{f1}{error}")
+            self.searched.config(text="Searched:   " + "   ".join(
+                f"{k} {_value(v)}" for k, v in trial["params"].items()))
+        self.fixed.config(text="Fixed:   " + "   ".join(f"{k} {_value(v)}" for k, v in fixed))
+        self.figure.show(rows)
+
+
 class SearchWindow(ProgressWindow):
 
-    def __init__(self, parent, title, steps, on_end, on_stop, on_load):
+    def __init__(self, parent, title, steps, on_end, on_stop, on_load, models, base):
+        """models: trials of the search; base: its TrainSpec as dict (the fixed settings)."""
         self.on_stop, self.on_load = on_stop, on_load
+        self.models, self.base = models, base
         self.stopping = False         # Stop was pressed
         self.trials = {}              # number -> its latest dict
+        self.rows = {}                # number -> its epoch dicts so far
         self.redraw = None            # the pending redraw
+        self.trial_window = None      # the TrialWindow, and the trial it shows
+        self.shown = None
         super().__init__(parent, title, steps, on_end=on_end)
 
     def _above(self):
@@ -52,6 +145,18 @@ class SearchWindow(ProgressWindow):
         self.plot = tk.Canvas(self.win, width=self.size[0], height=self.size[1], bg="white",
                               highlightthickness=0)
         self.plot.bind("<Configure>", self._resized)
+        self.grid_frame = tk.Frame(self.win)
+        self.grid = tk.Canvas(self.grid_frame, height=C.SEARCH_GRID_HEIGHT_PX, bg="white",
+                              highlightthickness=0)
+        self.grid_bar = tk.Scrollbar(self.grid_frame, command=self.grid.yview)
+        self.grid.config(yscrollcommand=self.grid_bar.set)
+        self.grid_bar.pack(side=tk.RIGHT, fill=tk.Y)
+        self.grid.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
+        self.grid.bind("<Configure>", lambda _e: self._draw_grid())
+        self.grid.tag_bind("box", "<Button-1>", self._clicked)
+        for event, step in (("<Button-4>", -1), ("<Button-5>", 1)):
+            self.grid.bind(event, lambda _e, n=step: self._scroll_grid(n))
+        self.grid.bind("<MouseWheel>", lambda e: self._scroll_grid(-1 if e.delta > 0 else 1))
         self.table_frame = tk.Frame(self.win, relief=tk.SUNKEN, borderwidth=1)
         self.table = RowList(self.table_frame, C.SEARCH_TABLE_ROWS)
 
@@ -70,6 +175,7 @@ class SearchWindow(ProgressWindow):
         self.status.pack(side=tk.BOTTOM, fill=tk.X, padx=pad)
         self.bar.pack(side=tk.BOTTOM, fill=tk.X, padx=pad, pady=pad)
         self.table_frame.pack(side=tk.BOTTOM, fill=tk.X, padx=pad)
+        self.grid_frame.pack(side=tk.BOTTOM, fill=tk.X, padx=pad, pady=(pad, 0))
         self.plot.pack(side=tk.TOP, fill=tk.BOTH, expand=True, padx=pad, pady=pad)
 
     def stop(self):
@@ -85,6 +191,9 @@ class SearchWindow(ProgressWindow):
 
     def _log(self, lines):
         for trial in lines:
+            row = trial.pop("row", None)
+            if row is not None:
+                self.rows.setdefault(trial["number"], []).append(row)
             self.trials[trial["number"]] = trial
         if self.redraw is None:
             self.redraw = self.win.after(C.SEARCH_REDRAW_MS, self._draw)
@@ -94,7 +203,84 @@ class SearchWindow(ProgressWindow):
         if not self.is_open:
             return
         self._draw_plot()
+        self._draw_grid()
         self._draw_table()
+        self._show_trial()
+
+    # ------------------------------------------------------------------
+    # The grid of trials
+    # ------------------------------------------------------------------
+    def _layout(self, width):
+        """(columns, box width, box height): the largest boxes at which all the trials fit
+        the grid's room at width, within the least and most box sizes."""
+        n, gap, aspect = max(self.models, 1), C.SEARCH_GRID_GAP_PX, C.SEARCH_GRID_ASPECT
+        room = C.SEARCH_GRID_HEIGHT_PX
+        cols, box = 1, 0.0
+        for c in range(1, n + 1):
+            rows = math.ceil(n / c)
+            b = min((width - gap) / c - gap, ((room - gap) / rows - gap) * aspect)
+            if b > box:
+                cols, box = c, b
+        if box > C.SEARCH_GRID_BOX_MAX_PX:
+            box = C.SEARCH_GRID_BOX_MAX_PX
+        elif box < C.SEARCH_GRID_BOX_MIN_PX:        # too many: least size, and it scrolls
+            box = C.SEARCH_GRID_BOX_MIN_PX
+            cols = max(1, int((width - gap) // (box + gap)))
+        return min(cols, n), box, box / aspect
+
+    def _draw_grid(self):
+        c = self.grid
+        c.delete("all")
+        width = c.winfo_width()
+        if width <= 1:
+            width = C.SEARCH_PLOT_PX[0]
+        cols, bw, bh = self._layout(width)
+        gap = C.SEARCH_GRID_GAP_PX
+        font = tkfont.Font(font=FONT)
+        line = font.metrics("linespace")
+        best, best_f1 = _bests(self.trials)
+        for n in range(1, self.models + 1):
+            t = self.trials.get(n)
+            state = t["state"] if t else "queued"
+            fill, ink = C.SEARCH_GRID_COLOURS.get(state, C.SEARCH_GRID_COLOURS["failed"])
+            row, col = divmod(n - 1, cols)
+            x0, y0 = gap + col * (bw + gap), gap + row * (bh + gap)
+            outline = (C.SEARCH_GRID_BEST["best"] if n == best
+                       else C.SEARCH_GRID_BEST["best_f1"] if n == best_f1 else None)
+            c.create_rectangle(x0, y0, x0 + bw, y0 + bh, fill=fill,
+                               outline=outline or fill,
+                               width=C.SEARCH_GRID_BEST_WIDTH if outline else 1,
+                               tags=("box", f"t{n}"))
+            text = [f"t{n}"]
+            if t is not None and t["value"] is not None and bh >= 2 * line + 4:
+                text.append(f"{t['value']:.4f}")
+            if bh >= line and all(font.measure(s) <= bw - 4 for s in text):
+                c.create_text(x0 + bw / 2, y0 + bh / 2, text="\n".join(text), fill=ink,
+                              font=FONT, justify=tk.CENTER, tags=("box", f"t{n}"))
+        rows = math.ceil(self.models / cols)
+        c.config(scrollregion=(0, 0, width, gap + rows * (bh + gap)))
+
+    def _scroll_grid(self, step):
+        if self.grid.yview() != (0.0, 1.0):
+            self.grid.yview_scroll(step, tk.UNITS)
+
+    def _clicked(self, _event):
+        tags = self.grid.gettags("current")
+        number = next((int(t[1:]) for t in tags if t[0] == "t" and t[1:].isdigit()), None)
+        if number is None:
+            return
+        self.shown = number
+        if not raise_open(self.trial_window):
+            self.trial_window = TrialWindow(self.win)
+        self._show_trial()
+
+    def _show_trial(self):
+        """The trial clicked last, in the trial window if it is open."""
+        if self.trial_window is None or not self.trial_window.is_open or self.shown is None:
+            return
+        searched = set(next(iter(self.trials.values()))["params"]) if self.trials else set()
+        self.trial_window.show(self.shown, self.trials.get(self.shown),
+                               self.rows.get(self.shown, []), _fixed(self.base, searched))
 
     def _draw_table(self):
         rows = {}
@@ -195,6 +381,10 @@ class SearchWindow(ProgressWindow):
     def _failed(self, err):
         super()._failed(err)
         self._finished()
+        for t in self.trials.values():          # the search cancels those that ran
+            if t["state"] == "running":
+                t["state"] = "cancelled"
+        self._draw()
 
     def _finished(self):
         self.btn.config(text="Close")
@@ -207,4 +397,6 @@ class SearchWindow(ProgressWindow):
             except tk.TclError:
                 pass
             self.redraw = None
+        if self.trial_window is not None:
+            self.trial_window.close()
         super().close()
