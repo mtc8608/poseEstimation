@@ -931,8 +931,9 @@ TRAIN_THRESHOLD_RULE = "f1"
 TRAIN_MIN_PRECISION = 0.6
 TRAIN_THRESHOLD = 0.5        # the fixed rule's threshold, also for a label that cannot be tuned
 # Hyperparameter search (lib/learning/search.py, Search on the Train tab): Optuna TPE samples
-# each trial's settings around the boxes of the Train tab, a median pruner cuts weak trials,
-# the best is the trial with the least validation loss. A search's record is
+# each trial's settings around the boxes of the Train tab to maximise its Validation macro F1
+# (not the loss, whose weights are searched), a median pruner cuts weak trials on their epochs'
+# F1, and the trials with the least validation loss and the highest F1 are kept. A search's record is
 # SEARCHES_DIR/<name>/study.json, its name SEARCH_NAME, "_" and the next number of
 # SEARCH_NUMBER_DIGITS; its trials are ordinary trained models <name>_t<number of
 # SEARCH_TRIAL_DIGITS> in TRAINED_DIR. Models: trials per search; GPU and CPU: trials at once,
@@ -1024,12 +1025,12 @@ TRAIN_PLOT_DASHES = {"": None, "_label": (6, 3), "_smooth": (2, 2), "_progress":
 TRAIN_PLOT_SCORES = {"macro_f1": ("F1", "#2ca02c"), "macro_auroc": ("AUROC", "#d62728"),
                      "macro_auprc": ("AUPRC", "#9467bd")}       # validation, name and colour
 TRAIN_PLOT_LEVEL_COLOURS = ("#000000", "#555555", "#999999")    # macro AUPRC of levels 1, 2, 3
-# The search window (interface/components/search_window.py): its plot of each trial's best
-# validation loss, width and height it opens with, px; the colour of a trial by its state, of
-# the line of the best so far and of the ring round the best Validation F1.
+# The search window (interface/components/search_window.py): its plot of each trial's
+# Validation macro F1 (the objective), width and height it opens with, px; the colour of a trial
+# by its state, of the line of the best so far and of the ring round the least validation loss.
 SEARCH_PLOT_PX = (1000, 420)
 SEARCH_PLOT_COLOURS = {"complete": "#1f77b4", "running": "#2ca02c", "pruned": "#999999",
-                       "failed": "#d62728", "best": "#ff7f0e", "best_f1": "#9467bd"}
+                       "failed": "#d62728", "best": "#ff7f0e", "best_loss": "#ffbf00"}
 SEARCH_REDRAW_MS = 500       # the plot and grid are drawn again at most this often, ms
 # Its grid of trial boxes, one per trial: height of the grid's room, px (more rows scroll); a
 # box is as large as its three lines of text (number, loss, F1) and the margin round them, px,
@@ -1082,7 +1083,8 @@ PREDICTED_SUFFIX = "_predicted.json"
 
 # region Reps (counted on Live from the movement model's labels, lib/learning/reps.py)
 # The methods of the Reps card, key -> name shown; the one at first start.
-REPS_METHODS = {"phases": "Phases", "peaks": "Angle peaks", "autocorr": "Autocorrelation"}
+REPS_METHODS = {"phases": "Phases", "peaks": "Angle peaks", "autocorr": "Autocorrelation",
+                "signal": "Signal peaks"}
 REPS_METHOD = "phases"
 # The phase labels a counted movement has below it (a top-level label without both has no row).
 REPS_DOWN_PHASE = "Eccentric"
@@ -1107,8 +1109,18 @@ REPS_AUTOCORR_MIN = 0.4
 REPS_AUTOCORR_EVERY = 5
 REPS_AUTOCORR_HZ = 30
 REPS_ANGLE_MIN_SD_DEG = 2.0
-# Angle peaks and Autocorrelation: seconds another counted movement must last before the counts
-# go to it (the model flickers to another movement for moments in the middle of a set).
+# Signal peaks (the peaks of that same principal component, after RecoFit; window, periods, least
+# correlation, rate and how often as Autocorrelation): the least gap between two counted peaks
+# (periods); the least height of a peak, a fraction of the typical one, which is this
+# percentile of the peaks' heights; the least height of any peak (z-score); how old a peak
+# must be before it counts (seconds).
+REPS_SIGNAL_MIN_GAP = 0.75
+REPS_SIGNAL_MIN_HEIGHT = 0.5
+REPS_SIGNAL_TYPICAL = 40
+REPS_SIGNAL_MIN_Z = 0.5
+REPS_SIGNAL_FINAL_S = 0.5
+# Angle peaks, Autocorrelation and Signal peaks: seconds another counted movement must last
+# before the counts go to it (the model flickers to another movement for moments in a set).
 REPS_SWITCH_S = 2.0
 # endregion
 

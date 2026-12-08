@@ -1,6 +1,6 @@
 ---
 name: rep-counting-plan
-description: "Approved plan (2026-12-07): rep counting on Live and Replay by one of three methods (phases, angle peaks, autocorrelation), Reps card with a Movement | Reps table; coded, webcam and window check pending"
+description: "Approved plan (2026-12-07, extended 2026-12-08): rep counting on Live and Replay by one of four methods (phases, angle peaks, autocorrelation, signal peaks), Reps card with a Movement | Reps table; coded, webcam and window check pending"
 metadata:
   type: project
 ---
@@ -44,10 +44,25 @@ squats Nothing, and flickers to Row/Lunge for under a second 17 times mid-set.
   `C.REPS_SWITCH_S` (2 s); Nothing frames neither add to that time nor clear it. Variants within
   the settled movement switch at once.
 
+### Added 2026-12-08, each approved by the user (while writing artifacts/posesandbox-rep-counting-explained.html)
+- **Signal peaks** (`"signal"`, `SignalCounter(AutocorrCounter)`): RecoFit-style (Morris et al. 2014)
+  peak counting on the same PC1; peaks spaced >= 0.75 periods (highest first), >= 0.5 x the 40th
+  percentile height, above z 0.5, at least 0.5 s old; each counted once (`last_peak`), so peaks
+  skipped while there was no period are caught up while still in the 12 s window. Constants
+  `REPS_SIGNAL_*`; `REPS_SIGNAL_TYPICAL` (40) was added beyond the approved list.
+- `period` split into `principal` + `signal_period` (shared by both period counters).
+- **Angle peaks**: a variant switch within the movement that follows the **same angle** keeps the
+  armed rep (Squat ArmsStraight/ArmsCross/ArmsBar all use the right knee).
+- **Autocorrelation**: once per restart, when the first period is found, credits the whole periods
+  the kept angles already span (`credited`); crediting on every new period over-counted (85/36).
+- **Tried and dropped**: a Progress method (count from predicted Eccentric/Concentric progress;
+  never beat Phases) and letting the first movement settle at once (false Row/Lunge reps).
+
 ## Design (as built)
 - `constants.py`, region Reps: `REPS_*`.
 - `lib/learning/reps.py` (numpy only): `movements`, `variants`, `Peak`, `learn_peaks`, `Counter`
-  (with `_settle`), `PhaseCounter`, `PeakCounter`, `period`, `AutocorrCounter`, `make`.
+  (with `_settle`), `PhaseCounter`, `PeakCounter`, `principal`, `signal_period`, `period`,
+  `AutocorrCounter` (with `_keep`), `SignalCounter`, `make`, `count`.
 - `interface/processes/predict_process.py`: "ready" answer is now
   `("ready", frames, levels, nodes, peaks or problem text)`.
 - `interface/processes/pipeline.py`: `Pipeline.set_reps(method)`, `reset_reps()`; `_Model` keeps
@@ -79,7 +94,12 @@ P001/pose_Squat_001 (2): 2, 1, 0; P001/pose_Squat_018 (13): 13, 9, 6; P001/pose_
 and Angle peaks 30 Squat (+1 Row), both before the 2 s settling. Not checked: the window itself (Reps card,
 method switch, Reset) and a webcam session, both for the user.
 
+Recounted 2026-12-08 with the changes above (Squat_002 / Squat_018 / Squat_001 / Lunges_001):
+Phases 30 / 13 / 2 / 3; Angle peaks 33 (+1 Row) / 11 / 1 / 0; Autocorrelation 28 / 7 / 0 / 2;
+Signal peaks 34 / 11 / 0 / 3. Not checked in the app: the fourth method in the Reps card.
+
 ## Open
-- Autocorrelation counts nothing for the first periods of a set (needs ~1.5 periods of data).
-- The counts follow model_006's errors (Row/Lunge flicker); a better model helps all three.
+- Both period methods count the first reps of a set only once a period is found (~1.5 periods), late.
+- Angle peaks counts 0 on Lunges_001: the learned knee per side is not the one that bends (dataset or side labels?).
+- The counts follow model_006's errors (Row/Lunge flicker); a better model helps all four.
 - A learned repetition counter (full-length dataset + Train tab) if the untrained one falls short.

@@ -5,9 +5,10 @@ The window of a hyperparameter search of the Train tab (lib/learning/search.py),
 ProgressWindow that blocks nothing:
 
     +--------------------------------------------------------------+
-    |  best validation loss of each trial, by trial number, under   |
-    |  a legend (complete, running, pruned, failed; the best so     |
-    |  far; the best Validation F1)                                 |
+    |  Validation macro F1 of each trial (the objective; running    |
+    |  and pruned: their best epoch's), by trial number, under a    |
+    |  legend (complete, running, pruned, failed; the best so far;  |
+    |  a ring round the least validation loss)                      |
     +--------------------------------------------------------------+
     |  [t1    ][t2    ][t3    ] ...  a box per trial, coloured by    |
     |  [0.0923][0.1141][      ]      state: its number, best         |
@@ -49,6 +50,14 @@ def _value(v) -> str:
     if isinstance(v, float):
         return f"{v:.3g}"
     return str(v)
+
+
+def _f1(trial: dict):
+    """A trial's Validation macro F1 as plotted: a complete one's (the objective), else the
+    highest of its epochs so far; None if it has none."""
+    if trial["state"] == "complete" and trial.get("f1") is not None:
+        return trial["f1"]
+    return trial.get("epoch_f1")
 
 
 def _bests(trials: dict) -> tuple:
@@ -278,10 +287,11 @@ class SearchWindow(ProgressWindow):
         w, h = self.size
         font = tkfont.Font(font=FONT)
         line = font.metrics("linespace")
-        c.create_text(8, 4, anchor="nw", font=FONT, text="Best validation loss of each trial")
+        c.create_text(8, 4, anchor="nw", font=FONT,
+                      text="Validation macro F1 of each trial (the objective)")
         bottom = self._draw_legend(4 + line, w, line)
-        points = [(n, t["value"], t["state"]) for n, t in sorted(self.trials.items())
-                  if t["value"] is not None]
+        points = [(n, v, t["state"]) for n, t in sorted(self.trials.items())
+                  if (v := _f1(t)) is not None]
         if not points:
             return
         lo = min(v for _, v, _ in points)
@@ -308,16 +318,14 @@ class SearchWindow(ProgressWindow):
             else:
                 c.create_line(x - 4, y - 4, x + 4, y + 4, fill=colour, width=2)
                 c.create_line(x - 4, y + 4, x + 4, y - 4, fill=colour, width=2)
-            if state == "complete" and (best is None or v < best):
+            if state == "complete" and (best is None or v > best):
                 best = v
             if best is not None:
                 steps.append(at(n, best))
-        f1s = [(n, t) for n, t in self.trials.items()
-               if t["state"] == "complete" and t.get("f1") is not None and t["value"] is not None]
-        if f1s:
-            n, t = max(f1s, key=lambda p: p[1]["f1"])
-            x, y = at(n, t["value"])
-            c.create_oval(x - 8, y - 8, x + 8, y + 8, outline=C.SEARCH_PLOT_COLOURS["best_f1"],
+        least, _ = _bests(self.trials)
+        if least is not None and _f1(self.trials[least]) is not None:
+            x, y = at(least, _f1(self.trials[least]))
+            c.create_oval(x - 8, y - 8, x + 8, y + 8, outline=C.SEARCH_PLOT_COLOURS["best_loss"],
                           width=2)
         if len(steps) > 1:
             xy = []
@@ -334,7 +342,7 @@ class SearchWindow(ProgressWindow):
                    ("cross", colours["pruned"], "pruned"),
                    ("cross", colours["failed"], "failed"),
                    ("line", colours["best"], "best so far"),
-                   ("ring", colours["best_f1"], "best Validation F1"))
+                   ("ring", colours["best_loss"], "least validation loss"))
         font = tkfont.Font(font=FONT)
         mark, gap = 20, 24
         x, y = 8, top + 4

@@ -14,6 +14,6 @@
 - [Custom plots plan](custom-plots-plan.md): approved plan for plot layouts edited in pop-ups, a Signals window and the body angle on the video; coded, user check pending
 - [Explain in full sentences](explain-in-full-sentences.md): explanations in full sentences, and say what a thing is and why, not only how
 - [Network config plan](network-config-plan.md): approved plan for one Train tab per network kind with its own settings; coded, user check pending
-- [Rep counting plan](rep-counting-plan.md): approved plan for counting reps on Live and Replay by phases, learned angle peaks or autocorrelation, in a Reps card; coded, webcam check pending
+- [Rep counting plan](rep-counting-plan.md): approved plan for counting reps on Live and Replay by phases, learned angle peaks, autocorrelation or signal peaks (added 2026-12-08), in a Reps card; coded, webcam check pending
 - [Live predict plan](live-predict-plan.md): approved plan for a subject box, live movement predictions (own process, saved as <stem>_predicted.json in takes) and shared Predict/Overlay cards on Live; coded, capture check pending
 - [Network diagram plan](net-diagram-plan.md): approved plan for a live diagram of the Train tab's network in a pop-up, with parameter counts; coded, user check pending

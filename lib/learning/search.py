@@ -21,21 +21,27 @@ seeded with the TrainSpec's seed) proposes each trial; each trial is lib.learnin
 (through run_trial) in a Worker of its own, up to SearchSpec.gpu at once on the TrainSpec's
 device and SearchSpec.cpu at once on the CPU, a slot keeping its device; a free slot takes the
 next trial, whichever it is. A CPU trial has cpu_threads torch threads. Each has every trial's seed. The
-objective is the least validation loss of a trial's epochs, as train keeps the best epoch;
-a dataset without Validation windows cannot be searched. After each epoch the median pruner
-(C.SEARCH_PRUNE_STARTUP, C.SEARCH_PRUNE_WARMUP) may cut a trial: it is cancelled and nothing
-of it is kept. A trial that ends is an ordinary trained model, <name>_t<number> in
-C.TRAINED_DIR, written by train; its Validation macro F1 is read from its metrics.json. Finish
+objective, maximised, is a trial's Validation macro F1: that of the model train keeps, read
+from its metrics.json (the best epoch's F1 if it has none). It is not the validation loss,
+because the loss weights (smooth, progress) are searched and are factors in that loss: small
+ones would win for that alone. A dataset without Validation windows cannot be searched. After
+each epoch the median pruner (C.SEARCH_PRUNE_STARTUP, C.SEARCH_PRUNE_WARMUP) gets that epoch's
+Validation macro F1 and may cut the trial: it is cancelled and nothing of it is kept, unless
+its model has been written already (its last epoch is reported after train has ended), when it
+counts as complete. A trial that ends is an ordinary trained model, <name>_t<number> in
+C.TRAINED_DIR, written by train. Finish
 thrown in starts no new trial and asks the running ones to finish (each keeps its best epoch);
 cancelling cancels them. However it ends, only two of the completed trials are kept: the one
 with the least validation loss and the one with the highest Validation macro F1 (one, if
 they are the same); the search deletes the others (train.delete, _thin).
 
 On disk: C.SEARCHES_DIR/<name>/study.json, written again after each trial ends: the dataset,
-kind, base spec, GPU and CPU trials at once, the dimensions, per trial its number, name, device
-("gpu" or "cpu": its slot), state (running, complete,
-pruned, failed, cancelled), least validation loss, epochs run, sampled values and what went
-wrong, its Validation macro F1 and whether its model was deleted ("deleted"); the names of
+kind, base spec, GPU and CPU trials at once, the objective ("objective", the history key it
+comes from; older records have none and minimised the loss), the dimensions, per trial its
+number, name, device ("gpu" or "cpu": its slot), state (running, complete,
+pruned, failed, cancelled), least validation loss ("value"), highest Validation macro F1 of its
+epochs ("epoch_f1"), epochs run, sampled values and what went
+wrong, its Validation macro F1 ("f1", the objective) and whether its model was deleted ("deleted"); the names of
 the best trials by loss ("best") and by F1 ("best_f1"); why it stopped ("end", "user" or
 "cancelled"). Only search writes it; the folder is never overwritten. While the search runs
 the folder also holds C.SEARCH_PREPARED: the dataset's scaled arrays, built once before the
@@ -62,6 +68,7 @@ from lib.recordings import dataset
 
 STUDY = "study.json"
 VALIDATION = "validation"          # the split the trials are scored on
+OBJECTIVE = "validation_macro_f1"  # the history key of the objective, maximised
 
 
 def optuna_found() -> bool:
@@ -290,7 +297,7 @@ def search(spec: SearchSpec, root: Path = C.SEARCHES_DIR, trained_root: Path = C
 
     dims = dimensions(spec.base)
     study = optuna.create_study(
-        direction="minimize",
+        direction="maximize",
         sampler=optuna.samplers.TPESampler(seed=spec.base.seed, constant_liar=True),
         pruner=optuna.pruners.MedianPruner(n_startup_trials=C.SEARCH_PRUNE_STARTUP,
                                            n_warmup_steps=C.SEARCH_PRUNE_WARMUP))
@@ -299,7 +306,7 @@ def search(spec: SearchSpec, root: Path = C.SEARCHES_DIR, trained_root: Path = C
     record = {"name": spec.name, "dataset": Path(spec.base.dataset).name,
               "kind": spec.base.kind, "created": datetime.now().isoformat(timespec="seconds"),
               "models": spec.models, "gpu": spec.gpu, "cpu": spec.cpu,
-              "base": asdict(spec.base),
+              "objective": OBJECTIVE, "base": asdict(spec.base),
               "space": [asdict(d) for d in dims], "trials": [], "best": None,
               "best_f1": None, "stopped": "end"}
 
@@ -318,12 +325,17 @@ def search(spec: SearchSpec, root: Path = C.SEARCHES_DIR, trained_root: Path = C
     launched = ended = 0
     stopping = False
 
-    def end(i, state, value=None, error=""):
+    def end(i, state, error=""):
+        """A trial ended; a complete one is told its Validation macro F1, or fails without."""
         nonlocal ended
         s = slots.pop(i)
-        s["entry"].update(state=state, error=error)
         if state == "complete":
             s["entry"]["f1"] = _validation_f1(Path(trained_root) / s["entry"]["name"])
+            value = s["entry"]["f1"] if s["entry"]["f1"] is not None else s["entry"]["epoch_f1"]
+            if value is None:
+                state, error = "failed", "no Validation macro F1"
+        s["entry"].update(state=state, error=error)
+        if state == "complete":
             study.tell(s["trial"], value)
         else:
             study.tell(s["trial"], state=TrialState.PRUNED if state == "pruned"
@@ -351,8 +363,8 @@ def search(spec: SearchSpec, root: Path = C.SEARCHES_DIR, trained_root: Path = C
                 if cpu:
                     trial_spec = replace(trial_spec, device="cpu")
                 entry = {"number": launched, "name": name, "device": devices[i],
-                         "state": "running", "value": None, "f1": None, "epochs": 0,
-                         "params": values, "error": ""}
+                         "state": "running", "value": None, "epoch_f1": None, "f1": None,
+                         "epochs": 0, "params": values, "error": ""}
                 record["trials"].append(entry)
                 slots[i] = {"trial": trial, "job": None, "entry": entry, "done": 0.0}
                 problem = train.check(trial_spec, trained_root)
@@ -375,32 +387,33 @@ def search(spec: SearchSpec, root: Path = C.SEARCHES_DIR, trained_root: Path = C
                 try:
                     step = next(s["job"])
                 except StopIteration:
-                    value = s["entry"]["value"]
-                    if value is None:
-                        end(i, "failed", error="no validation loss")
-                    else:
-                        end(i, "complete", value)
+                    end(i, "complete")
                     continue
                 except WorkerError as err:
                     end(i, "failed", error=str(err))
                     continue
                 s["done"] = step[0]
                 for row in step[2] if len(step) > 2 else ():
-                    loss = row.get("validation")
+                    loss, f1 = row.get("validation"), row.get(OBJECTIVE)
                     s["entry"]["epochs"] = row["epoch"]
                     if isinstance(loss, (int, float)) and math.isfinite(loss):
                         best = s["entry"]["value"]
                         s["entry"]["value"] = loss if best is None else min(best, loss)
-                        s["trial"].report(loss, row["epoch"])
+                    if isinstance(f1, (int, float)) and math.isfinite(f1):
+                        best = s["entry"]["epoch_f1"]
+                        s["entry"]["epoch_f1"] = f1 if best is None else max(best, f1)
+                        s["trial"].report(f1, row["epoch"])
                     events.append({**s["entry"], "row": row})
-                    if not stopping and s["trial"].should_prune():
+                    # a model written already means train has ended: its last epoch came late
+                    written = (Path(trained_root) / s["entry"]["name"]).is_dir()
+                    if not stopping and not written and s["trial"].should_prune():
                         s["job"].close()            # cancelled: nothing of it is kept
                         end(i, "pruned")
                         break
             target = launched if stopping else spec.models
-            best = _best(record)
+            best = _best_f1(record)
             text = (f"{ended} of {target} trials ended, {len(slots)} running"
-                    + (f"   best {best['name']} {best['value']:.4f}" if best else ""))
+                    + (f"   best {best['name']} F1 {best['f1']:.3f}" if best else ""))
             news, events = events, []
             try:
                 yield (ended + sum(s["done"] for s in slots.values())) / target, text, news
