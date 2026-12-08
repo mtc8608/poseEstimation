@@ -64,6 +64,8 @@ expressed by parameterising something already here.
   meanwhile; `Worker.finish` throws `Finish` into the job, which ends it early keeping what it has (training:
   the best epoch), or is cancelled if it does not catch it. A worker may
   start `Helpers`, which it must stop, for the parallel parts (the fit does).
+  The search job (`lib.learning.search.search`) runs its trials in `Worker`s of its own, inside the Train tab's
+  worker, and stops them on every exit path.
   These two, the helpers and `serve` in `interface/processes/plot_process.py`, `interface/processes/results_process.py` and
   `interface/processes/predict_process.py` (Live's movement model, started by the pipeline's predict thread) are the only loops outside the UI.
   Processes are spawned, through `lib.common.worker.spawn`; what they run must not import Tk.
@@ -79,8 +81,10 @@ expressed by parameterising something already here.
 - **Datasets** of generated subjects: `lib/recordings/dataset.py` (`build`, a job of the worker), its UI
   `interface/tabs/dataset_tab.py`, whose Datasets list under the tree holds those written (`train.datasets`); a click
   loads one's takes (`dataset.take_video`) and settings into the cards, Delete deletes it (`train.delete`); a take's corrected poses without its video: `lib.recordings.replay.read_movement`.
-- **Movement models**: `lib/learning/` (`features`, `net_config`, `networks`, `metrics`, `train`, `predict`, `results`, `reps`, `net_diagram`), the only place that
-  imports torch, and only inside the jobs of the worker or Live's predictor process (`predict.Predictor`); their UI is `interface/tabs/train_tab.py` (also where both are deleted, `train.delete`), their predictions
+- **Movement models**: `lib/learning/` (`features`, `net_config`, `networks`, `metrics`, `train`, `search`, `predict`, `results`, `reps`, `net_diagram`), the only place that
+  imports torch, and only inside the jobs of the worker or Live's predictor process (`predict.Predictor`); their UI is `interface/tabs/train_tab.py` (also where both are deleted, `train.delete`; its Search, the
+  hyperparameter search of `search` (Optuna, imported inside the job only; the space `C.SEARCH_SPACE`), shown in
+  `interface/components/search_window.py`), their predictions
   the Predict card and timeline lanes of `interface/tabs/replay_tab.py`, and live the predict thread of the pipeline with Live's
   Predict card (a held label every Nth frame, over the last frames the network sees; `predict.Hold`); the repetitions counted on the held labels in that thread (`reps`, a counter per method of `C.REPS_METHODS`; the angle peaks learned in the predictor process from the model's dataset) and shown on Live's Reps card (`interface/components/reps_card.py`), never saved. Training and predicting share `features.py`; Replay and the
   results decode a frame's label path alike, by `metrics.decode`. scikit-learn is imported inside the functions of `metrics`. A trained

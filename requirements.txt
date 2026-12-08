@@ -13,6 +13,7 @@ mink==1.4.0
 mujoco==4.0.1
 numpy==2.5.5
 opencv-python==5.1.0.95
+optuna==5.1.0
 pillow==13.0.0
 scikit-learn==1.9.1
 scipy==1.18.1

@@ -54,11 +54,14 @@ paths:
 - **Trained models** (Train tab): written only by `lib.learning.train.train`, into `C.TRAINED_DIR/<name>/`
   (`model.pt`; `config.json`, with the tuned `thresholds`; `metrics.json`; `history.csv`, a row per epoch,
   appended as it trains; `predictions.npz`, the Validation and Test outputs per window), the same way:
-  `.<name>.partial` first, never overwritten. A dataset is only read. After training the one thing written
+  `.<name>.partial` first, never overwritten. A dataset is only read. A search's trials are such models,
+  `search_###_t###`, written by `train.train` called from `lib.learning.search.search`; its record
+  `C.SEARCHES_DIR/<name>/study.json` is written only by `search`, never overwritten. After training the one thing written
   into a model's folder is its `C.RESULTS_DIR_NAME/` cache of intervals, only by `lib.learning.results`
   from the Results window's process.
 - **Deleting datasets and trained models**: only by the user's Delete buttons on the Train tab (datasets also on the
-  Dataset tab's Datasets list), through
+  Dataset tab's Datasets list), and by a search, which deletes its own completed trials that are best on neither
+  Validation loss nor Validation macro F1 when it ends (`lib.learning.search._thin`); both through
   `lib.learning.train.delete`, which refuses any folder not directly in `C.DATASETS_DIR` or `C.TRAINED_DIR`.
   It is permanent. Models trained on a deleted dataset are kept.
 - **Annotations** (Annotate tab): `<stem>.json` beside a video (`C.ANNOTATION_SUFFIX`), written only

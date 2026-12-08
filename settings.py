@@ -19,7 +19,9 @@ The file also holds the signals ticked for the trails and the table of Replay
 "inputs": [...]}}}, checked by the Train tab (lib/learning/net_config.py). And the Predict card
 of the Live tab (live_predict(), save_live_predict()): {"model": name, "tuned": bool,
 "threshold": text, "hold": text, "every": text, "on": bool, "reps_method": key of
-C.REPS_METHODS (the Reps card's)}, checked by those cards.
+C.REPS_METHODS (the Reps card's)}, checked by those cards. And the Train tab's search boxes
+(train_search(), save_train_search()): {"models": text, "gpu": text, "cpu": text}, checked by
+that tab; an older "parallel" is its starting GPU value.
 
 Values are handled as plain JSON types: numbers, booleans, "#rrggbb" for colours
 and text for paths (relative to the project folder when inside it). _apply()
@@ -146,6 +148,8 @@ _train_networks = {}  # the Train tab's network tabs, see train_networks()
 TRAIN_NETWORKS_KEY = "train_networks"    # their name in settings.json
 _live_predict = {}    # the Live tab's Predict card, see live_predict()
 LIVE_PREDICT_KEY = "live_predict"        # its name in settings.json
+_train_search = {}    # the Train tab's search boxes, see train_search()
+TRAIN_SEARCH_KEY = "train_search"        # their name in settings.json
 
 
 def defaults() -> dict:
@@ -238,6 +242,7 @@ def load(namespace: dict):
     _overlay.clear()
     _train_networks.clear()
     _live_predict.clear()
+    _train_search.clear()
 
     try:
         stored = read_json(SETTINGS_FILE)
@@ -263,6 +268,12 @@ def load(namespace: dict):
                 _live_predict.update(raw)
             else:
                 print(f"settings.json: {LIVE_PREDICT_KEY} ignored")
+            continue
+        if key == TRAIN_SEARCH_KEY:
+            if isinstance(raw, dict):     # the tab checks the values
+                _train_search.update(raw)
+            else:
+                print(f"settings.json: {TRAIN_SEARCH_KEY} ignored")
             continue
         if key not in by_key:
             print(f"settings.json: unknown setting {key} ignored")
@@ -357,6 +368,27 @@ def save_live_predict(value: dict):
     _write(stored, _plot_signals)
 
 
+def train_search() -> dict:
+    """The Train tab's search boxes as last stored, {} if never stored."""
+    return dict(_train_search)
+
+
+def save_train_search(value: dict):
+    """
+    Store the Train tab's search boxes, as save_live_predict stores the Predict card. OSError
+    if it cannot be written, ValueError if what is there is not valid.
+    """
+    try:
+        stored = read_json(SETTINGS_FILE)
+    except FileNotFoundError:
+        stored = {}
+    except ValueError as err:
+        raise ValueError(f"{SETTINGS_FILE.name} is not valid: {err}") from None
+    _train_search.clear()
+    _train_search.update(value)
+    _write(stored, _plot_signals)
+
+
 def overlay() -> dict:
     """The stored ticks of Replay's overlays, key -> bool; those never stored are missing."""
     return dict(_overlay)
@@ -404,9 +436,10 @@ def save_plot_signals(value: dict):
 
 def _write(stored: dict, signals: dict, ticks: dict | None = None):
     """Replace settings.json by the stored values, the ticked signals, the overlays' ticks,
-    the Train tab's network tabs and Live's Predict card."""
+    the Train tab's network tabs and search boxes and Live's Predict card."""
     stored = {k: v for k, v in stored.items()
-              if k not in (PLOT_SIGNALS_KEY, OVERLAY_KEY, TRAIN_NETWORKS_KEY, LIVE_PREDICT_KEY)}
+              if k not in (PLOT_SIGNALS_KEY, OVERLAY_KEY, TRAIN_NETWORKS_KEY, LIVE_PREDICT_KEY,
+                           TRAIN_SEARCH_KEY)}
     if signals:
         stored[PLOT_SIGNALS_KEY] = signals
     ticks = _overlay if ticks is None else ticks
@@ -416,6 +449,8 @@ def _write(stored: dict, signals: dict, ticks: dict | None = None):
         stored[TRAIN_NETWORKS_KEY] = copy.deepcopy(_train_networks)
     if _live_predict:
         stored[LIVE_PREDICT_KEY] = dict(_live_predict)
+    if _train_search:
+        stored[TRAIN_SEARCH_KEY] = dict(_train_search)
     write_json(SETTINGS_FILE, stored, ensure_ascii=True)
 
 

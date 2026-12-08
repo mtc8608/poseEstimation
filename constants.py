@@ -929,6 +929,58 @@ TRAIN_THRESHOLD_RULES = {"f1": "Max F1", "balanced": "P = R", "youden": "Youden"
 TRAIN_THRESHOLD_RULE = "f1"
 TRAIN_MIN_PRECISION = 0.6
 TRAIN_THRESHOLD = 0.5        # the fixed rule's threshold, also for a label that cannot be tuned
+# Hyperparameter search (lib/learning/search.py, Search on the Train tab): Optuna TPE samples
+# each trial's settings around the boxes of the Train tab, a median pruner cuts weak trials,
+# the best is the trial with the least validation loss. A search's record is
+# SEARCHES_DIR/<name>/study.json, its name SEARCH_NAME, "_" and the next number of
+# SEARCH_NUMBER_DIGITS; its trials are ordinary trained models <name>_t<number of
+# SEARCH_TRIAL_DIGITS> in TRAINED_DIR. Models: trials per search; GPU and CPU: trials at once,
+# each in a process of its own. A GPU trial uses the Train tab's Device (a CUDA context each,
+# about 0.4 GB); a CPU trial runs on the CPU with (logical cores - GPU trials) // CPU trials
+# torch threads, at least 1. At least one of the two is above 0.
+SEARCHES_DIR = PROJECT_DIR / "searches"
+SEARCH_NAME = "search"
+SEARCH_NUMBER_DIGITS = 3
+SEARCH_TRIAL_DIGITS = 3
+SEARCH_MODELS = 50
+SEARCH_MODELS_MAX = 500
+SEARCH_GPU = 2               # trials at once on the Train tab's Device
+SEARCH_GPU_MAX = 4
+SEARCH_CPU = 0               # trials at once on the CPU
+SEARCH_CPU_MAX = 8
+SEARCH_PRUNE_STARTUP = 5     # completed trials before any is pruned
+SEARCH_PRUNE_WARMUP = 5      # epochs of a trial before it can be pruned
+# What is searched, each range around the box's value v and clipped to the field's limits:
+# (where, key, how, spread, lo, hi). where: "train", a field of the TrainSpec, within lo..hi;
+# "conv" and "graph", a key of every conv or graph section of the network (both streams
+# alike), "net", a path in the network's settings, all three skipped where the kind has none
+# and within their net_config field's limits, and lo..hi where given. how: "log", v / spread
+# to v * spread on a log scale; "add", v - spread to v + spread; "pow2", one of v / spread, v,
+# v * spread; "up", 0 to spread times v (times the default where v is 0); "range", lo to hi
+# whatever v is; "choice", any of the field's choices (yes and no for a tick; for "train", the
+# keys of C.TRAIN_LR_SCHEDULES). Whole numbers stay whole. Boxes that matter for one choice
+# only (leaky slope, the schedule's own boxes) are not searched.
+SEARCH_SPACE = (
+    ("train", "learning_rate", "log", 4.0, 1e-7, 1.0),
+    ("train", "batch", "pow2", 2, 1, TRAIN_BATCH_MAX),
+    ("train", "smooth", "up", 2.0, 0.0, 100.0),
+    ("train", "progress", "up", 2.0, 0.0, 100.0),
+    ("conv", "dropout", "add", 0.2, None, None),
+    ("conv", "channels", "log", 2.0, None, None),
+    ("conv", "layers", "add", 2, None, None),
+    ("net", ("head", "dropout"), "add", 0.2, None, None),
+    ("net", ("gru", "hidden"), "log", 2.0, None, None),
+    ("train", "lr_schedule", "choice", None, None, None),
+    ("conv", "kernel", "add", 1, None, None),
+    ("conv", "dilation", "range", None, 1, 3),
+    ("conv", "activation", "choice", None, None, None),
+    ("conv", "norm", "choice", None, None, None),
+    ("conv", "residual", "choice", None, None, None),
+    ("graph", "partition", "choice", None, None, None),
+    ("graph", "edges", "choice", None, None, None),
+    ("graph", "adaptive", "choice", None, None, None),
+    ("net", ("pooling",), "choice", None, None, None),
+)
 # Results of a trained model (lib/learning/results.py, its Results window): the folder in the
 # model's folder for what is computed after training; bootstrap resamples, the share of them
 # the interval covers, its random seed, and the quantile bins of the scores in which it counts
@@ -968,6 +1020,14 @@ TRAIN_PLOT_DASHES = {"": None, "_label": (6, 3), "_smooth": (2, 2), "_progress":
 TRAIN_PLOT_SCORES = {"macro_f1": ("F1", "#2ca02c"), "macro_auroc": ("AUROC", "#d62728"),
                      "macro_auprc": ("AUPRC", "#9467bd")}       # validation, name and colour
 TRAIN_PLOT_LEVEL_COLOURS = ("#000000", "#555555", "#999999")    # macro AUPRC of levels 1, 2, 3
+# The search window (interface/components/search_window.py): its plot of each trial's best
+# validation loss, width and height it opens with, px; the colour of a trial by its state, of
+# the line of the best so far and of the ring round the best Validation F1; rows of its table.
+SEARCH_PLOT_PX = (1000, 420)
+SEARCH_PLOT_COLOURS = {"complete": "#1f77b4", "running": "#2ca02c", "pruned": "#999999",
+                       "failed": "#d62728", "best": "#ff7f0e", "best_f1": "#9467bd"}
+SEARCH_TABLE_ROWS = 12
+SEARCH_REDRAW_MS = 500       # the plot and table are drawn again at most this often, ms
 # Diagram of the network set on the Train tab (interface/components/net_diagram_window.py):
 # window size, px; a box's width, the gap between boxes and between rows, px; the fill of
 # each kind of box (lib/learning/net_diagram.py, Box.kind), RGB hex.

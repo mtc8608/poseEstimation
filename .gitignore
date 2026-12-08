@@ -2,6 +2,7 @@
 /exports/
 /datasets/
 /trained/
+/searches/
 /models/
 /.venv/
 __pycache__/

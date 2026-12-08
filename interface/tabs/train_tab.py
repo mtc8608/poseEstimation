@@ -11,10 +11,11 @@ Dataset tab and shows how well they do (lib/learning/train.py):
     | videos, +--------------------------------------+-----------------------------------------+
     | coloured|  Network                         |  Training                                   |
     | by the  |  [TCN][TCN + GRU][ST-GCN]...     |  Epochs, Batch, Learning rate, Smoothing,   |
-    | picked  |   Depth & dilation  Width  Block |  Progress, Seed                             |
-    | dataset |   Head (GRU, Graph)              |  Device (o) auto ( ) cuda ( ) cpu           |
-    |         |   Inputs [x] Angles ...          |  Thresholds (o) Max F1 ...  Min. P, Fixed   |
-    |         |                                  |  Name [model_001]   [Train]                 |
+    | picked  |   Depth & dilation  Width        |  Progress, Seed                             |
+    | dataset |   Block  (GRU, Graph)            |  Device (o) auto ( ) cuda ( ) cpu           |
+    |         |   Head, two sections a row       |  Thresholds (o) Max F1 ...  Min. P, Fixed   |
+    |         |   Inputs [x] Angles ...          |  Name [model_001]                           |
+    |         |                                  |  [Train] [Search] Models [20] GPU [2] CPU [0] |
     |         +----------------------------------+---------------------------------------------+
     |         |  status                                                                        |
     +---------+--------------------------------------------------------------------------------+
@@ -40,29 +41,40 @@ training at once and keeps the best epoch so far; Early-stop patience ends it wh
 validation loss has not improved for that many epochs (0: off). Train is off while one runs; a
 finished window may stay open beside the next one. Without torch, Train is off and the status
 says how to install it; the rest works. torch is never imported in this process.
+Search runs lib.learning.search:search in the same worker: Models trials, GPU at once on the
+Device and CPU at once on the CPU (each with an equal share of the cores the GPU trials leave),
+with settings sampled around the boxes (C.SEARCH_SPACE), named search_###_t###, in a
+SearchWindow (interface/components/search_window.py); Train and Search are off while either
+runs. Its Load best puts the best trial's settings into the cards (_fill). Models, GPU and
+CPU are stored in settings.json when Search starts; an older stored Parallel is GPU's start.
+Without optuna, Search is off.
 """
 
 import tkinter as tk
 from pathlib import Path
 from tkinter import font as tkfont, messagebox, ttk
+from dataclasses import asdict
 from types import SimpleNamespace
 
 import constants as C
 import settings
 from lib.common.values import parse_number, read_json
-from lib.learning import net_config, net_diagram, train
+from lib.learning import net_config, net_diagram, search, train
 from lib.recordings import dataset
 from interface.components.file_tree import with_tree
 from interface.components.net_diagram_window import NetDiagramWindow
 from interface.components.results_window import close_results, open_results
+from interface.components.search_window import SearchWindow
 from interface.components.widgets import (ProgressWindow, RowList, check_form, mark,
                                           radio_row)
 
-NET_COLUMNS = 3       # sections of settings side by side in a network tab
+NET_COLUMNS = 2      # sections of settings side by side in a network tab
 
 SEED_MAX = 2 ** 32 - 1
 TORCH_HINT = ("torch is not installed: uv pip install --python .venv/bin/python torch "
               "--index-url https://download.pytorch.org/whl/cu128")
+OPTUNA_HINT = ("optuna is not installed, so Search is off: uv pip install --python "
+               ".venv/bin/python -r requirements.txt")
 
 
 class TrainWindow(ProgressWindow):
@@ -225,11 +237,13 @@ class TrainTab:
         self.closed = False
         self._busy = False
         self.torch = train.torch_found()
+        self.optuna = search.optuna_found()
         self.dataset_dir = None          # picked dataset folder
         self.model_dir = None            # picked trained model folder
         self._datasets, self._trained = {}, {}
         self.diagram = None              # the NetDiagramWindow, once opened
         self.window = None               # the TrainWindow of the last training
+        self.search_window = None        # the SearchWindow of the last search
 
         pad = C.UI_PADDING
         self.frame = tk.Frame(parent)
@@ -252,6 +266,8 @@ class TrainTab:
         self.reload()
         if not self.torch:
             self.say(TORCH_HINT)
+        elif not self.optuna:
+            self.say(OPTUNA_HINT)
 
     def _list(self, parent, column, title, facts=True):
         frame = tk.LabelFrame(parent, text=title, padx=C.UI_PADDING, pady=C.UI_PADDING)
@@ -287,6 +303,7 @@ class TrainTab:
         self.kinds = ttk.Notebook(card)
         self.kinds.pack(side=tk.TOP, fill=tk.BOTH, expand=True)
         self.kind_frames, self.pages, self.net_boxes, self.net_raw = {}, {}, {}, {}
+        self.net_set = {}                # kind -> path -> sets its box from a value
         self.inputs, self.reach_labels = {}, {}
         for kind, name in C.MODEL_KINDS.items():
             frame = tk.Frame(self.kinds, padx=C.UI_PADDING, pady=C.UI_PADDING)
@@ -309,7 +326,7 @@ class TrainTab:
             if not net_config.check(kind, merged):
                 net = merged
                 inputs = [g for g in stored["inputs"] if g in C.MODEL_INPUTS] or inputs
-        boxes, raw, pages = {}, {}, {}
+        boxes, raw, pages, sets = {}, {}, {}, {}
         if len(net_config.PAGES[kind]) > 1:
             inner = ttk.Notebook(frame)
             inner.pack(side=tk.TOP, anchor="w")
@@ -326,8 +343,9 @@ class TrainTab:
                 box.grid(row=k // NET_COLUMNS, column=k % NET_COLUMNS, sticky="nw",
                          padx=(0, C.UI_PADDING), pady=(0, C.UI_PADDING))
                 for row, f in enumerate(fields):
-                    self._net_field(kind, box, row, f, net, boxes, raw)
+                    self._net_field(kind, box, row, f, net, boxes, raw, sets)
         self.net_boxes[kind], self.net_raw[kind], self.pages[kind] = boxes, raw, pages
+        self.net_set[kind] = sets
 
         row = tk.Frame(frame)
         row.pack(side=tk.TOP, anchor="w")
@@ -342,15 +360,17 @@ class TrainTab:
         self.reach_labels[kind].pack(side=tk.TOP, anchor="w")
         self._show_reach(kind)
 
-    def _net_field(self, kind, box, row, f, net, boxes, raw):
+    def _net_field(self, kind, box, row, f, net, boxes, raw, sets):
         """Label, entry (a list for a choice, a tick for yes/no) and grey unit of a setting;
-        raw[f.path] gives what it holds as net_config.parse takes it."""
+        raw[f.path] gives what it holds as net_config.parse takes it, sets[f.path](value)
+        shows a value in it."""
         value = net_config.get(net, f.path)
         tk.Label(box, text=f.label).grid(row=row, column=0, sticky="w")
         if f.kind == "bool":
             var = tk.BooleanVar(value=value)
             tk.Checkbutton(box, variable=var).grid(row=row, column=1, sticky="w")
             raw[f.path] = var.get
+            sets[f.path] = var.set
         elif f.kind == "choice":
             var = tk.StringVar(value=f.choices[value])
             ttk.Combobox(box, textvariable=var, values=list(f.choices.values()), width=12,
@@ -358,12 +378,14 @@ class TrainTab:
                                                 padx=C.UI_PADDING)
             keys = {name: key for key, name in f.choices.items()}
             raw[f.path] = lambda v=var, k=keys: k.get(v.get())
+            sets[f.path] = lambda value, v=var: v.set(f.choices[value])
         else:
             var = tk.StringVar(value=net_config.text(f, value))
             entry = tk.Entry(box, textvariable=var, width=12 if f.kind == "sizes" else 8)
             entry.grid(row=row, column=1, sticky="w", padx=C.UI_PADDING)
             boxes[f.path] = entry
             raw[f.path] = var.get
+            sets[f.path] = lambda value, v=var: v.set(net_config.text(f, value))
         var.trace_add("write", lambda *_: self._show_reach(kind))
         if f.unit:
             tk.Label(box, text=f.unit, font=("TkDefaultFont", 8), fg="grey30").grid(
@@ -519,8 +541,27 @@ class TrainTab:
         self.name_box = tk.Entry(grid, width=20)
         self.name_box.insert(0, self._next_name())
         self.name_box.grid(row=row, column=1, columnspan=2, sticky="w", padx=C.UI_PADDING)
-        self.btn_train = tk.Button(card, text="Train", command=self.start)
-        self.btn_train.pack(side=tk.TOP, anchor="w", pady=(C.UI_PADDING, 0))
+        row = tk.Frame(card)
+        row.pack(side=tk.TOP, anchor="w", pady=(C.UI_PADDING, 0))
+        self.btn_train = tk.Button(row, text="Train", command=self.start)
+        self.btn_train.pack(side=tk.LEFT)
+        self.btn_search = tk.Button(row, text="Search", command=self.start_search)
+        self.btn_search.pack(side=tk.LEFT, padx=(C.UI_PADDING, 0))
+        stored = settings.train_search()
+        self.search_fields = [
+            SimpleNamespace(key="models", label="Models", lo=1, hi=C.SEARCH_MODELS_MAX,
+                            start=C.SEARCH_MODELS),
+            SimpleNamespace(key="gpu", label="GPU", lo=0, hi=C.SEARCH_GPU_MAX,
+                            start=stored.get("parallel", C.SEARCH_GPU)),    # older settings
+            SimpleNamespace(key="cpu", label="CPU", lo=0, hi=C.SEARCH_CPU_MAX,
+                            start=C.SEARCH_CPU)]
+        self.search_boxes = {}
+        for f in self.search_fields:
+            tk.Label(row, text=f.label).pack(side=tk.LEFT, padx=(C.UI_PADDING, 2))
+            box = tk.Entry(row, width=5)
+            box.insert(0, str(stored.get(f.key, f.start)))
+            box.pack(side=tk.LEFT)
+            self.search_boxes[f.key] = box
         return card
 
     def _sync_schedule(self):
@@ -540,6 +581,7 @@ class TrainTab:
         """Set the buttons from the current state, in one place."""
         ready = self.torch and not self._busy and not self.closed and self.dataset_dir
         self.btn_train.config(state=tk.NORMAL if ready else tk.DISABLED)
+        self.btn_search.config(state=tk.NORMAL if ready and self.optuna else tk.DISABLED)
         free = tk.DISABLED if self._busy or self.closed else tk.NORMAL
         for rows in (self.data_list, self.model_list):
             for buttons in rows.buttons.values():
@@ -631,8 +673,9 @@ class TrainTab:
     # ------------------------------------------------------------------
     # Training
     # ------------------------------------------------------------------
-    def _spec(self):
-        """(TrainSpec, "") from the cards, or (None, what is wrong); bad boxes are marked."""
+    def _spec(self, name=None):
+        """(TrainSpec, "") from the cards, or (None, what is wrong); bad boxes are marked.
+        name: the spec's, instead of the Name box's (a search's)."""
         kind = self._selected_kind()
         net, errors, text = self._read_net(kind)
         if text:
@@ -653,7 +696,8 @@ class TrainTab:
             return None, text
         schedule_values = {k: values[k] for k in C.TRAIN_LR_FIELDS[schedule]}
         spec = train.TrainSpec(
-            name=self.name_box.get().strip(), dataset=str(self.dataset_dir), kind=kind, net=net,
+            name=self.name_box.get().strip() if name is None else name,
+            dataset=str(self.dataset_dir), kind=kind, net=net,
             inputs=[k for k, v in self.inputs[kind].items() if v.get()],
             epochs=values["epochs"], early_stop=values["early_stop"], batch=values["batch"],
             learning_rate=values["learning_rate"], lr_schedule=schedule, **schedule_values,
@@ -662,7 +706,7 @@ class TrainTab:
             threshold_rule=self.rule.get(), min_precision=values["min_precision"],
             fixed_threshold=values["fixed_threshold"])
         problem = train.check(spec)
-        if problem.startswith("Name"):
+        if problem.startswith("Name") and name is None:
             mark(self.name_box)
         return (None, problem) if problem else (spec, "")
 
@@ -701,8 +745,114 @@ class TrainTab:
         self.reload()
         self.say(f"Written: {folder}{saved}")
 
+    # ------------------------------------------------------------------
+    # Search
+    # ------------------------------------------------------------------
+    def start_search(self):
+        """Search: train Models trials around the boxes, GPU and CPU at once, in a search window."""
+        if (self._busy or self.closed or not self.torch or not self.optuna
+                or self.dataset_dir is None):
+            return
+        values, _, text = check_form(
+            self.search_fields, lambda f, raw: parse_number(raw, f.lo, f.hi, True),
+            {f.key: self.search_boxes[f.key].get() for f in self.search_fields},
+            self.search_boxes)
+        if text:
+            self.say(f"Not searched: {text}")
+            return
+        name = dataset.next_name(C.SEARCHES_DIR, C.SEARCH_NAME, C.SEARCH_NUMBER_DIGITS)
+        base, text = self._spec(search.trial_name(name, 1))
+        if base is None:
+            self.say(f"Not searched: {text}")
+            return
+        spec = search.SearchSpec(name=name, base=base, models=values["models"],
+                                 gpu=values["gpu"], cpu=values["cpu"])
+        problem = search.check(spec)
+        if problem:
+            self.say(f"Not searched: {problem}")
+            return
+        saved = self._save_networks(base.kind)
+        try:
+            settings.save_train_search({k: str(v) for k, v in values.items()})
+        except (OSError, ValueError) as err:
+            saved += f"; the search boxes were not saved: {err}"
+        title = (f"Search {name}: {spec.models} trials, at once {spec.gpu} on the GPU and "
+                 f"{spec.cpu} on the CPU"
+                 + (f" ({search.cpu_threads(spec)} threads each)" if spec.cpu else ""))
+        try:
+            steps = self.worker.run("lib.learning.search:search", spec, title=title)
+        except Exception as err:     # busy, or its process cannot start
+            self.say(f"Not searched: {err}")
+            return
+        self._busy = True
+        self.search_window = SearchWindow(self.frame, title, steps,
+                                          lambda result: self._searched(result, saved),
+                                          self.worker.finish, self.load_best)
+        self._sync()
+
+    def _searched(self, result, saved):
+        """The search has ended; result is None if it failed or was cancelled."""
+        self._busy = False
+        if self.closed:
+            return
+        self.reload()
+        if result is None:
+            self.say(f"Search ended: {self.worker.note or 'cancelled or failed'}; "
+                     "of the trials that ended, the best by loss and by F1 are kept")
+            self._sync()
+            return
+        if result.get("best"):
+            self.model_dir = Path(result["best"])
+            self._show()
+        self.say(f"Searched: {result['study']}" + (
+            f"   best loss {Path(result['best']).name}" if result.get("best") else "") + (
+            f"   best F1 {Path(result['best_f1']).name}" if result.get("best_f1") else "")
+            + saved)
+
+    def load_best(self, folder):
+        """Put the settings a trained model was trained with into the cards."""
+        if self.closed:
+            return
+        try:
+            spec = read_json(Path(folder) / train.CONFIG)["spec"]
+            self._fill(spec)
+        except (OSError, ValueError, KeyError, TypeError) as err:
+            self.say(f"Not loaded: {err}")
+            return
+        self.say(f"Loaded the settings of {Path(folder).name} into the cards")
+
+    def _fill(self, spec: dict):
+        """Show a TrainSpec's settings (as dict) in the cards: its kind's tab, network,
+        inputs and the Training card; the Name box is kept. Keys an older model lacks take
+        TrainSpec's defaults."""
+        start = asdict(train.TrainSpec(name="", dataset=""))
+        spec = {**start, **{k: v for k, v in spec.items() if k in start}}
+        kind = spec["kind"]
+        net = net_config.net_of(spec)
+        problem = net_config.check(kind, net)
+        if problem:
+            raise ValueError(problem)
+        self.kinds.select(self.kind_frames[kind])
+        for path, put in self.net_set[kind].items():
+            put(net_config.get(net, path))
+        for key, var in self.inputs[kind].items():
+            var.set(key in spec["inputs"])
+        self.schedule.set(spec["lr_schedule"])
+        self._sync_schedule()
+        for f in self.fields:
+            box = self.boxes[f.key]
+            state = box.cget("state")
+            box.config(state=tk.NORMAL)
+            box.delete(0, tk.END)
+            box.insert(0, f"{spec[f.key]:g}")
+            box.config(state=state)
+        self.device.set(spec["device"])
+        self.rule.set(spec["threshold_rule"])
+        self._show_reach(kind)
+
     def close(self):
-        """The program is being closed: a training that runs is cancelled."""
+        """The program is being closed: a training or search that runs is cancelled."""
         self.closed = True
-        if self.window is not None and self.window.running:
-            self.window.close()
+        for window in (self.window, self.search_window):
+            if window is not None and window.running:
+                window.close()

@@ -160,7 +160,7 @@ class VideoTab:
         self.speed = 1.0          # seconds of the video per second
         self.closed = False
         self._job = None          # scheduled _tick
-        self._start = None        # perf_counter time that the take's t = 0 counts from while playing
+        self._t0 = None           # perf_counter time that the take's t = 0 counts from while playing
         self._last = None         # frame at which to stop playing, None: the end
         self._steps = None        # steps of a job of this tab that is running
         self.progress = None      # its ProgressWindow
@@ -335,7 +335,7 @@ class VideoTab:
         if self.playback is None or not self.playback.loop.get() or len(times) < 2:
             self.pause()
         elif now - times[-1] >= np.median(np.diff(times)):
-            self._start = time.perf_counter() - times[0] / self.speed
+            self._t0 = time.perf_counter() - times[0] / self.speed
             self._show(0)
 
     # ------------------------------------------------------------------
@@ -470,7 +470,7 @@ class VideoTab:
     def _play(self, last=None):
         """Play from the frame shown to the last one, or the end."""
         self.playing, self._last = True, last
-        self._start = time.perf_counter() - self.take.times[self.index] / self.speed
+        self._t0 = time.perf_counter() - self.take.times[self.index] / self.speed
         self._sync()
         self._tick()
 
@@ -485,7 +485,7 @@ class VideoTab:
         """Play at this speed, from where it is now."""
         if self.playing:
             now = time.perf_counter()
-            self._start = now - (now - self._start) * self.speed / speed
+            self._t0 = now - (now - self._t0) * self.speed / speed
         self.speed = speed
 
     def _tick(self):
@@ -493,7 +493,7 @@ class VideoTab:
         self._job = None
         times = self.take.times
         last = len(times) - 1 if self._last is None else self._last
-        now = (time.perf_counter() - self._start) * self.speed
+        now = (time.perf_counter() - self._t0) * self.speed
         due = min(max(0, int(np.searchsorted(times, now, side="right")) - 1), last)
         if due != self.index:
             self._show(due)
