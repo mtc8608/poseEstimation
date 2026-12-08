@@ -56,7 +56,8 @@ paths:
   appended as it trains; `predictions.npz`, the Validation and Test outputs per window), the same way:
   `.<name>.partial` first, never overwritten. A dataset is only read. A search's trials are such models,
   `search_###_t###`, written by `train.train` called from `lib.learning.search.search`; its record
-  `C.SEARCHES_DIR/<name>/study.json` is written only by `search`, never overwritten. After training the one thing written
+  `C.SEARCHES_DIR/<name>/study.json` is written only by `search`, never overwritten; beside it, while the search runs,
+  `C.SEARCH_PREPARED/` (the dataset's scaled arrays, `train.prepare`, memory-mapped by the trials), deleted when it ends. After training the one thing written
   into a model's folder is its `C.RESULTS_DIR_NAME/` cache of intervals, only by `lib.learning.results`
   from the Results window's process.
 - **Deleting datasets and trained models**: only by the user's Delete buttons on the Train tab (datasets also on the

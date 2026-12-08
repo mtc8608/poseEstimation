@@ -5,21 +5,22 @@ The window of a hyperparameter search of the Train tab (lib/learning/search.py),
 ProgressWindow that blocks nothing:
 
     +--------------------------------------------------------------+
-    |  best validation loss of each trial, by trial number          |
-    |  (complete, running, pruned and failed; the best so far)      |
+    |  best validation loss of each trial, by trial number, under   |
+    |  a legend (complete, running, pruned, failed; the best so     |
+    |  far; the best Validation F1)                                 |
     +--------------------------------------------------------------+
-    |  [t001][t002][t003] ...   a box per trial, coloured by state  |
-    +--------------------------------------------------------------+
-    |  t001  gpu  complete  8 epochs  0.0923  F1 0.556  lr ...      |
-    |  ...                                                          |
+    |  [t1    ][t2    ][t3    ] ...  a box per trial, coloured by    |
+    |  [0.0923][0.1141][      ]      state: its number, best         |
+    |  [F1 .56][F1 .63][      ]      validation loss and F1          |
     +--------------------------------------------------------------+
     |  bar, status   [Results (loss)] [Load (loss)] [Results (F1)] [Load (F1)] [Stop] [Cancel] |
 
 A trial dict is the entry of study.json that search yields when it changes; one sent after an
 epoch also has "row", that epoch's dict of train, which the window keeps per trial. The grid
 has a box per trial of the search (Models), queued until it starts, coloured by its state, the
-best by loss and by F1 outlined; its boxes take the largest size at which all fit the grid's
-room at the window's width (C.SEARCH_GRID_*), below the least the grid scrolls. A click on a
+best by loss and by F1 outlined, with its number, its best validation loss and its Validation
+F1 on it; a box is as large as those three lines, the columns fill the window's width and
+the rows past the grid's room scroll (C.SEARCH_GRID_*). A click on a
 box shows that trial in the TrialWindow, one for the search, which closes with it: its state,
 its sampled settings and the fixed ones (the Train tab's, the same for every trial), and its
 curves over the epochs so far (EpochPlot), live while it runs. Stop starts no
@@ -37,7 +38,7 @@ from tkinter import font as tkfont
 import constants as C
 from interface.components.epoch_plot import EpochPlot
 from interface.components.results_window import open_results
-from interface.components.widgets import Popup, ProgressWindow, RowList, raise_open
+from interface.components.widgets import Popup, ProgressWindow, raise_open
 from lib.common.values import read_json
 from lib.learning import net_config
 
@@ -157,8 +158,6 @@ class SearchWindow(ProgressWindow):
         for event, step in (("<Button-4>", -1), ("<Button-5>", 1)):
             self.grid.bind(event, lambda _e, n=step: self._scroll_grid(n))
         self.grid.bind("<MouseWheel>", lambda e: self._scroll_grid(-1 if e.delta > 0 else 1))
-        self.table_frame = tk.Frame(self.win, relief=tk.SUNKEN, borderwidth=1)
-        self.table = RowList(self.table_frame, C.SEARCH_TABLE_ROWS)
 
     def _below(self):
         """Stop and Cancel; the plot takes the room left, so it is packed last."""
@@ -174,7 +173,6 @@ class SearchWindow(ProgressWindow):
         self.status.config(wraplength=0, font=FONT)
         self.status.pack(side=tk.BOTTOM, fill=tk.X, padx=pad)
         self.bar.pack(side=tk.BOTTOM, fill=tk.X, padx=pad, pady=pad)
-        self.table_frame.pack(side=tk.BOTTOM, fill=tk.X, padx=pad)
         self.grid_frame.pack(side=tk.BOTTOM, fill=tk.X, padx=pad, pady=(pad, 0))
         self.plot.pack(side=tk.TOP, fill=tk.BOTH, expand=True, padx=pad, pady=pad)
 
@@ -204,29 +202,22 @@ class SearchWindow(ProgressWindow):
             return
         self._draw_plot()
         self._draw_grid()
-        self._draw_table()
         self._show_trial()
 
     # ------------------------------------------------------------------
     # The grid of trials
     # ------------------------------------------------------------------
     def _layout(self, width):
-        """(columns, box width, box height): the largest boxes at which all the trials fit
-        the grid's room at width, within the least and most box sizes."""
-        n, gap, aspect = max(self.models, 1), C.SEARCH_GRID_GAP_PX, C.SEARCH_GRID_ASPECT
-        room = C.SEARCH_GRID_HEIGHT_PX
-        cols, box = 1, 0.0
-        for c in range(1, n + 1):
-            rows = math.ceil(n / c)
-            b = min((width - gap) / c - gap, ((room - gap) / rows - gap) * aspect)
-            if b > box:
-                cols, box = c, b
-        if box > C.SEARCH_GRID_BOX_MAX_PX:
-            box = C.SEARCH_GRID_BOX_MAX_PX
-        elif box < C.SEARCH_GRID_BOX_MIN_PX:        # too many: least size, and it scrolls
-            box = C.SEARCH_GRID_BOX_MIN_PX
-            cols = max(1, int((width - gap) // (box + gap)))
-        return min(cols, n), box, box / aspect
+        """(columns, box width, box height): a box holds its three lines of text (number,
+        loss, F1) with a margin round them; as many columns as fit width, stretched to fill
+        it; the rows past the grid's room scroll."""
+        n, gap, margin = max(self.models, 1), C.SEARCH_GRID_GAP_PX, C.SEARCH_GRID_MARGIN_PX
+        font = tkfont.Font(font=FONT)
+        text = max(font.measure(s) for s in (f"t{n}", "0.0000", "F1 0.000"))
+        least = text + 2 * margin
+        cols = max(1, min(n, int((width - gap) // (least + gap))))
+        bw = max(least, (width - gap) / cols - gap)
+        return cols, bw, 3 * font.metrics("linespace") + 2 * margin
 
     def _draw_grid(self):
         c = self.grid
@@ -236,8 +227,6 @@ class SearchWindow(ProgressWindow):
             width = C.SEARCH_PLOT_PX[0]
         cols, bw, bh = self._layout(width)
         gap = C.SEARCH_GRID_GAP_PX
-        font = tkfont.Font(font=FONT)
-        line = font.metrics("linespace")
         best, best_f1 = _bests(self.trials)
         for n in range(1, self.models + 1):
             t = self.trials.get(n)
@@ -252,11 +241,12 @@ class SearchWindow(ProgressWindow):
                                width=C.SEARCH_GRID_BEST_WIDTH if outline else 1,
                                tags=("box", f"t{n}"))
             text = [f"t{n}"]
-            if t is not None and t["value"] is not None and bh >= 2 * line + 4:
+            if t is not None and t["value"] is not None:
                 text.append(f"{t['value']:.4f}")
-            if bh >= line and all(font.measure(s) <= bw - 4 for s in text):
-                c.create_text(x0 + bw / 2, y0 + bh / 2, text="\n".join(text), fill=ink,
-                              font=FONT, justify=tk.CENTER, tags=("box", f"t{n}"))
+                if t.get("f1") is not None:
+                    text.append(f"F1 {t['f1']:.3f}")
+            c.create_text(x0 + bw / 2, y0 + bh / 2, text="\n".join(text), fill=ink,
+                          font=FONT, justify=tk.CENTER, tags=("box", f"t{n}"))
         rows = math.ceil(self.models / cols)
         c.config(scrollregion=(0, 0, width, gap + rows * (bh + gap)))
 
@@ -282,27 +272,14 @@ class SearchWindow(ProgressWindow):
         self.trial_window.show(self.shown, self.trials.get(self.shown),
                                self.rows.get(self.shown, []), _fixed(self.base, searched))
 
-    def _draw_table(self):
-        rows = {}
-        for n, t in sorted(self.trials.items()):
-            loss = f"{t['value']:.4f}" if t["value"] is not None else "-"
-            f1 = f"F1 {t['f1']:.3f}" if t.get("f1") is not None else ""
-            params = "   ".join(f"{k} {_value(v)}" for k, v in t["params"].items())
-            rows[n] = (f"{t['name']}   {t.get('device', ''):<3}  {t['state']:<9}  "
-                       f"{t['epochs']:>3} epochs   {loss}  {f1}   "
-                       f"{params}" + (f"   {t['error']}" if t["error"] else ""))
-        self.table.show(rows, [])
-
     def _draw_plot(self):
         c = self.plot
         c.delete("all")
         w, h = self.size
         font = tkfont.Font(font=FONT)
         line = font.metrics("linespace")
-        c.create_text(8, 4, anchor="nw", font=FONT,
-                      text="Best validation loss of each trial: complete (blue), running "
-                           "(green), pruned and failed (grey and red crosses); the best so far; "
-                           "the best Validation F1 ringed (purple)")
+        c.create_text(8, 4, anchor="nw", font=FONT, text="Best validation loss of each trial")
+        bottom = self._draw_legend(4 + line, w, line)
         points = [(n, t["value"], t["state"]) for n, t in sorted(self.trials.items())
                   if t["value"] is not None]
         if not points:
@@ -312,7 +289,7 @@ class SearchWindow(ProgressWindow):
         hi = hi if hi > lo else lo + 1
         last = max(self.trials)
         m = max(font.measure(f"{v:.3g}") for v in (lo, hi)) + 12
-        y0, y1 = 4 + 2 * line, h - line - 6
+        y0, y1 = bottom + line // 2 + 8, h - line - 6
 
         def at(n, v):
             return (m + (w - m - 16) * ((n - 1) / max(last - 1, 1)),
@@ -347,6 +324,37 @@ class SearchWindow(ProgressWindow):
             for (xa, ya), (xb, _) in zip(steps, steps[1:] + [steps[-1]]):
                 xy += [xa, ya, xb, ya]
             c.create_line(*xy, fill=C.SEARCH_PLOT_COLOURS["best"], width=2)
+
+    def _draw_legend(self, top, width, line) -> int:
+        """The legend under the title, its entries in rows that wrap at width: each mark as the
+        plot draws it, then its name. Returns the bottom of its last row."""
+        c, colours = self.plot, C.SEARCH_PLOT_COLOURS
+        entries = (("dot", colours["complete"], "complete"),
+                   ("dot", colours["running"], "running"),
+                   ("cross", colours["pruned"], "pruned"),
+                   ("cross", colours["failed"], "failed"),
+                   ("line", colours["best"], "best so far"),
+                   ("ring", colours["best_f1"], "best Validation F1"))
+        font = tkfont.Font(font=FONT)
+        mark, gap = 20, 24
+        x, y = 8, top + 4
+        for kind, colour, name in entries:
+            room = mark + 4 + font.measure(name)
+            if x > 8 and x + room > width - 8:
+                x, y = 8, y + line + 4
+            cx, cy = x + mark / 2, y + line / 2
+            if kind == "dot":
+                c.create_oval(cx - 4, cy - 4, cx + 4, cy + 4, fill=colour, outline=colour)
+            elif kind == "cross":
+                c.create_line(cx - 4, cy - 4, cx + 4, cy + 4, fill=colour, width=2)
+                c.create_line(cx - 4, cy + 4, cx + 4, cy - 4, fill=colour, width=2)
+            elif kind == "line":
+                c.create_line(x, cy, x + mark, cy, fill=colour, width=2)
+            else:
+                c.create_oval(cx - 7, cy - 7, cx + 7, cy + 7, outline=colour, width=2)
+            c.create_text(x + mark + 4, cy, anchor="w", font=FONT, text=name)
+            x += room + gap
+        return y + line
 
     def _done(self):
         """Stays open, with Results and Load for the best trial by loss and by F1."""

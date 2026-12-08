@@ -12,6 +12,12 @@ Training a movement model (lib/learning/networks.py) on a dataset of windows
     check       what is wrong with a TrainSpec
     lr_at        the learning rate of a batch, by the spec's schedule (C.TRAIN_LR_SCHEDULES)
     train        trains, evaluates and writes a model; a job of the worker (lib/common/worker.py)
+    prepare      writes a dataset's scaled arrays once, for the trials of a search to share
+
+The features are built and scaled C.TRAIN_CHUNK_WINDOWS windows at a time, in place, and the
+labels stay uint8 until a batch needs them, so a training holds about one copy of its data.
+A search (lib/learning/search.py) builds them once with prepare; each trial maps those files
+(train's prepared), so the trials at once share one copy in memory.
 
 The loss of a window is, over its frames (not its padding): the binary cross-entropy of each
 label, plus smooth times the squared change of each label's log-probability from the frame
@@ -224,20 +230,95 @@ def frames_in(spec_or_config, arrays) -> np.ndarray:
                                    spec_or_config["inputs"])
 
 
-def _load(folder: Path, config: dict) -> dict:
-    """split -> (x unscaled, labels, progress, valid) of the splits the dataset has."""
-    out = {}
+def _split_arrays(path: Path, config: dict):
+    """(x unscaled, labels uint8, progress, valid) of a split's file; the features are built
+    C.TRAIN_CHUNK_WINDOWS windows at a time, so no copy of the whole is made on the way."""
+    with np.load(path) as a:
+        raw = {k: a[k] for k in ("t_s", "world_m", "state_deg")}
+        length, labels, progress = a["length"], a["labels"], a["progress"]
+    n, m = raw["t_s"].shape[:2]
+    valid = np.arange(m)[None, :] < length[:, None]
+    step = C.TRAIN_CHUNK_WINDOWS
+    x = None
+    for s in range(0, n, step):
+        part = frames_in(config, {k: v[s:s + step] for k, v in raw.items()})
+        if x is None:
+            x = np.empty((n, *part.shape[1:]), np.float32)
+        x[s:s + step] = part
+    if x is None:                       # no windows
+        x = frames_in(config, raw)
+    return x, labels, progress, valid
+
+
+def _splits(folder: Path, config: dict):
+    """(split, (x scaled, labels uint8, progress, valid), scaling) of each split the dataset
+    has, one after the other; the scaling is that of the first, the training split."""
+    scaling = None
     for split in dataset.SPLITS:
         path = folder / f"{split}.npz"
         if not path.is_file():
             continue
-        with np.load(path) as a:
-            arrays = {k: a[k] for k in ("length", "t_s", "world_m", "state_deg", "labels",
-                                        "progress")}
-        valid = np.arange(arrays["t_s"].shape[1])[None, :] < arrays["length"][:, None]
-        out[split] = (frames_in(config, arrays), arrays["labels"].astype(np.float32),
-                      arrays["progress"], valid)
-    return out
+        x, labels, progress, valid = _split_arrays(path, config)
+        if scaling is None:
+            scaling = features.Scaling.of(x, valid)
+        scaling.apply(x, valid, inplace=True)
+        yield split, (x, labels, progress, valid), scaling
+
+
+def _load(folder: Path, config: dict):
+    """({split: (x scaled, labels uint8, progress, valid)}, scaling) of the dataset's splits."""
+    data, scaling = {}, None
+    for split, arrays, scaling in _splits(folder, config):
+        data[split] = arrays
+    return data, scaling
+
+
+PREPARED = "prepared.json"
+PREPARED_PARTS = ("x", "labels", "progress", "valid")
+
+
+def _config(spec: TrainSpec, manifest: dict) -> dict:
+    return {"kind": spec.kind, "net": net_config.net_of(asdict(spec)),
+            "inputs": [g for g in C.MODEL_INPUTS if g in spec.inputs],
+            "nodes": manifest["nodes"], "tree": manifest.get("tree", {})}
+
+
+def _prepared_key(spec: TrainSpec, config: dict) -> dict:
+    """What prepared arrays depend on: the dataset, the kind and the inputs."""
+    return {"dataset": str(Path(spec.dataset).resolve()), "kind": config["kind"],
+            "inputs": config["inputs"]}
+
+
+def prepare(spec: TrainSpec, out: Path):
+    """
+    Write the scaled arrays of spec's dataset, for its kind and inputs, into out (made here,
+    FileExistsError if it is there), split by split, as .npy files with PREPARED: train(spec,
+    prepared=out) maps them instead of building them, so trials at once share one copy in
+    memory (lib.learning.search). The caller deletes out.
+    """
+    config = _config(spec, read_json(Path(spec.dataset) / MANIFEST))
+    out = Path(out)
+    out.mkdir(parents=True)
+    scaling, splits = None, []
+    for split, arrays, scaling in _splits(Path(spec.dataset), config):
+        for part, value in zip(PREPARED_PARTS, arrays):
+            np.save(out / f"{split}_{part}.npy", value)
+        splits.append(split)
+        del arrays
+    write_json(out / PREPARED, {**_prepared_key(spec, config), "splits": splits,
+                                "scaling": asdict(scaling)})
+
+
+def _open(prepared: Path, spec: TrainSpec, config: dict):
+    """(data, scaling) as _load gives them, mapped from the files prepare wrote (copy on
+    write: nothing is written back, the pages are shared). ValueError if they are of another
+    dataset, kind or inputs."""
+    info = read_json(Path(prepared) / PREPARED)
+    if {k: info.get(k) for k in ("dataset", "kind", "inputs")} != _prepared_key(spec, config):
+        raise ValueError(f"{prepared} holds another dataset, kind or inputs")
+    data = {split: tuple(np.load(Path(prepared) / f"{split}_{part}.npy", mmap_mode="c")
+                         for part in PREPARED_PARTS) for split in info["splits"]}
+    return data, features.Scaling(**info["scaling"])
 
 
 def _device(name: str):
@@ -294,7 +375,8 @@ def _validate(net, data, device, spec: TrainSpec):
         for s in range(0, len(x), spec.batch):
             mask = torch.from_numpy(valid[s:s + spec.batch]).to(device)
             logits, prog = net(torch.from_numpy(x[s:s + spec.batch]).to(device))
-            parts = _losses(logits, prog, torch.from_numpy(y[s:s + spec.batch]).to(device),
+            parts = _losses(logits, prog,
+                            torch.from_numpy(y[s:s + spec.batch]).to(device).float(),
                             torch.from_numpy(p[s:s + spec.batch]).to(device), mask, spec)
             n = int(mask.sum())
             sums += np.array([float(v) for v in parts]) * n
@@ -331,12 +413,13 @@ class _History:
 # ----------------------------------------------------------------------------
 # The job
 # ----------------------------------------------------------------------------
-def train(spec: TrainSpec, root: Path = C.TRAINED_DIR):
+def train(spec: TrainSpec, root: Path = C.TRAINED_DIR, prepared: Path | None = None):
     """
     Generator of (fraction done, text[, [epoch dict]]) that trains the model of spec, writes it
     in root and returns its folder. An epoch dict has epoch, train and validation (loss, None
     without validation windows). ValueError if spec is not right (check). Finish thrown in
-    ends the training early and keeps the best epoch so far.
+    ends the training early and keeps the best epoch so far. prepared: a folder written by
+    prepare for spec's dataset, kind and inputs, mapped instead of reading the dataset.
     """
     problem = check(spec, root)
     if problem:
@@ -346,16 +429,12 @@ def train(spec: TrainSpec, root: Path = C.TRAINED_DIR):
 
     folder = Path(spec.dataset)
     manifest = read_json(folder / MANIFEST)
-    config = {"kind": spec.kind, "net": net_config.net_of(asdict(spec)),
-              "inputs": [g for g in C.MODEL_INPUTS if g in spec.inputs],
-              "nodes": manifest["nodes"], "tree": manifest.get("tree", {})}
+    config = _config(spec, manifest)
     yield 0.0, f"Reading {folder.name}"
-    data = _load(folder, config)
+    data, scaling = (_load(folder, config) if prepared is None
+                     else _open(prepared, spec, config))
     train_split = dataset.SPLITS[0]
     x, y, p, valid = data[train_split]
-    scaling = features.Scaling.of(x, valid)
-    data = {k: (scaling.apply(v[0], v[3]), *v[1:]) for k, v in data.items()}
-    x = data[train_split][0]
     validation = data.get("validation")
     if validation is not None and not len(validation[0]):
         validation = None
@@ -388,7 +467,7 @@ def train(spec: TrainSpec, root: Path = C.TRAINED_DIR):
                         group["lr"] = lr_at(spec, (epoch - 1) * batches + b, batches, cuts)
                     mask = torch.from_numpy(valid[pick]).to(device)
                     logits, prog = net(torch.from_numpy(x[pick]).to(device))
-                    parts = _losses(logits, prog, torch.from_numpy(y[pick]).to(device),
+                    parts = _losses(logits, prog, torch.from_numpy(y[pick]).to(device).float(),
                                     torch.from_numpy(p[pick]).to(device), mask, spec)
                     optimiser.zero_grad()
                     parts[0].backward()
@@ -406,7 +485,8 @@ def train(spec: TrainSpec, root: Path = C.TRAINED_DIR):
                     yield epoch / spec.epochs, f"Epoch {epoch} / {spec.epochs}   validating"
                     losses, probs, _ = _validate(net, validation, device, spec)
                     row.update({f"validation{s}": v for s, v in zip(LOSS_PARTS, losses)})
-                    vy, vv = validation[1][validation[3]], probs[validation[3]]
+                    vy = validation[1][validation[3]].astype(np.float32)
+                    vv = probs[validation[3]]
                     scores = metrics.epoch_scores(vy, vv, config["nodes"],
                                                   _thresholds(spec, vy, vv))
                     row.update({f"validation_{k}": v for k, v in scores.items()})
@@ -459,10 +539,11 @@ def train(spec: TrainSpec, root: Path = C.TRAINED_DIR):
         tuned = "validation" in outputs
         if tuned:
             ys, probs, _, _, vs = outputs["validation"]
-            values = _thresholds(spec, ys[vs], probs[vs])
+            values = _thresholds(spec, ys[vs].astype(np.float32), probs[vs])
         else:                   # nothing to tune on
             values = np.full(len(config["nodes"]), spec.fixed_threshold)
-        results = {split: metrics.evaluate(ys[vs], probs[vs], config["nodes"], values)
+        results = {split: metrics.evaluate(ys[vs].astype(np.float32), probs[vs],
+                                           config["nodes"], values)
                    for split, (ys, probs, _, _, vs) in outputs.items()}
         np.savez_compressed(partial / PREDICTIONS, **{
             f"{split}_{key}": value for split, (ys, probs, progs, ps, vs) in outputs.items()

@@ -202,21 +202,50 @@ class Scaling:
     sd: list
 
     @classmethod
-    def of(cls, x, valid) -> "Scaling":
-        """x (..., F) with valid (...) bool: the frames that count."""
-        rows = x[valid].reshape(-1, x.shape[-1]).astype(np.float64)
-        mean = np.nanmean(rows, axis=0) if len(rows) else np.zeros(x.shape[-1])
-        sd = np.nanstd(rows, axis=0) if len(rows) else np.ones(x.shape[-1])
+    def of(cls, x, valid, chunk: int = C.TRAIN_CHUNK_WINDOWS) -> "Scaling":
+        """x (windows, ..., F) with valid (windows, ...) bool: the frames that count. NaN is
+        left out, as nanmean and nanstd do; two passes of chunk windows, in float64, so no
+        copy of the whole is made."""
+        f = x.shape[-1]
+
+        def rows(s):
+            return x[s:s + chunk][valid[s:s + chunk]].reshape(-1, f).astype(np.float64)
+
+        total, count = np.zeros(f), np.zeros(f)
+        for s in range(0, len(x), chunk):
+            r = rows(s)
+            seen = ~np.isnan(r)
+            total += np.where(seen, r, 0).sum(axis=0)
+            count += seen.sum(axis=0)
+        with np.errstate(invalid="ignore", divide="ignore"):
+            mean = total / count                    # NaN where a feature has no value
+            squares = np.zeros(f)
+            for s in range(0, len(x), chunk):
+                r = rows(s) - mean
+                squares += np.where(np.isnan(r), 0, r * r).sum(axis=0)
+            sd = np.sqrt(squares / count)
         sd = np.where(np.isfinite(sd) & (sd > 1e-6), sd, 1.0)
         return cls(np.nan_to_num(mean).tolist(), sd.tolist())
 
-    def apply(self, x, valid=None) -> np.ndarray:
-        """x scaled; NaN, and frames that are not valid, are 0."""
-        out = (x - np.asarray(self.mean, np.float32)) / np.asarray(self.sd, np.float32)
-        out = np.nan_to_num(out, nan=0.0, posinf=0.0, neginf=0.0)
-        if valid is not None:
-            out[~valid] = 0
-        return out.astype(np.float32)
+    def apply(self, x, valid=None, inplace: bool = False,
+              chunk: int = C.TRAIN_CHUNK_WINDOWS) -> np.ndarray:
+        """x scaled; NaN, and frames that are not valid, are 0. inplace: x (float32) itself is
+        scaled, chunk windows at a time, and returned."""
+        mean, sd = np.asarray(self.mean, np.float32), np.asarray(self.sd, np.float32)
+        if not inplace:
+            out = (x - mean) / sd
+            out = np.nan_to_num(out, nan=0.0, posinf=0.0, neginf=0.0)
+            if valid is not None:
+                out[~valid] = 0
+            return out.astype(np.float32)
+        for s in range(0, len(x), chunk):
+            part = x[s:s + chunk]
+            part -= mean
+            part /= sd
+            np.nan_to_num(part, copy=False, nan=0.0, posinf=0.0, neginf=0.0)
+            if valid is not None:
+                part[~valid[s:s + chunk]] = 0
+        return x
 
 
 def from_poses(poses, times) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:

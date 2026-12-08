@@ -1026,21 +1026,18 @@ TRAIN_PLOT_SCORES = {"macro_f1": ("F1", "#2ca02c"), "macro_auroc": ("AUROC", "#d
 TRAIN_PLOT_LEVEL_COLOURS = ("#000000", "#555555", "#999999")    # macro AUPRC of levels 1, 2, 3
 # The search window (interface/components/search_window.py): its plot of each trial's best
 # validation loss, width and height it opens with, px; the colour of a trial by its state, of
-# the line of the best so far and of the ring round the best Validation F1; rows of its table.
+# the line of the best so far and of the ring round the best Validation F1.
 SEARCH_PLOT_PX = (1000, 420)
 SEARCH_PLOT_COLOURS = {"complete": "#1f77b4", "running": "#2ca02c", "pruned": "#999999",
                        "failed": "#d62728", "best": "#ff7f0e", "best_f1": "#9467bd"}
-SEARCH_TABLE_ROWS = 12
-SEARCH_REDRAW_MS = 500       # the plot, grid and table are drawn again at most this often, ms
-# Its grid of trial boxes, one per trial: height of the grid's room, px; the boxes take the
-# largest size, width over height SEARCH_GRID_ASPECT, at which all the trials fit that room at
-# the window's width, between SEARCH_GRID_BOX_MIN_PX and SEARCH_GRID_BOX_MAX_PX (below the
-# least the grid scrolls); the gap between boxes, px; the fill by state, with the text on it;
-# the outline of the best trial by loss and by Validation F1, and its width, px.
-SEARCH_GRID_HEIGHT_PX = 180
-SEARCH_GRID_ASPECT = 1.6
-SEARCH_GRID_BOX_MIN_PX = 40
-SEARCH_GRID_BOX_MAX_PX = 120
+SEARCH_REDRAW_MS = 500       # the plot and grid are drawn again at most this often, ms
+# Its grid of trial boxes, one per trial: height of the grid's room, px (more rows scroll); a
+# box is as large as its three lines of text (number, loss, F1) and the margin round them, px,
+# the columns stretched to fill the window's width; the gap between boxes, px; the fill by
+# state, with the text on it; the outline of the best trial by loss and by Validation F1, and
+# its width, px.
+SEARCH_GRID_HEIGHT_PX = 400
+SEARCH_GRID_MARGIN_PX = 6
 SEARCH_GRID_GAP_PX = 3
 SEARCH_GRID_COLOURS = {"queued": ("#dddddd", "#000000"), "running": ("#2ca02c", "#ffffff"),
                        "complete": ("#1f77b4", "#ffffff"), "pruned": ("#777777", "#ffffff"),
