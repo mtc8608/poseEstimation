@@ -44,6 +44,13 @@ expressed by parameterising something already here.
 - **Smoothing**: `Ema`.
 - **Correcting poses**: a parameter is a field of `kinematics.Correction`, its constant and a
   Settings field of the tab "Correction"; the panel and the Live tab follow.
+- **Physical model** (masses, gravity, floor, forces): `lib/modeling/dynamics.py`, its own module (approved
+  exception), on `kinematics.Body` from outside. The Kinematic model stays as it is (`tools/regression.py`
+  must give the same numbers); the Physical one is `PhysicalSolver` and `correct_take_physical`, switched by
+  `Correction.physical`, through `_Run`'s seams (`extra_cost`, `extra_system`) and `correct_take`'s `make_run`.
+  Replay: `replay.correct_take` (floor, forces, overlay points); Live: `_Floor` in the pipeline's IK thread;
+  generated data: `retarget`'s `keep` (`dynamics.keeper`). Signals of category "dynamics" read
+  `PoseResult.dynamics`; the overlay "Floor and forces" is `drawing.draw_floor`.
 - **Signals**: an entry in `SIGNALS` (a new angle: `C.SIGNAL_ANGLES`), values from `curve`.
 - **Playback**: `lib/recordings/replay.py` (poses of a video, `FileClock`, `FrameReader`); a tab
   that plays a video extends `VideoTab` (`interface/tabs/video_tab.py`, with its `Timeline`):
@@ -86,7 +93,7 @@ expressed by parameterising something already here.
   hyperparameter search of `search` (Optuna, imported inside the job only; the space `C.SEARCH_SPACE`), shown in
   `interface/components/search_window.py`), their predictions
   the Predict card and timeline lanes of `interface/tabs/replay_tab.py`, and live the predict thread of the pipeline with Live's
-  Predict card (a held label every Nth frame, over the last frames the network sees; `predict.Hold`); the repetitions counted on the held labels in that thread (`reps`, a counter per method of `C.REPS_METHODS`; the angle peaks learned in the predictor process from the model's dataset) and shown on Live's Reps card (`interface/components/reps_card.py`), never saved. Training and predicting share `features.py`; Replay and the
+  Predict card (a held label every Nth frame, over the last frames the network sees; `predict.Hold`); the repetitions counted in that thread (`reps`, a counter per method of `C.REPS_METHODS`: Phases and Angle peaks on the held labels, the angle peaks learned in the predictor process from the model's dataset; Autocorrelation and Signal peaks, `reps.PERIODIC`, without labels on every frame with a corrected pose, their set's start and end a `reps.Periodic` from the card's boxes) and shown on Live's Reps card (one method) and Replay's table of every method (`RepsTable`, its boxes in a pop-up), both in `interface/components/reps_card.py`, sharing the boxes' widget (`PeriodicBoxes`); Replay counts both `PERIODIC` ones in one job of the worker, `reps.count_job`; never saved. Training and predicting share `features.py`; Replay and the
   results decode a frame's label path alike, by `metrics.decode`. scikit-learn is imported inside the functions of `metrics`. A trained
   model's results are its Results window (`interface/components/results_window.py`, one per model, `open_results`), whose pages
   `interface/processes/results_process.py` draws in a process of its own. A network's settings: a default in

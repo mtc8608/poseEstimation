@@ -31,7 +31,8 @@ paths:
   the folder, from 001. Older takes have date and time instead; `take_kind` accepts both.
 - **Kind of take**: the stem's prefix is the `C.TAKE_KINDS` key chosen at Capture,
   `pose_` or `calib_` (calibration, recorded with `C.CALIB_MODEL`).
-- **Take length**: webcam takes hold frames with 0 <= t_s < `C.CAPTURE_DURATION_S`;
+- **Take length**: webcam calibration takes hold frames with 0 <= t_s < `C.CAPTURE_DURATION_S`; webcam
+  pose takes have no limit and end when the user presses Stop (`Take.limit_s`, `Pipeline.stop_take`);
   imported takes hold the whole video, those of the Cut tab exactly the chosen frames.
 - **Imports** (Individuals tab, `lib.recordings.importing.import_take`): the video is copied unchanged
   if it is an `.mp4`, else converted to H.264 (`lib/recordings/video.py`). `t_s` is the file's own
@@ -77,13 +78,20 @@ paths:
   `model`, `threshold` ("tuned" or a number), `hold_frames`, `every_frames`, `frames` (= the CSV's rows) and
   `levels`, per level the chunks `[first, last, label path]` as `predict.predict` returns them. Never
   overwritten. It belongs to the take: `take_files` lists it, so Delete removes it and `rename_take` renames it.
+- **Floor of a take**: `<stem>_floor.json` beside the take (`C.FLOOR_SUFFIX`), written only by
+  `lib.recordings.replay.take_floor` (through `lib.recordings.subjects.save_floor`) when Replay opens a take
+  without one fitted for the person's body model (its `model_version`), or on Recompute floor, which
+  overwrites it; Live writes none. `normal`, `offset_m` (camera metres at the person's size), `method`
+  ("static"), `frames`, `window_s`, `model_version`, `tilt_deg`, `created`. Fitted on seconds 1–3 of the
+  take (else 0–2), the person taken to stand still; none if those have too few poses. It belongs to the
+  take: `take_files` lists it, so Delete removes it and `rename_take` renames it.
 - **Closing**: release the video writer and close both CSVs on every exit path. The recorder
   does so when a take ends, fails or the pipeline stops.
 - **No gaps between files**: a frame refused because too much is waiting
   (`C.TAKE_QUEUE_MB`) is in neither file; frames are numbered as they are written.
 - **`recordings/` is data**: never overwrite, edit or delete existing files. The
   editable files are `subject.json`, written only by `lib/recordings/subjects.py`, and the note in
-  `<stem>_info.json`, only by `lib.recordings.subjects.save_note`, which keeps its other keys, and `<stem>.json`, only
-  by `lib.recordings.annotations.save`. File
+  `<stem>_info.json`, only by `lib.recordings.subjects.save_note`, which keeps its other keys, `<stem>.json`, only
+  by `lib.recordings.annotations.save`, and `<stem>_floor.json`, only by `lib.recordings.replay.take_floor`. File
   names change only through `lib.recordings.subjects.rename_take`. The one exception to deleting: the
   user's Delete button on the Individuals tab, through `lib.recordings.subjects.delete_files`. It is permanent.

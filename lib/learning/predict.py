@@ -98,9 +98,12 @@ class Predictor:
                                             weights_only=True))
         self.net.eval()
 
-    def paths(self, state, world, t, valid) -> list:
-        """The label path of each frame (features.from_poses), None where it has none."""
+    def paths(self, state, world, t, valid, root=None) -> list:
+        """The label path of each frame (features.from_poses, root features.roots), None
+        where it has none."""
         arrays = {"state_deg": state[None], "world_m": world[None], "t_s": t[None]}
+        if root is not None:
+            arrays["root_bl"] = root[None]
         x = features.Scaling(**self.config["scaling"]).apply(frames_in(self.config, arrays),
                                                              valid[None])
         with self._torch.no_grad():
@@ -134,7 +137,7 @@ def predict(model_dir, corrected, times, threshold: float | None = None,
     model = Predictor(model_dir, threshold)
     yield 0.3, "Predicting"
     state, world, t, valid = features.from_poses(corrected, times)
-    paths = hold(model.paths(state, world, t, valid), hold_frames)
+    paths = hold(model.paths(state, world, t, valid, features.roots(corrected)), hold_frames)
     try:
         peaks = reps.learn_peaks(C.DATASETS_DIR / model.config.get("dataset", ""), model.nodes)
     except (OSError, ValueError, KeyError) as err:

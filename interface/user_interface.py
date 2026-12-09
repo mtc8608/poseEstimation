@@ -57,8 +57,10 @@ What each control does
                          recordings/, the model's full output to a second one
                          ending in constants.RAW_CSV_SUFFIX, and the raw camera
                          frames (unmirrored, no overlays) to an .mp4 with the
-                         same name. The take always runs for
-                         constants.CAPTURE_DURATION_S seconds; the last
+                         same name. A pose take runs until Capture, then
+                         reading Stop, is pressed again. A calibration take
+                         runs for constants.CAPTURE_DURATION_S seconds and
+                         cannot be stopped; its last
                          constants.CAPTURE_HIGHLIGHT_S are counted down with a
                          red digit. The points CSV has one row per frame
                          (constants.POSE_CSV_HEADER), the raw one a row per
@@ -87,7 +89,11 @@ What each control does
                          files keep the raw pose. The active individual's model
                          is used. Red and disabled without an accepted model,
                          grey with the 2D models; the status line says why.
-    Individual           whose body model corrects the pose: the individual
+    Kinematic / Physical which model corrects the pose (PoseSolver or
+                         dynamics.PhysicalSolver): the Settings field "Physical
+                         model", saved as it is. Locked during the countdown and
+                         take, and while the Settings window is open.
+    Individual          whose body model corrects the pose: the individual
                          selected on the Individuals tab, which this box
                          selects too; "(none)" for nobody. Greyed out with the
                          pose model's box.
@@ -101,15 +107,20 @@ What each control does
                          labels of its frames are written beside it
                          (<stem> + constants.PREDICTED_SUFFIX), also when its
                          labels are not shown.
-    Reps                 the repetitions counted while Predict is On, per
-                         top-level movement of the model's labels that has an
-                         Eccentric and a Concentric, by the method chosen
-                         (lib/learning/reps.py); a RepsCard
-                         (interface/components/reps_card.py), its method kept in
-                         settings.json with the Predict card and shared with
-                         Replay's Reps card (either box sets both). Reset,
-                         another method or another model count from 0; never
-                         saved.
+    Reps                 the repetitions counted, by the method chosen
+                         (lib/learning/reps.py): Phases and Angle peaks while
+                         Predict is On, per top-level movement of the model's
+                         labels that has an Eccentric and a Concentric;
+                         Autocorrelation and Signal peaks on every frame with a
+                         corrected pose, without labels, in one row, with boxes
+                         for when a set starts and ends and a readout of the
+                         state, r and period. A RepsCard
+                         (interface/components/reps_card.py), its method and
+                         boxes kept in settings.json with the Predict card; the
+                         boxes are shared with Replay's table of every method
+                         (either sets both).
+                         Reset, another method, other boxes or another model
+                         count from 0; never saved.
     Overlay              what is written on the video: the predicted label per
                          level, the body angle, and the text height; the same
                          ticks as Replay's Overlay card
@@ -174,7 +185,7 @@ from lib.recordings import subjects
 from lib.ui import layouts
 from interface.processes.pipeline import Config, Pipeline, Prediction, Take
 from lib.common.camera import open_camera
-from lib.common.drawing import draw_poses, put_label
+from lib.common.drawing import draw_floor, draw_poses, put_label
 from lib.common.smoothing import Ema
 from lib.common.worker import Worker
 from lib.learning import train
@@ -229,6 +240,8 @@ class PoseApp:
         self.plot_take = None       # take the plots started anew for
         self.predict_note = ""      # what became of the take's labels file, until it is saved
         self.prediction = None      # Prediction of the Predict card, None: not On or wrong
+        # perf_counter time the Fit floor countdown ends and the fit is asked, None: no countdown.
+        self.floor_deadline = None
 
         # True after a take ends with the plots window open: it keeps showing that take
         # and takes no new samples until Capture is pressed again.
@@ -301,6 +314,9 @@ class PoseApp:
         self.btn_capture = tk.Button(controls, text="Capture", width=14,
                                      command=self.toggle_capture)
         self.btn_capture.pack(side=tk.TOP, anchor="w", pady=(0, pad))
+        # The floor under the person, for the forces: fitted while they stand still.
+        self.btn_floor = tk.Button(controls, text="Fit floor", width=14, command=self.fit_floor)
+        self.btn_floor.pack(side=tk.TOP, anchor="w", pady=(0, pad))
 
         self.plot = PlotWindow(self.root, self._feed_plots, self._plots_closed, self.layouts,
                                lambda value: self._layouts_changed(self.plot, value),
@@ -311,7 +327,8 @@ class PoseApp:
             self.root, lambda: self.population.show_generated_plots(), lambda: None,
             self.layouts, lambda value: self._layouts_changed(self.plot_generated, value),
             lambda: self.population.save_generated_video())
-        self.view = ViewCard(controls, self.plot.open)
+        self.view = ViewCard(controls, self.plot.open, on_units=self._units_changed,
+                             on_physical=self._physical_chosen)
         self.view.frame.pack(side=tk.TOP, fill=tk.X, pady=(0, pad))
         self.grey = self.view.chk_corrected.cget("disabledforeground")
         person = tk.LabelFrame(controls, text="Individual", padx=pad, pady=pad)
@@ -324,7 +341,9 @@ class PoseApp:
         self.predict_card.frame.pack(side=tk.TOP, fill=tk.X, pady=(0, pad))
         self.reps_card = RepsCard(controls,
                                   settings.live_predict().get("reps_method", C.REPS_METHOD),
-                                  self._reps_method_chosen, self._reps_reset)
+                                  self._reps_method_chosen, self._reps_reset,
+                                  settings.live_predict().get("reps_periodic"),
+                                  self._reps_periodic_entered)
         self.reps_card.frame.pack(side=tk.TOP, fill=tk.X, pady=(0, pad))
         self.live_overlay = OverlayCard(controls, C.LIVE_OVERLAYS, settings.overlay(),
                                         self._save_overlay, self._save_correction,
@@ -356,7 +375,7 @@ class PoseApp:
         self.replay = ReplayTab(self.notebook, self._replay_context, self._signals_changed,
                                 settings.plot_signals(), self.worker, self._save_correction,
                                 self.plot, settings.overlay(), self._save_overlay,
-                                self.reps_card.method(), self._replay_reps_method)
+                                self.reps_card.periodic_texts(), self._replay_reps_periodic)
         self.notebook.add(self.replay.frame, text="Replay")
         self.population = PopulationTab(self.notebook, self._replay_context,
                                         self._signals_changed, settings.plot_signals(),
@@ -386,15 +405,23 @@ class PoseApp:
         """Set the buttons from the current state, in one place."""
         capture, settings = tk.NORMAL, tk.NORMAL
         text, colour = "Capture", "black"
-        if self.take_state in ("recording", "saving"):     # no early stop
+        if self.take_state == "recording" and self.take.limit_s is None:
+            settings = tk.DISABLED          # Capture stops a take without a limit
+            text, colour = "Stop", "orange"
+        elif self.take_state in ("recording", "saving"):     # no early stop
             capture, settings = tk.DISABLED, tk.DISABLED
             text = self.take_state.capitalize()
         elif self.take_state == "countdown":     # Capture cancels the countdown
             settings = tk.DISABLED
             text, colour = "Cancel", "orange"
-        if self.dialog_open or self.settings_open:
+        if self.dialog_open or self.settings_open or self.floor_deadline is not None:
             capture, settings = tk.DISABLED, tk.DISABLED
         self.btn_capture.config(text=text, fg=colour, state=capture)
+        counting = self.floor_deadline is not None      # Fit floor cancels its countdown
+        self.btn_floor.config(text="Cancel" if counting else "Fit floor",
+                              fg="orange" if counting else "black",
+                              state=tk.NORMAL if self.pipeline is not None
+                              and self.take_state is None else tk.DISABLED)
         self.btn_settings.config(state=settings)
         # Leaving the Live tab would release the camera.
         locked = self.take_state is not None or self.dialog_open or self.settings_open
@@ -405,6 +432,8 @@ class PoseApp:
         self.live_overlay.lock(self.settings_open)
         # A take holds one model, and one person.
         self.model_box.config(state=tk.DISABLED if locked else "readonly")
+        for radio in self.view.physical_radios:      # one correction model per take
+            radio.config(state=tk.DISABLED if locked else tk.NORMAL)
         self.subject_box.config(state=tk.DISABLED if locked else "readonly")
         self._find_body_model()
         # Red without a usable model, grey when only the pose model is in the way.
@@ -414,18 +443,19 @@ class PoseApp:
         usable = (not locked and self._can_correct and train.torch_found()
                   and self.predict_card.folder() is not None)
         self.predict_card.set_state(usable)
-        self.reps_card.set_state(usable)
+        self.reps_card.set_state(not locked and self._can_correct)    # some need no model
         self._push_prediction()
 
     def _load_layouts(self):
-        """The layouts of the plots; at the first start there are none yet."""
+        """The layouts of the plots; at the first start there are none yet. A built-in layout
+        added to the file at loading is saved at once."""
         first = not C.PLOTS_FILE.exists()
         self.layouts, problems = layouts.load(C.PLOTS_FILE)
-        if first:
+        if first or self.layouts.new_built_in:
             problem = self._save_layouts(self.layouts)
             if problem:
                 problems.append(problem)
-            else:
+            elif first:
                 # The ticks were the plots' before; those of the Signals window start anew.
                 self._keep_signals({})
         self.layouts_note = "   ".join(problems)
@@ -492,30 +522,45 @@ class PoseApp:
         self._sync_buttons()
 
     def _store_live_predict(self):
-        """Keep the Predict card and the Reps card's method. OSError, ValueError."""
+        """Keep the Predict card and the Reps card's method and boxes. OSError, ValueError."""
         settings.save_live_predict({**self.predict_card.state(),
-                                    "reps_method": self.reps_card.method()})
+                                    "reps_method": self.reps_card.method(),
+                                    "reps_periodic": self.reps_card.periodic_texts()})
+
+    def _set_reps(self, say):
+        """The pipeline counts by the Reps card's method and boxes (if they are right; else
+        say(why) and the boxes in use stay)."""
+        if self.pipeline is not None:
+            self.pipeline.set_reps(self.reps_card.method(), self.reps_card.periodic_values(say))
+
+    def _keep_reps(self, say):
+        """Store the Reps card, say(why) if it cannot."""
+        try:
+            self._store_live_predict()
+        except (OSError, ValueError) as err:
+            say(f"Could not save the Reps card: {err}")
 
     def _reps_method_chosen(self, method: str):
-        """Another way to count the repetitions: kept, shown on Replay too (which counts its
-        take again), and counted from 0."""
-        try:
-            self._store_live_predict()
-        except (OSError, ValueError) as err:
-            self.status_rec.config(text=f"Could not save the Reps card: {err}")
-        self.replay.show_reps_method(method)
-        if self.pipeline is not None:
-            self.pipeline.set_reps(method)
+        """Another way to count the repetitions: kept, and counted from 0."""
+        say = lambda text: self.status_rec.config(text=text)
+        self._keep_reps(say)
+        self._set_reps(say)
 
-    def _replay_reps_method(self, method: str):
-        """Replay's Reps card chose another method: Live's card takes it, and it is kept."""
-        self.reps_card.set_method(method)
-        try:
-            self._store_live_predict()
-        except (OSError, ValueError) as err:
-            self.replay.say(f"Could not save the Reps card: {err}")
-        if self.pipeline is not None:
-            self.pipeline.set_reps(method)
+    def _reps_periodic_entered(self):
+        """Other boxes of a set's start and end: kept, shown on Replay too (which counts its
+        take again), and counted from 0."""
+        say = lambda text: self.status_rec.config(text=text)
+        if self.reps_card.periodic_values(say) is None:
+            return
+        self._keep_reps(say)
+        self.replay.show_reps_periodic(self.reps_card.periodic_texts())
+        self._set_reps(say)
+
+    def _replay_reps_periodic(self, texts: dict):
+        """Replay's Reps card has other right boxes: Live's card takes them, they are kept."""
+        self.reps_card.set_periodic(texts)
+        self._keep_reps(self.replay.say)
+        self._set_reps(self.replay.say)
 
     def _reps_reset(self):
         if self.pipeline is not None:
@@ -572,12 +617,16 @@ class PoseApp:
     def _configure(self):
         """Give the threads the selected model and the body model, if they changed."""
         old = self.config
+        person = self.subjects_tab.active
+        sex = (person.data.get("sex") if person is not None else None) or (
+            self.body_model.get("sex") if self.body_model is not None else None)
         values = (self.model_key, self.model, self.body_model, self.body_hfov,
                   self.body_reason, kinematics.Correction.defaults())
         if old is not None and values == (old.model_key, old.model, old.body_model,
-                                          old.hfov, old.reason, old.correction):
+                                          old.hfov, old.reason, old.correction) and sex == old.sex:
             return
-        self.config = Config(*values, generation=old.generation + 1 if old else 0)
+        self.config = Config(*values, generation=old.generation + 1 if old else 0, sex=sex)
+        self._units_changed()
         self.infer_ms.value = self.ik_ms.value = None
         if self.pipeline is not None:
             self.pipeline.configure(self.config)
@@ -587,6 +636,14 @@ class PoseApp:
                 # No curve may join the poses of two body models.
                 self._clear_plots(self.plot.t_origin)
             self.corrected_with = key
+
+    def _units_changed(self):
+        """Live's forces in N with the active person's mass, if ticked and known."""
+        person = self.subjects_tab.active
+        mass = person.data.get("mass_kg") if person is not None else None
+        mass = mass if isinstance(mass, (int, float)) and mass > 0 else None
+        self.view.chk_absolute.config(state=tk.NORMAL if mass else tk.DISABLED)
+        self.plot.set_mass(mass if self.view.absolute.get() else None)
 
     def _body_model(self, path: Path | None):
         """
@@ -736,7 +793,7 @@ class PoseApp:
         self.t_prev = None
         self.shown_s.value = self.delay_ms.value = None
         self.pipeline = Pipeline(cap, self.config, self.t_app_start)
-        self.pipeline.set_reps(self.reps_card.method())
+        self._set_reps(lambda text: self.status_rec.config(text=text))
         self._push_prediction()
         self.pipeline.start()
         self.plot_frozen = False
@@ -747,6 +804,7 @@ class PoseApp:
 
     def close_source(self):
         """Stop the threads and release the camera; a take under way is saved."""
+        self.floor_deadline = None
         if self.take_state == "countdown" and self.pipeline.disarm():
             self._countdown_cancelled()
         if self.tick_job is not None:
@@ -766,10 +824,16 @@ class PoseApp:
         self._sync_buttons()
 
     def toggle_capture(self):
-        """Counting: cancel. Otherwise ask whom and what to record, go live if needed, count."""
+        """Counting: cancel. Recording without a limit: stop. Otherwise ask whom and what to
+        record, go live if needed, count."""
         if self.take_state == "countdown":
             if self.pipeline.disarm():       # else it has just started
                 self._countdown_cancelled()
+            return
+        if self.take_state == "recording":
+            self.pipeline.stop_take(self.take)
+            self.take_state = "saving"
+            self._sync_buttons()
             return
 
         self.subjects_tab.reload()
@@ -829,8 +893,17 @@ class PoseApp:
         self._settings_applied()
         return ""
 
+    def _physical_chosen(self, physical: bool):
+        """A radio of the View card: correct with the Physical or the Kinematic model, saved
+        as the Settings field; the solver starts anew with it."""
+        problem = self._save_correction({"PHYSICAL_MODEL": physical})
+        self.status_rec.config(text=problem or f"Corrected by the "
+                               f"{C.CORRECTION_MODELS[physical]} model")
+
     def _settings_applied(self):
         """Values that count at once have changed."""
+        self.view.physical.set(C.PHYSICAL_MODEL)     # it may have changed on Replay
+        self.replay.correction.vars["PHYSICAL_MODEL"].set(C.PHYSICAL_MODEL)   # or on Live
         self._show_overlay()                     # the text height may have
         self.plot.settings_changed()
         self.plot_generated.settings_changed()
@@ -838,6 +911,16 @@ class PoseApp:
 
     def _settings_closed(self):
         self.settings_open = False
+        self._sync_buttons()
+
+    def fit_floor(self):
+        """Count down C.COUNTDOWN_S, then fit the floor again, to the poses of seconds 1 to 3
+        from the end of the count: stand still. During the count: cancel it."""
+        if self.floor_deadline is not None:
+            self.floor_deadline = None
+            self.status_rec.config(text="Floor countdown cancelled")
+        elif self.pipeline is not None:
+            self.floor_deadline = time.perf_counter() + C.COUNTDOWN_S
         self._sync_buttons()
 
     def start_countdown(self):
@@ -885,8 +968,12 @@ class PoseApp:
             self.status_perf.config(text=failure)
             return
         now = time.perf_counter()
-        if (self.take_state == "recording"
-                and now - self.take.t_start >= C.CAPTURE_DURATION_S):
+        if self.floor_deadline is not None and now >= self.floor_deadline:
+            self.floor_deadline = None
+            self.pipeline.fit_floor()
+            self.status_rec.config(text="Fitting the floor: stand still")
+            self._sync_buttons()
+        if self.take_state == "recording" and self.take.over(now):
             self.take_state = "saving"
             self._sync_buttons()
         if self.take is not None and self.take_ended and self.take_saved is not None:
@@ -968,8 +1055,13 @@ class PoseApp:
             if remaining > 0:
                 self._draw_countdown(shown, math.ceil(remaining), C.COLOUR_TEXT)
             self.status_rec.config(text=f"Starting in {remaining:3.1f} s ...")
-        elif self.take_state == "recording":
-            remaining = take.t_start + C.CAPTURE_DURATION_S - now
+        elif self.floor_deadline is not None:
+            remaining = max(self.floor_deadline - now, 0.0)
+            if remaining > 0:
+                self._draw_countdown(shown, math.ceil(remaining), C.COLOUR_TEXT)
+            self.status_rec.config(text=f"Floor in {remaining:3.1f} s ...")
+        elif self.take_state == "recording" and take.limit_s is not None:
+            remaining = take.t_start + take.limit_s - now
             if 0 < remaining <= C.CAPTURE_HIGHLIGHT_S:
                 self._draw_countdown(shown, math.ceil(remaining), C.COLOUR_HIGHLIGHT)
         self._photo = show_image(self.video, shown)
@@ -996,20 +1088,27 @@ class PoseApp:
                  f"shown {shown_fps:4.1f} fps   "
                  f"delay {self.delay_ms.value:4.0f} ms   dropped {self.pipeline.skipped}   "
                  f"{C.POSE_MODELS[config.model_key]} {infer_ms:5.1f} ms"
-                 f"{'' if res.found else ' (no pose)'}{ik_text}{result.predict_text}")
+                 f"{'' if res.found else ' (no pose)'}{ik_text}{result.floor_text}"
+                 f"{result.predict_text}")
         if self.take_state in ("recording", "saving"):
-            elapsed = min(now - take.t_start, C.CAPTURE_DURATION_S)
+            elapsed = now - take.t_start
+            length = ""
+            if take.limit_s is not None:
+                elapsed = min(elapsed, take.limit_s)
+                length = f" / {take.limit_s:.0f}"
             lost = f"   {take.lost} LOST" if take.lost else ""
             name = take.csv_path.name if take.csv_path is not None else ""
             self.status_rec.config(
                 text=(f"{'REC' if self.take_state == 'recording' else 'Saving'} "
-                      f"{C.TAKE_KINDS[take.kind]} {elapsed:5.1f} / {C.CAPTURE_DURATION_S:.0f} s   "
+                      f"{C.TAKE_KINDS[take.kind]} {elapsed:5.1f}{length} s   "
                       f"{take.frames} frames{lost}   -> {name}{self.save_note}"))
 
     def _compose(self, frame, result):
         """The image to display, at the size of its room. Drawn on a copy: the original is
         recorded."""
         img = frame.copy()
+        if self.live_overlay.on("floor") and result.corrected is not None:
+            draw_floor(img, result.corrected.overlay)
         draw_poses(img, result.res, result.corrected, self.view.show_skeleton.get(),
                    self.view.show_corrected.get())
         # Mirror after drawing (skeleton stays on the body), before the text
@@ -1017,15 +1116,15 @@ class PoseApp:
         if C.UI_MIRROR:
             img = cv2.flip(img, 1)
         img = fit_image(img, self.video_box.winfo_width(), self.video_box.winfo_height())
-        if self.view.show_skeleton.get():
-            put_label(img, [C.POSE_MODELS[result.config.model_key]])
-        if self.live_overlay.on("orientation"):
-            put_label(img, kinematics.yaw_lines(result.res, result.corrected), right=True)
+        # Top left: the model's name, then the predicted labels below it.
+        lines = [C.POSE_MODELS[result.config.model_key]] if self.view.show_skeleton.get() else []
         if self.live_overlay.on("model") and result.predict_text:    # a model is in use
             path = result.predicted or ()
-            put_label(img, predicted_lines(range(1, C.PREDICT_LANES + 1),
-                                           {d: path[:d] for d in range(1, len(path) + 1)}),
-                      bottom=True)
+            lines += predicted_lines(range(1, C.PREDICT_LANES + 1),
+                                     {d: path[:d] for d in range(1, len(path) + 1)})
+        put_label(img, lines)
+        if self.live_overlay.on("orientation"):
+            put_label(img, kinematics.yaw_lines(result.res, result.corrected), right=True)
         return img
 
     @staticmethod

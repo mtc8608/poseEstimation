@@ -18,6 +18,7 @@ individuals; there is no index file.
     info, info_path    camera angle and source of a take, and the file they are in
     info_text          contents of that file
     save_note          the note of a take, in that file
+    read_floor, save_floor   the floor of a take, in <stem>_floor.json
     take_name          a name for a new take, from its kind and note
     take_kind          the kind that a take's name says
     rename_take        gives a take the name of its new note
@@ -177,12 +178,37 @@ def take_files(subject: Subject, name: str) -> list[Path]:
     paths.append(info_path(subject.folder, name))
     paths.append(subject.folder / f"{name}{C.ANNOTATION_SUFFIX}")     # its labelled segments
     paths.append(subject.folder / f"{name}{C.PREDICTED_SUFFIX}")      # its labels made live
+    paths.append(floor_path(subject.folder, name))                     # its floor
     paths.append(subject.folder / f"{name}{C.VIDEO_EXT}")
     return [p for p in paths if p.is_file()]
 
 
 def info_path(folder: Path, name: str) -> Path:
     return folder / f"{name}{C.INFO_SUFFIX}"
+
+
+def floor_path(folder: Path, name: str) -> Path:
+    return folder / f"{name}{C.FLOOR_SUFFIX}"
+
+
+def read_floor(folder: Path, name: str) -> dict | None:
+    """The floor saved for a take (lib.modeling.dynamics.Floor.to_dict's form), None if
+    there is none. ValueError or OSError if it cannot be read."""
+    path = floor_path(folder, name)
+    try:
+        data = read_json(path)
+    except FileNotFoundError:
+        return None
+    except ValueError as err:
+        raise ValueError(f"{path.name}: {err}") from None
+    if not isinstance(data, dict):
+        raise ValueError(f"{path.name}: not a floor")
+    return data
+
+
+def save_floor(folder: Path, name: str, floor: dict):
+    """Store the floor of a take, over the one there was. OSError if it cannot be written."""
+    write_json(floor_path(folder, name), floor)
 
 
 def info(folder: Path, name: str) -> dict:

@@ -59,10 +59,14 @@ class PoseResult:
               pose. Other lengths in the same q give the same pose on another body.
     raw     : PoseResult with the model's own joints (its joint_names), or None.
     infer_ms: time spent in this model for this frame, milliseconds.
+    dynamics: (len(C.DYNAMICS_COLUMNS),) float array or None; only of a corrected pose
+              of a take with a floor (lib/modeling/dynamics.py).
+    overlay : dict or None, what the "Floor and forces" overlay draws, as normalised
+              points (dynamics.overlay_points); with dynamics.
     """
 
     def __init__(self, xy_norm=None, score=None, z=None, world=None, infer_ms=0.0,
-                 pos=None, unit="m", raw=None, state=None, q=None):
+                 pos=None, unit="m", raw=None, state=None, q=None, dynamics=None, overlay=None):
         self.xy_norm = xy_norm
         self.score = score
         self.z = z
@@ -73,6 +77,8 @@ class PoseResult:
         self.raw = raw
         self.state = state
         self.q = q
+        self.dynamics = dynamics
+        self.overlay = overlay
 
     @property
     def found(self):

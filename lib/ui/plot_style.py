@@ -22,6 +22,8 @@ from lib.common.values import parse_number
 PLACES = ("upper left", "upper center", "upper right", "center left", "center",
           "center right", "lower left", "lower center", "lower right")
 SIZES = ("title_px", "label_px", "tick_px", "legend_px")
+# Keys of older files, no longer used: skipped when read.
+RETIRED = ("original_width", "corrected_width")
 
 
 @dataclass(frozen=True)
@@ -43,8 +45,7 @@ FIELDS = [
     Field("Text", "family", "Font", "font"),
     Field("Text", "bold_titles", "Bold titles", "bool"),
     Field("Text", "text_colour", "Text colour", "colour"),
-    Field("Lines", "original_width", "Original (pt)", "float", 0.1, 30),
-    Field("Lines", "corrected_width", "Corrected (pt)", "float", 0.1, 30),
+    Field("Lines", "line_width", "Line width (pt)", "float", 0.1, 30),
     Field("Lines", "cursor_colour", "Cursor colour", "colour"),
     Field("Lines", "dot_px", "Cursor dots, radius (px)", "int", 1, 100),
     Field("Background", "background", "Background", "colour"),
@@ -70,8 +71,7 @@ class Style:
     family: str = _start("family")
     bold_titles: bool = _start("bold_titles")
     text_colour: str = _start("text_colour")
-    original_width: float = _start("original_width")
-    corrected_width: float = _start("corrected_width")
+    line_width: float = _start("line_width")   # every curve, original and corrected
     cursor_colour: str = _start("cursor_colour")
     dot_px: int = _start("dot_px")
     background: str = _start("background")
@@ -117,6 +117,8 @@ def load(entry):
     by_key = {spec.key: spec for spec in FIELDS}
     values, problems = {}, []
     for key, raw in entry.items():
+        if key in RETIRED:
+            continue
         try:
             if key not in by_key:
                 raise ValueError("is not known")

@@ -72,6 +72,7 @@ class PlotWindow:
         self._busy = False         # one is being made
         self._job = None           # scheduled _poll
         self.names = None          # version -> name in the legends, None: the usual ones
+        self.mass = None           # Live: forces and torques with this mass, None: per kg
         self.editor = None         # the PlotEditor, once opened; it closes with the window
 
     @property
@@ -299,6 +300,12 @@ class PlotWindow:
         self._command("set_names", names)
         self.redraw()
 
+    def set_mass(self, mass_kg: float | None):
+        """Live's forces and torques with this mass (N, N·m), None: per kg."""
+        self.mass = mass_kg
+        self._command("set_mass", mass_kg)
+        self.redraw()
+
     def use_layouts(self, layouts):
         """Layouts that were changed elsewhere, already stored: another window's."""
         self.layouts = layouts
@@ -411,6 +418,7 @@ class PlotWindow:
                 return False
             # A first, small drawing: what follows is not sent before the process reads.
             self._commands = [("resize", self._size), ("set_names", (self.names,)),
+                              ("set_mass", (self.mass,)),
                               ("set_style", (self.layouts.style,)),
                               ("set_layout", (self.layouts.shown,))]
             self._set_text("")

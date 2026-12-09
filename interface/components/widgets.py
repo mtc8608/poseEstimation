@@ -335,11 +335,13 @@ class ViewCard:
     """
     A card for the choices of what is seen. command() is called when a box is clicked;
     without on_signals there is no Signals button; without video there are no boxes for
-    the skeletons on the video.
+    the skeletons on the video; on_units() is called by the box of forces with the mass
+    (absolute), which is there only with it; on_physical(physical) by the radios of the
+    correction model (C.CORRECTION_MODELS), which are there only with it.
     """
 
     def __init__(self, parent, on_plots, command=None, on_signals=None, title="View",
-                 video=True):
+                 video=True, on_units=None, on_physical=None):
         pad = C.UI_PADDING
         self.frame = tk.LabelFrame(parent, text=title, padx=pad, pady=pad)
         # BooleanVar holds a checkbox's state; it is read when a frame is drawn.
@@ -352,6 +354,21 @@ class ViewCard:
             self.chk_corrected = tk.Checkbutton(self.frame, text="Show corrected",
                                                 variable=self.show_corrected, command=command)
             self.chk_corrected.pack(side=tk.TOP, anchor="w")
+        self.physical = tk.BooleanVar(self.frame, value=C.PHYSICAL_MODEL)
+        self.physical_radios = []
+        if on_physical is not None:
+            for value, name in C.CORRECTION_MODELS.items():
+                radio = tk.Radiobutton(self.frame, text=name, value=value,
+                                       variable=self.physical,
+                                       command=lambda: on_physical(self.physical.get()))
+                radio.pack(side=tk.TOP, anchor="w", padx=(2 * pad, 0))
+                self.physical_radios.append(radio)
+        self.absolute = tk.BooleanVar(self.frame, value=False)
+        self.chk_absolute = None
+        if on_units is not None:
+            self.chk_absolute = tk.Checkbutton(self.frame, text="Forces in N (with mass)",
+                                               variable=self.absolute, command=on_units)
+            self.chk_absolute.pack(side=tk.TOP, anchor="w")
         tk.Button(self.frame, text="Plots", width=10, command=on_plots) \
             .pack(side=tk.TOP, anchor="w", pady=(pad, 0))
         if on_signals is not None:

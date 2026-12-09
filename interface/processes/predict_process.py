@@ -9,7 +9,7 @@ answers with the label path of the last frame (lib.learning.predict.Predictor).
     serve  answers ("model", folder, threshold) with ("ready", frames it sees back, levels,
            label paths, peaks), peaks being lib.learning.reps.learn_peaks of the model's dataset
            or the text of why they could not be learned, and ("window", state, world, t,
-           valid) with ("path", label path or None, ms); ("error", text) when either fails
+           valid, root) with ("path", label path or None, ms); ("error", text) when either fails
 
 No user interface here; torch is imported by Predictor only.
 """

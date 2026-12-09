@@ -11,7 +11,9 @@ False; a double click or
 Enter opens it, and folds or unfolds a folder. With multiple (Dataset tab), several rows,
 videos and folders, can be selected; selected() gives them. The disk is read by reload() and by the
 Refresh button, not by itself. mark() gives videos the background of the dataset split they
-are in (constants.DATASET_SPLIT_TINTS); the marks stay over a reload.
+are in (constants.DATASET_SPLIT_TINTS); the marks stay over a reload. A video with
+annotations (its <stem>.json, lib/recordings/annotations.py) has C.TREE_ANNOTATED_MARK before
+its name; update() reads that again for one video.
 """
 
 import os
@@ -20,6 +22,7 @@ from pathlib import Path
 from tkinter import ttk
 
 import constants as C
+from lib.recordings import annotations
 from lib.recordings.replay import describe
 
 
@@ -151,7 +154,23 @@ class FileTree:
                 self.tree.insert(parent, tk.END, row, text=name, open=row in unfolded)
                 self._add(row, folder / name, unfolded)
             elif is_file and name.lower().endswith(C.IMPORT_TYPES):
-                self.tree.insert(parent, tk.END, row, text=name, tags=self._tags(row))
+                self.tree.insert(parent, tk.END, row, text=self._text(row), tags=self._tags(row))
+
+    @staticmethod
+    def _text(row) -> str:
+        """A video's name, after C.TREE_ANNOTATED_MARK if it has annotations (their file is there)."""
+        path = Path(row)
+        try:
+            annotated = annotations.path_of(path).is_file()
+        except ValueError:             # that name is another file's: none can be there
+            annotated = False
+        return (C.TREE_ANNOTATED_MARK if annotated else "") + path.name
+
+    def update(self, path: Path):
+        """Read again whether a video has annotations; nothing if it is not in the tree."""
+        row = str(Path(path).resolve())
+        if self.tree.exists(row):
+            self.tree.item(row, text=self._text(row))
 
     def _double_click(self, event):
         # Not a double click beside the rows; the arrow of a folder folds it itself.

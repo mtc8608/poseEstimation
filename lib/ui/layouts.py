@@ -8,7 +8,8 @@ What the plots window shows, as the user arranged it:
     Layout      a grid of plots
     Layouts     all of them by name, and the one shown
     versions    the poses a curve is drawn of
-    squat       the layout there is at the first start
+    squat       the layout of the legs, there at the first start
+    arms        the layout of the arms (curl, pull-down), added once to every file
     load, save  the file that holds them (constants.PLOTS_FILE)
 
 These objects never change; the methods give changed copies. ValueError says why a change
@@ -125,6 +126,8 @@ class Layouts:
     skipped: tuple = ()      # (name, entry) of the file that cannot be used
     broken: str = ""         # why the file cannot be used: it is not written then
     style: plot_style.Style = field(default_factory=plot_style.Style)    # of all plots
+    seeded: tuple = ()       # names of the built-in layouts the file has had once
+    new_built_in: tuple = ()     # built-in layouts added at loading: the file needs saving
 
     @property
     def shown(self) -> Layout:
@@ -199,6 +202,43 @@ def squat() -> Layout:
                               for k, (title, curves) in enumerate(plots)))
 
 
+def arms() -> Layout:
+    """
+    Elbow and shoulder angles, hand height, shoulder against elbow, symmetry, elbow drift,
+    trunk swing, shoulder shrug and tempo of a curl or a pull-down. A strict curl keeps the
+    shoulder angle and the trunk still; a pull-down moves the shoulder with the elbow. The
+    trunk swing is the body model's, so it has no original.
+    """
+    blue, orange, green, red = C.PLOT_PALETTE[:4]
+
+    def over_time(*names, version="both"):
+        colours = iter((blue, orange, green, red))
+        return tuple(Curve(TIME, f"{side}_{name}", version, "left", next(colours))
+                     for name in names for side in ("left", "right"))
+
+    plots = (
+        ("Elbow angles", over_time("elbow.angle")),
+        ("Shoulder angles", over_time("shoulder.angle")),
+        ("Hand height", over_time("wrist.y")),
+        ("Shoulder against elbow",
+         tuple(Curve(f"{side}_elbow.angle", f"{side}_shoulder.angle", "both", "left", colour)
+               for side, colour in (("left", blue), ("right", orange)))),
+        ("Left against right elbow",
+         (Curve("right_elbow.angle", "left_elbow.angle", "both", "left", blue),)),
+        ("Elbow drift", over_time("elbow.z", "elbow.x")),
+        ("Trunk swing",
+         tuple(Curve(TIME, f"q_trunk_swing_{axis}_deg", "corrected", "left", colour)
+               for axis, colour in (("x", blue), ("y", orange)))),
+        ("Shoulder shrug", over_time("shoulder.y")),
+        ("Tempo", over_time("wrist.speed")))
+    return Layout(3, 3, tuple(Plot(k // 3 + 1, k % 3 + 1, 1, 1, title, False, curves)
+                              for k, (title, curves) in enumerate(plots)))
+
+
+# Built-in layouts by name: each is added once to a file that has not had it.
+BUILT_IN = {"Squat": squat, "Arms": arms}
+
+
 # ----------------------------------------------------------------------------
 # The file
 # ----------------------------------------------------------------------------
@@ -256,11 +296,14 @@ def _layout(name, entry, problems) -> Layout:
 
 def load(path: Path):
     """
-    (Layouts, problems as texts) of a file; the squat layout if there is none. What cannot
-    be used is kept in skipped. A file without a style is from before the legends could be
-    shown by a button: they are hidden.
+    (Layouts, problems as texts) of a file; the built-in layouts if there is none. What
+    cannot be used is kept in skipped. A file without a style is from before the legends
+    could be shown by a button: they are hidden. A built-in layout the file has never had
+    is added (Layouts.new_built_in), one it had and lost stays gone; a file without
+    "seeded" had only Squat.
     """
-    first = Layouts("Squat", {"Squat": squat()})
+    first = Layouts("Squat", {name: make() for name, make in BUILT_IN.items()},
+                    seeded=tuple(BUILT_IN))
     try:
         stored = read_json(path)
         if not isinstance(stored.get("layouts"), dict) or not stored["layouts"]:
@@ -290,10 +333,19 @@ def load(path: Path):
         found = {name: replace(layout, plots=tuple(replace(p, legend=False)
                                                    for p in layout.plots))
                  for name, layout in found.items()}
+    seeded = stored.get("seeded", ["Squat"])
+    if not isinstance(seeded, list) or not all(isinstance(n, str) for n in seeded):
+        problems.append("seeded is not a list of names: taken as Squat only")
+        seeded = ["Squat"]
+    new = tuple(name for name in BUILT_IN if name not in seeded
+                  and name not in found and name not in dict(skipped))
+    found.update((name, BUILT_IN[name]()) for name in new)
+    seeded = tuple(dict.fromkeys([*seeded, *BUILT_IN]))
     current = stored.get("current")
     if not isinstance(current, str) or current not in found:
         current = next(iter(found))
-    return Layouts(current, found, tuple(skipped), style=style), problems
+    return Layouts(current, found, tuple(skipped), style=style, seeded=seeded,
+                   new_built_in=new), problems
 
 
 def save(path: Path, layouts: Layouts):
@@ -304,4 +356,5 @@ def save(path: Path, layouts: Layouts):
                       "plots": [asdict(plot) for plot in layout.plots] + list(layout.skipped)}
                for name, layout in layouts.layouts.items()}
     write_json(path, {"current": layouts.current, "style": asdict(layouts.style),
+                      "seeded": list(layouts.seeded),
                       "layouts": {**entries, **dict(layouts.skipped)}})

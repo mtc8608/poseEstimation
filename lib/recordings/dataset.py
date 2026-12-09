@@ -63,9 +63,10 @@ import numpy as np
 import constants as C
 from lib.common.values import write_json
 from lib.common.worker import relayed, scaled
-from lib.modeling import kinematics
+from lib.learning import features
+from lib.modeling import dynamics, kinematics
 from lib.recordings import annotations
-from lib.recordings.replay import read_movement
+from lib.recordings.replay import read_movement, saved_floor
 
 SPLITS = tuple(C.DATASET_SPLITS)
 READ_SHARE = 0.3      # of the progress bar: correcting the takes; the rest makes the windows
@@ -80,6 +81,7 @@ SAMPLE_ARRAYS = {
     "world_m": "(N, m, 18, 3) the points in metres, relative to the mid-hip, MediaPipe's axes "
                "(y down)",
     "state_deg": "(N, m, 32) the body model's joint angles of state_names, degrees",
+    "root_bl": "(N, m, 3) the body model's root (pelvis) in the camera's axes, body lengths",
     "labels": "(N, m, L) uint8, 1 where the label of that column of nodes holds",
     "progress": "(N, m, L) 0 at the first frame of a segment to 1 at its last, on the column of "
                 "its whole label; NaN elsewhere",
@@ -329,15 +331,24 @@ def _pack(windows: list) -> dict:
            "points_px": np.full((n, m, len(C.POINT_NAMES), 2), np.nan, np.float32),
            "world_m": np.full((n, m, len(C.POINT_NAMES), 3), np.nan, np.float32),
            "state_deg": np.full((n, m, len(C.STATE_COLUMNS) - 7), np.nan, np.float32),
+           "root_bl": np.full((n, m, 3), np.nan, np.float32),
            "labels": np.zeros((n, m, width), np.uint8),
            "progress": np.full((n, m, width), np.nan, np.float32),
            "image_size": np.array([w["image_size"] for w in windows], np.int32),
            "hfov_deg": np.array([w["hfov_deg"] for w in windows], np.float32)}
     for i, w in enumerate(windows):
         k = len(w["t_s"])
-        for key in ("t_s", "points_px", "world_m", "state_deg", "labels", "progress"):
+        for key in ("t_s", "points_px", "world_m", "state_deg", "root_bl", "labels", "progress"):
             out[key][i, :k] = w[key]
     return out
+
+
+def _keeper(take):
+    """The Physical model's keep for retarget (feet held on the take's saved floor), None
+    with the Kinematic model or without a floor."""
+    if not kinematics.Correction.defaults().physical:
+        return None
+    return dynamics.keeper(saved_floor(take.path, take.body_model), take.body_model)
 
 
 def build(spec: DatasetSpec, root: Path = C.DATASETS_DIR):
@@ -412,7 +423,8 @@ def build(spec: DatasetSpec, root: Path = C.DATASETS_DIR):
                 subject = kinematics.draw_subject(take.body_model, sex, subject_seed)
                 poses, shown = kinematics.retarget(
                     subject, qs, base.w, base.h, take.hfov, times,
-                    noise_seed if noisy else None, variation, with_times=True)
+                    noise_seed if noisy else None, variation, with_times=True,
+                    keep=_keeper(take))
                 frame_labels = _at_shown(labels, times, shown, nearest=True)
                 frame_progress = _at_shown(progress, times, shown, nearest=False)
                 valid = np.array([p is not None for p in poses])
@@ -436,6 +448,7 @@ def build(spec: DatasetSpec, root: Path = C.DATASETS_DIR):
                                                for p in span]),
                         "world_m": np.array([p.world for p in span]),
                         "state_deg": np.array([p.state for p in span]),
+                        "root_bl": features.roots(span),
                         "labels": frame_labels[first:end],
                         "progress": frame_progress[first:end],
                         "image_size": (base.w, base.h), "hfov_deg": float(take.hfov)})

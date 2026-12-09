@@ -37,13 +37,14 @@ class Pose(NamedTuple):
     score: np.ndarray
     state: np.ndarray | None
     found: bool = True
+    dynamics: np.ndarray | None = None
 
     @classmethod
     def of(cls, res):
         """The Pose of a PoseResult, None without one."""
         if res is None or not res.found:
             return None
-        return cls(res.pos, res.score, res.state)
+        return cls(res.pos, res.score, res.state, dynamics=res.dynamics)
 
 
 class Drawn(NamedTuple):
@@ -83,6 +84,7 @@ class SignalFigure:
         self.lines = []       # Drawn
         self.span = None      # (first, last) time of a whole take, None: a rolling window
         self.names = None     # version -> name in the legends, None: the usual ones
+        self.mass = None      # Live: History.mass_kg of the poses kept
         self.clear(0.0, "m")
 
     def show_take(self, history, unit: str):
@@ -95,9 +97,14 @@ class SignalFigure:
         """Drop all samples; times are shown relative to t_origin, positions in unit."""
         self.t_origin, self.unit = t_origin, unit
         self.span = None
-        self.history = signals.History()
+        self.history = signals.History(self.mass)
         for drawn in self.lines:
             drawn.line.set_data([], [])
+        self._set_labels()
+
+    def set_mass(self, mass_kg: float | None):
+        """Live: forces and torques with this mass, None: per kg."""
+        self.mass = self.history.mass_kg = mass_kg
         self._set_labels()
 
     def set_names(self, names: dict | None):
@@ -174,8 +181,9 @@ class SignalFigure:
     def _add_lines(self, ax, curve):
         full, behind = (np.array(to_rgb(c)) for c in (curve.colour, self.style.background))
         tint = tuple(full + (behind - full) * C.PLOT_ORIGINAL_TINT)
-        looks = {"original": (tint, self.style.original_width, 2, ""),
-                 "corrected": (curve.colour, self.style.corrected_width, 3, " corrected")}
+        width = self.style.line_width
+        looks = {"original": (tint, width, 2, ""),
+                 "corrected": (curve.colour, width, 3, " corrected")}
         for version in layouts.versions(curve):
             colour, width, z, note = looks[version]
             if self.names is not None:
@@ -188,14 +196,15 @@ class SignalFigure:
         for plot, sides in self.axes:
             for side, ax in sides.items():
                 ax.set_ylabel(signals.axis_label(
-                    [c.y for c in plot.curves if c.axis == side], self.unit))
+                    [c.y for c in plot.curves if c.axis == side], self.unit,
+                    self.history.mass_kg is not None))
             x = list(dict.fromkeys(c.x for c in plot.curves))
             base = next(iter(sides.values()))
             if plot.over_time:
                 base.set_xlabel("t (s)")
             else:
                 # One signal by its name, of several what they are.
-                text = signals.axis_label(x, self.unit)
+                text = signals.axis_label(x, self.unit, self.history.mass_kg is not None)
                 if len(x) == 1:
                     text = f"{signals.SIGNALS[x[0]].label}: {text}"
                 base.set_xlabel(text)

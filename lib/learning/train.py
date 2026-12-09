@@ -223,18 +223,19 @@ def frames_in(spec_or_config, arrays) -> np.ndarray:
     streams = C.MODEL_GRAPH_STREAMS.get(spec_or_config["kind"])
     if streams:
         parts = [features.graph_features(g, arrays["state_deg"], arrays["world_m"],
-                                         arrays["t_s"], spec_or_config["inputs"])
+                                         arrays["t_s"], spec_or_config["inputs"],
+                                         arrays.get("root_bl"))
                  for g in streams]
         return np.concatenate([x.reshape(*x.shape[:-2], -1) for x in parts], axis=-1)
     return features.frame_features(arrays["state_deg"], arrays["world_m"], arrays["t_s"],
-                                   spec_or_config["inputs"])
+                                   spec_or_config["inputs"], arrays.get("root_bl"))
 
 
 def _split_arrays(path: Path, config: dict):
     """(x unscaled, labels uint8, progress, valid) of a split's file; the features are built
     C.TRAIN_CHUNK_WINDOWS windows at a time, so no copy of the whole is made on the way."""
     with np.load(path) as a:
-        raw = {k: a[k] for k in ("t_s", "world_m", "state_deg")}
+        raw = {k: a[k] for k in ("t_s", "world_m", "state_deg", "root_bl") if k in a}
         length, labels, progress = a["length"], a["labels"], a["progress"]
     n, m = raw["t_s"].shape[:2]
     valid = np.arange(m)[None, :] < length[:, None]

@@ -283,4 +283,5 @@ class AnnotateTab(VideoTab):
             self.say(f"Not stored: {err.strerror or err}   (kept here, stored with the next change)")
             return
         self.unsaved = False
+        self.files.update(self.take.path)       # its tick in the tree
         self.say(text)

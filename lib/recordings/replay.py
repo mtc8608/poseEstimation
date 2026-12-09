@@ -9,15 +9,20 @@ The poses and the frames of a video that is played back:
     ReplayTake   what is known of a video: its poses, original and corrected
     open_take    makes the ReplayTake of a video
     correct      corrects the poses of one again, with other parameters
+    correct_take   corrects them with the take's floor, and adds their dynamics
+    take_floor   the floor of a take: its file, else fitted and saved
+    saved_floor  the floor in a take's file, if it is for its body model
     read_movement  the corrected poses of a take, without its video (Dataset tab)
     pose_model   the model of a take's raw CSV
     describe     a few facts about a video, without opening it as a take
 
 A take's poses are those of its raw CSV; a video without one is run through a model.
-No user interface here, and no file is written. Fixed values are in constants.py.
+No user interface here. The one file written is a take's floor, <stem>_floor.json
+(take_floor). Fixed values are in constants.py.
 """
 
 import csv
+import dataclasses
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
@@ -28,7 +33,7 @@ import numpy as np
 import constants as C
 from lib.common.take_csv import cell, raw_rows
 from lib.common.worker import scaled
-from lib.modeling import kinematics
+from lib.modeling import dynamics, kinematics
 from lib.modeling.models import PoseResult, load_model, to_common
 from lib.recordings import subjects
 from lib.recordings.video import frame_step, open_capture
@@ -227,6 +232,7 @@ class ReplayTake:
     h: int
     body_model: dict | None   # the kinematic_model block it was corrected with
     hfov: float               # field of view it was corrected with
+    floor: dict | None = None  # the floor its dynamics were found on (Floor.to_dict)
 
     def close(self):
         self.reader.close()
@@ -245,13 +251,102 @@ def _run_model(reader: FrameReader, key: str, times):
         model.close()
 
 
-def correct(results, times, w: int, h: int, body_model: dict, hfov: float, correction=None):
+def correct(results, times, w: int, h: int, body_model: dict, hfov: float, correction=None,
+            sex=None, floor=None, fit: bool = True):
     """
     Generator of (fraction done, text) that returns the corrected pose of every frame.
-    correction: a kinematics.Correction, None for the saved one.
+    correction: a kinematics.Correction, None for the saved one. With its physical, the
+    Physical model on floor (a dynamics.Floor; None: with fit, fitted to the first seconds,
+    not saved; without one, mass-weighted inertia only), for a person of that sex.
     """
-    solver = kinematics.PoseSolver(body_model, w, h, hfov, correction)
-    return (yield from kinematics.correct_take(solver, results, times))
+    correction = correction or kinematics.Correction.defaults()
+    if not correction.physical:
+        solver = kinematics.PoseSolver(body_model, w, h, hfov, correction)
+        return (yield from kinematics.correct_take(solver, results, times))
+    if floor is None and fit:
+        floor = yield from scaled(_fit_floor(results, times, w, h, body_model, hfov, correction),
+                                  0.0, 0.3)
+    solver = dynamics.PhysicalSolver(body_model, w, h, hfov, correction, sex, floor)
+    return (yield from scaled(dynamics.correct_take_physical(solver, results, times), 0.3, 1.0))
+
+
+def _fit_floor(results, times, w, h, body_model, hfov, correction):
+    """Generator that returns the dynamics.static_floor of a take's first seconds, from
+    their Kinematic poses frame by frame; None if it has too few."""
+    end = max(stop for _, stop in C.FLOOR_STATIC_WINDOWS_S)
+    n = int(np.searchsorted(np.asarray(times, float), end))
+    draft = dataclasses.replace(correction, whole=False, smooth=False, physical=False)
+    solver = kinematics.PoseSolver(body_model, w, h, hfov, draft)
+    poses = yield from kinematics.correct_take(solver, results[:n], times[:n])
+    return dynamics.static_floor(body_model, [None if p is None else p.q for p in poses],
+                                 times[:n], body_model.get("version"))
+
+
+def _sex(path: Path, body_model: dict):
+    """The person's sex from their subject.json, else the body model's."""
+    sex = subjects.load(path.parent).data.get("sex")
+    return sex if sex else body_model.get("sex")
+
+
+def saved_floor(path: Path, body_model: dict):
+    """The take's saved dynamics.Floor if it was fitted for this body model, else None."""
+    try:
+        saved = subjects.read_floor(path.parent, path.stem)
+        if saved is not None and saved.get("model_version") == body_model.get("version"):
+            return dynamics.Floor.of(saved)
+    except (OSError, ValueError):
+        pass
+    return None
+
+
+def take_floor(path: Path, results, times, w, h, body_model: dict, hfov: float,
+               correction=None, again: bool = False):
+    """
+    Generator that returns the dynamics.Floor of a take: from <stem>_floor.json when it was
+    fitted for this body model (its version), else (or again) fitted to the Kinematic poses
+    of its first seconds (dynamics.static_floor) and saved there (used unsaved if it cannot
+    be written). None if those have too few poses.
+    """
+    correction = correction or kinematics.Correction.defaults()
+    saved = None if again else saved_floor(path, body_model)
+    if saved is not None:
+        return saved
+    floor = yield from _fit_floor(results, times, w, h, body_model, hfov, correction)
+    if floor is None:
+        return None
+    try:
+        subjects.save_floor(path.parent, path.stem, floor.to_dict())
+    except OSError:
+        pass
+    return floor
+
+
+def correct_take(path: Path, results, times, w: int, h: int, body_model: dict, hfov: float,
+                 correction=None, again: bool = False):
+    """
+    Generator of (fraction done, text) that returns (corrected, floor dict or None) of a
+    take: its poses corrected as correct does, on the take's floor (take_floor; again:
+    fitted again), each with its dynamics and overlay points (PoseResult.dynamics, overlay)
+    found on the model that corrected them; without a floor, none.
+    """
+    correction = correction or kinematics.Correction.defaults()
+    floor = yield from scaled(take_floor(path, results, times, w, h, body_model, hfov,
+                                         correction, again), 0.0, 0.2)
+    sex = _sex(path, body_model)
+    corrected = yield from scaled(correct(results, times, w, h, body_model, hfov, correction,
+                                          sex, floor, fit=False), 0.2, 0.9)
+    if floor is None:
+        return corrected, None
+    yield 0.9, "Forces and torques"
+    dyn = dynamics.Dynamics(body_model, sex, floor)
+    rows = dyn.of_take([None if c is None else c.q for c in corrected], times)
+    dyn.place_floor([None if c is None else c.q for c in corrected], times)
+    camera = kinematics.Camera(w, h, hfov)
+    for c, row in zip(corrected, rows):
+        if c is not None:
+            c.dynamics = row
+            c.overlay = dynamics.overlay_points(dyn, c.q, row, camera, (w, h))
+    return corrected, floor.to_dict()
 
 
 def open_take(path: Path, model_key: str | None = None, body_model: dict | None = None,
@@ -285,12 +380,14 @@ def open_take(path: Path, model_key: str | None = None, body_model: dict | None 
         corrected = [None] * len(results)
         if model_key != C.CALIB_MODEL:
             body_model, reason = None, f"needs {C.POSE_MODELS[C.CALIB_MODEL]}"
+        floor = None
         if body_model is not None:
-            corrected = yield from scaled(
-                correct(results, times, w, h, body_model, hfov, correction), 0.5, 1.0)
+            corrected, floor = yield from scaled(
+                correct_take(path, results, times, w, h, body_model, hfov, correction),
+                0.5, 1.0)
             reason = ""
         return ReplayTake(path, reader, source, model_key, unit, times, results, corrected,
-                          reason, w, h, body_model, hfov)
+                          reason, w, h, body_model, hfov, floor)
     except BaseException:        # also when the generator is closed
         reader.close()
         raise
@@ -320,7 +417,11 @@ def read_movement(path: Path, body_model: dict, hfov: float, correction=None):
     if key != C.CALIB_MODEL:
         raise ValueError(f"{path.name}: needs {C.POSE_MODELS[C.CALIB_MODEL]}")
     results = [poses.get(i, PoseResult()) for i in range(len(times))]
-    corrected = yield from correct(results, times, w, h, body_model, hfov, correction)
+    correction = correction or kinematics.Correction.defaults()
+    floor = sex = None
+    if correction.physical:          # the saved floor; without one, fitted and not saved
+        sex, floor = _sex(path, body_model), saved_floor(path, body_model)
+    corrected = yield from correct(results, times, w, h, body_model, hfov, correction, sex, floor)
     return times, corrected, w, h
 
 

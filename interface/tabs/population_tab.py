@@ -36,7 +36,7 @@ import secrets
 import tkinter as tk
 
 import constants as C
-from lib.modeling import kinematics
+from lib.modeling import dynamics, kinematics
 from interface.components.generation_card import GenerationCard
 from interface.components.view_area import ViewArea
 from interface.tabs.video_tab import VideoTab
@@ -148,8 +148,11 @@ class PopulationTab(VideoTab):
         take = self.take
         self.pause()
         try:
+            keep = None
+            if kinematics.Correction.defaults().physical and take.floor is not None:
+                keep = dynamics.keeper(dynamics.Floor.of(take.floor), take.body_model)
             poses = kinematics.retarget(generated, take.corrected, take.w, take.h, take.hfov,
-                                        take.times, noise_seed, variation)
+                                        take.times, noise_seed, variation, keep=keep)
         except (OSError, KeyError, ValueError) as err:
             self.say(f"Not generated: {err}")
             return

@@ -62,7 +62,8 @@ class ViewArea:
         if names is not None:
             plot.set_names(names)
         self.signals = SignalsWindow(cards, selection, self._ticked, self._show_numbers, names)
-        self.card = ViewCard(cards, plot.open, on_video, self.signals.open, title, video)
+        self.card = ViewCard(cards, plot.open, on_video, self.signals.open, title, video,
+                             on_units=self._units)
         self.card.frame.pack(side=tk.LEFT, fill=tk.Y, padx=(C.UI_PADDING, 0))
         self.body = BodyView(bodies, names)
         self.body.show_reason(empty)
@@ -70,6 +71,8 @@ class ViewArea:
         self.corrected = []       # the corrected version, per frame
         self.name = ""            # shown in the plots window's title
         self.index = 0            # frame shown
+        self.mass_kg = None       # the person's, for forces in N; None: not known
+        self.show_floor = lambda: False   # the tab's: the overlay "Floor and forces" is ticked
         self.history = signals.History()
         self._cursor_at = 0.0     # perf_counter time the cursor was last moved
 
@@ -77,15 +80,16 @@ class ViewArea:
     # What is shown
     # ------------------------------------------------------------------
     def set_poses(self, take, originals, corrected, original_length, corrected_length,
-                  reason: str, name: str):
+                  reason: str, name: str, mass_kg: float | None = None):
         """
         The poses of a take, PoseResults or None per frame. original_length: metres of the
         original body for the 3D view, None to measure it; corrected_length None: no
-        corrected body in the 3D view, for reason.
+        corrected body in the 3D view, for reason. mass_kg: the person's, None if not known.
         """
         self.take, self.corrected, self.name = take, list(corrected), name
+        self.mass_kg = mass_kg
         self.index = min(self.index, len(take.times) - 1)
-        self.history = signals.History()
+        self.history = signals.History(self._mass())
         for t, original, fixed in zip(take.times, originals, corrected):
             self.history.append(t, original, fixed)
         self.show_plots()
@@ -104,7 +108,7 @@ class ViewArea:
 
     def clear(self, text: str | None = None):
         """No poses; text says why."""
-        self.take, self.corrected, self.name = None, [], ""
+        self.take, self.corrected, self.name, self.mass_kg = None, [], "", None
         self.history = signals.History()
         self.body.show_reason(text or self.empty)
         self.show_plots(text)
@@ -119,11 +123,24 @@ class ViewArea:
             self.plot.show_take(self.history, self.take.unit, self.name,
                                 self.take.times[self.index])
 
+    def _mass(self) -> float | None:
+        """The History's mass: the person's when the box of forces in N is ticked."""
+        return self.mass_kg if self.card.absolute.get() else None
+
+    def _units(self):
+        """The box of forces in N was clicked."""
+        self.history.mass_kg = self._mass()
+        if self.take is not None:
+            self.show_plots()
+            self._show_numbers()
+
     def sync(self):
-        """The boxes that need a corrected pose."""
+        """The boxes that need a corrected pose, or the person's mass."""
         has = self.take is not None and any(c is not None for c in self.corrected)
         if self.card.chk_corrected is not None:
             self.card.chk_corrected.config(state=tk.NORMAL if has else tk.DISABLED)
+        self.card.chk_absolute.config(
+            state=tk.NORMAL if has and self.mass_kg else tk.DISABLED)
         self.signals.set_available(has)
 
     @staticmethod
@@ -195,13 +212,14 @@ class ViewArea:
         take = self.take
         draw_poses(img, take.results[index], take.corrected[index], *self.on_video())
 
-    def draw_text(self, img, index: int, yaw: bool = True):
+    def draw_text(self, img, index: int, yaw: bool = True, lines=()):
         """
-        The model's name and, with yaw, the body angles, on a frame at the size it is shown.
+        The model's name and, with yaw, the body angles, on a frame at the size it is shown;
+        lines are written top left below the name (or in its place without the skeleton).
         """
         take = self.take
-        if self.card.show_skeleton.get():
-            put_label(img, [C.POSE_MODELS[take.model_key]])
+        names = [C.POSE_MODELS[take.model_key]] if self.card.show_skeleton.get() else []
+        put_label(img, names + list(lines))
         if yaw:
             put_label(img, kinematics.yaw_lines(take.results[index], take.corrected[index]),
                       right=True)
@@ -213,6 +231,7 @@ class ViewArea:
         None: as this card's boxes say.
         """
         show = self.on_video() if show is None else show
+        show = (*show[:2], self.show_floor())
         take = self.take
         if take is None:
             return

@@ -40,4 +40,11 @@ paths:
   body model's joint angles (`state`) are signed, see `lib/modeling/kinematics.py`.
 - **Speed** smoothing restarts after a gap and across a source or model switch, also of
   the body model.
+- **Floor and forces** (`lib/modeling/dynamics.py`): the floor is a plane in camera metres at the
+  person's own size (`Floor`, its normal up); gravity is along its down. Masses are per kg (Dumas 2007),
+  so `PoseResult.dynamics` (`C.DYNAMICS_COLUMNS`) has forces in body weights and torques in N·m/kg about
+  the joint angles of `C.STATE_COLUMNS` with their signs; the plots show N and N·m with the person's
+  `mass_kg` when asked. The ground force is the floor's push on the body. Solver configurations are at
+  `C.IK_BODY_M`: their root times the solver's scale is metres. Contacts are never judged from the
+  Physical model's own poses (they would hold themselves).
 - **Draw on copies.** The original frame is recorded and must not be modified.

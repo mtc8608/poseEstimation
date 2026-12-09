@@ -7,6 +7,7 @@ Drawing onto frames:
     draw_skeleton  draws bones and joints onto a frame
     put_label      writes readable text lines onto a frame
     draw_poses     draws the original and the corrected skeleton
+    draw_floor     the floor, very light, and the centre of mass, ground force and feet on it
 
 All fixed values come from constants.py.
 """
@@ -95,3 +96,37 @@ def put_label(img: np.ndarray, lines, origin=(10, 25), right=False, bottom=False
         cv2.putText(img, line, (x, y), cv2.FONT_HERSHEY_SIMPLEX, font,
                     C.COLOUR_TEXT, 1, cv2.LINE_AA)
         y += th + 14   # move down one line
+
+
+def draw_floor(img: np.ndarray, overlay: dict | None):
+    """
+    The overlay "Floor and forces" onto img in place, under the skeletons: the floor as a
+    light fill (C.FLOOR_ALPHA), the centre of mass with a line down to the floor, the ground
+    force as an arrow from the centre of pressure, the heel and toe points on the floor.
+    overlay: PoseResult.overlay, normalised points; None: nothing.
+    """
+    if not overlay:
+        return
+    h, w = img.shape[:2]
+
+    def px(p):
+        return np.round(np.asarray(p, float) * (w, h)).astype(int)
+
+    if "floor" in overlay:
+        shade = img.copy()
+        cv2.fillPoly(shade, [px(overlay["floor"]).reshape(-1, 1, 2)], C.COLOUR_FLOOR,
+                     cv2.LINE_AA)
+        cv2.addWeighted(shade, C.FLOOR_ALPHA, img, 1 - C.FLOOR_ALPHA, 0, dst=img)
+    if "com" in overlay:
+        com = tuple(px(overlay["com"]).tolist())
+        if "com_floor" in overlay:
+            cv2.line(img, com, tuple(px(overlay["com_floor"]).tolist()), C.COLOUR_COM, 1,
+                     cv2.LINE_AA)
+        cv2.circle(img, com, C.JOINT_RADIUS_PX + 2, C.COLOUR_COM, -1, cv2.LINE_AA)
+    if "cop" in overlay and "grf_tip" in overlay:
+        cv2.arrowedLine(img, tuple(px(overlay["cop"]).tolist()),
+                        tuple(px(overlay["grf_tip"]).tolist()), C.COLOUR_GRF,
+                        C.BONE_THICKNESS_PX, cv2.LINE_AA, tipLength=0.15)
+    for p in px(overlay.get("contacts", np.empty((0, 2)))).reshape(-1, 2):
+        cv2.circle(img, tuple(p.tolist()), C.JOINT_RADIUS_PX + 1, C.COLOUR_CONTACT, -1,
+                   cv2.LINE_AA)

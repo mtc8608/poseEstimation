@@ -1,6 +1,6 @@
 ---
 name: custom-plots-plan
-description: "Approved plan (2026-12-01), coded, user check pending: custom plots in named layouts (grid, time or x against y, edited in pop-ups, plots.json), Signals window for picker and table, body angle on the video"
+description: "Approved plan (2026-12-01), coded, user check pending: custom plots in named layouts (grid, time or x against y, edited in pop-ups, plots.json; built-in Squat and Arms), Signals window for picker and table, body angle on the video"
 metadata:
   type: project
 ---
@@ -10,6 +10,8 @@ Status (2026-12-01): all coded and tested under Xvfb with a simulated camera; th
 As built, where it differs from the text below: `yaw_text` and `yaw_lines` are in `lib/modeling/kinematics.py` (`lib/common/drawing.py` cannot import it); `SignalsWindow` also takes `on_opened`; the buttons of the cells are hidden beside a text (no video, other tabs), the toolbar is not; a file's grid over `C.LAYOUT_CELLS_MAX` is left out; `has_original` and its curves are handled by `layouts.versions`; trails also mark the joint of a ticked angle, as before. Yaw found: Rotating_001 median 4.8 original, 30.4 corrected.
 
  Builds on [[plots-window-plan]], whose work is not committed yet. Related: [[live-signals-plan]], [[correction-panel-plan]], [[always-use-main]].
+
+Added on the user's request (2026-12-09): a built-in "Arms" layout for the curl and the pull-down (`layouts.arms()`, 3 x 3: elbow angles, shoulder angles, hand height `wrist.y`; shoulder against elbow, left against right elbow, elbow drift `elbow.z`/`elbow.x`; trunk swing `q_trunk_swing_x/y_deg` corrected only, shoulder shrug `shoulder.y`, tempo `wrist.speed`). Chosen from curl/pull-down studies: a strict curl keeps the shoulder angle and trunk still, a pull-down moves the shoulder with the elbow. `layouts.BUILT_IN` lists the built-in layouts; `plots.json` keeps `seeded`, the built-in names it has had, and `load` adds one it never had once (`Layouts.new_built_in`, saved at start by `_load_layouts`); a deleted or renamed one stays gone, a user layout of that name is kept, a file without `seeded` had only Squat. Tested on synthetic poses, not yet on a real Curl or PullDown take.
 
 Added on the user's request (2026-12-01): a Style button with a pop-up (`interface/components/style_window.py`, `lib/ui/plot_style.py`; every change counts at once, saved in `plots.json` for all layouts), text doubled (titles 22, labels 20, numbers and legend 18 px), margins that grow with the text, and a Legend button next to Edit. Legends start hidden; a `plots.json` without a style has all of its legends hidden when loaded. Titles and labels too long for their place get smaller. The original's lighter shade is towards the background's colour.
 

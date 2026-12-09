@@ -127,17 +127,41 @@ def _velocities(world, t):
     return v
 
 
+def _pelvis(root_bl, t_s):
+    """(..., m, 2): the pelvis's height (camera up, body lengths) minus its median over the
+    frames, and its vertical speed (body lengths per second, 0 on the first frame)."""
+    if root_bl is None:
+        raise ValueError("Pelvis height needs the poses' root (root_bl): this dataset was "
+                         "built before it; build it again")
+    h = -np.asarray(root_bl, np.float64)[..., 1]
+    with np.errstate(all="ignore"):
+        rel = h - np.nanmedian(h, axis=-1, keepdims=True)
+    speed = np.diff(h, axis=-1, prepend=h[..., :1]) / _steps(t_s)
+    return np.stack([rel, speed], axis=-1)
+
+
+def roots(poses) -> np.ndarray:
+    """(n, 3) float32 root position of corrected poses (PoseResult.q) in body lengths, NaN
+    without one."""
+    out = np.full((len(poses), 3), np.nan, np.float32)
+    for i, p in enumerate(poses):
+        if p is not None and getattr(p, "q", None) is not None:
+            out[i] = np.asarray(p.q[:3], float) / C.IK_BODY_M
+    return out
+
+
 def size(groups) -> int:
     """Features per frame of frame_features."""
     per = {"angles": 2 * N_ANGLES, "positions": 3 * N_POINTS, "velocities": 3 * N_POINTS,
-           "dt": 1}
+           "dt": 1, "pelvis": 2}
     return sum(per[g] for g in groups)
 
 
-def frame_features(state_deg, world_m, t_s, groups) -> np.ndarray:
+def frame_features(state_deg, world_m, t_s, groups, root_bl=None) -> np.ndarray:
     """
     (..., m, F) float32 of frames with joint angles (..., m, 32) degrees, points (..., m, 18, 3)
-    metres and times (..., m) s; groups: keys of C.MODEL_INPUTS, in that order.
+    metres and times (..., m) s, root_bl (..., m, 3) (roots; for "pelvis"); groups: keys of
+    C.MODEL_INPUTS, in that order.
     """
     out = []
     for g in C.MODEL_INPUTS:
@@ -153,6 +177,8 @@ def frame_features(state_deg, world_m, t_s, groups) -> np.ndarray:
             out.append(v.reshape(*v.shape[:-2], 3 * N_POINTS))
         elif g == "dt":
             out.append(_steps(t_s)[..., None])
+        elif g == "pelvis":
+            out.append(_pelvis(root_bl, t_s))
     return np.concatenate(out, axis=-1).astype(np.float32)
 
 
@@ -161,11 +187,12 @@ GRAPHS = _graphs()
 
 def node_size(graph: str, groups) -> int:
     """Features per node of graph_features."""
-    per = {"angles": 2 * GRAPHS[graph].slots, "positions": 3, "velocities": 3, "dt": 1}
+    per = {"angles": 2 * GRAPHS[graph].slots, "positions": 3, "velocities": 3, "dt": 1,
+           "pelvis": 2}
     return sum(per[g] for g in groups)
 
 
-def graph_features(graph: str, state_deg, world_m, t_s, groups) -> np.ndarray:
+def graph_features(graph: str, state_deg, world_m, t_s, groups, root_bl=None) -> np.ndarray:
     """
     (..., m, nodes, F) float32 of graph "points" or "bones" (GRAPHS), for frames as in
     frame_features: a point's position (a bone's vector, far point minus near) and its
@@ -191,6 +218,8 @@ def graph_features(graph: str, state_deg, world_m, t_s, groups) -> np.ndarray:
             out += [np.sin(slots), np.cos(slots)]
         elif group == "dt":
             out.append(np.broadcast_to(_steps(t_s)[..., None, None], (*pos.shape[:-1], 1)))
+        elif group == "pelvis":         # the same on every node
+            out.append(np.broadcast_to(_pelvis(root_bl, t_s)[..., None, :], (*pos.shape[:-1], 2)))
     return np.concatenate(out, axis=-1).astype(np.float32)
 
 

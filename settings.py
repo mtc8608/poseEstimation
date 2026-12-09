@@ -19,7 +19,8 @@ The file also holds the signals ticked for the trails and the table of Replay
 "inputs": [...]}}}, checked by the Train tab (lib/learning/net_config.py). And the Predict card
 of the Live tab (live_predict(), save_live_predict()): {"model": name, "tuned": bool,
 "threshold": text, "hold": text, "every": text, "on": bool, "reps_method": key of
-C.REPS_METHODS (the Reps card's)}, checked by those cards. And the Train tab's search boxes
+C.REPS_METHODS (the Reps card's), "reps_periodic": {field of lib.learning.reps.Periodic: text}
+(its boxes)}, checked by those cards. And the Train tab's search boxes
 (train_search(), save_train_search()): {"models": text, "gpu": text, "cpu": text}, checked by
 that tab; an older "parallel" is its starting GPU value.
 
@@ -49,12 +50,18 @@ class Field:
     hi: float = 0
     restart: bool = False    # only read at start-up: applies at next launch
     index: int | None = None # edits this element of a tuple constant
+    shown: bool = True       # in the Settings window and Correction panel; False: set by radios on the tabs
 
     @property
     def key(self) -> str:
         """Name in settings.json."""
         return self.const if self.index is None else f"{self.const}.{self.index}"
 
+
+# The tabs of the parameters of correcting poses (lib.modeling.kinematics.Correction), one per
+# model: also the windows and buttons of Replay's Correction panel.
+KINEMATIC_TAB, PHYSICAL_TAB = "Kinematic model", "Physical model"
+CORRECTION_TABS = (KINEMATIC_TAB, PHYSICAL_TAB)
 
 FIELDS = [
     Field("Paths", "MediaPipe model", "MEDIAPIPE_MODEL", "file", restart=True),
@@ -80,20 +87,35 @@ FIELDS = [
     Field("Thresholds", "Readout smoothing (EMA weight)", "EMA_ALPHA", "float", 0.01, 1, restart=True),
     Field("Thresholds", "Speed smoothing (EMA weight)", "SPEED_EMA_ALPHA", "float", 0.01, 1, restart=True),
 
-    Field("Correction", "Whole take at once (Replay)", "CORRECT_WHOLE_TAKE", "bool"),
-    Field("Correction", "Inertia", "INERTIA_ON", "bool"),
-    Field("Correction", "Limbs: acceleration (°/s², less is steadier)", "INERTIA_SD_LIMBS", "float", 100, 1e6),
-    Field("Correction", "Neck: acceleration (°/s²)", "INERTIA_SD_NECK", "float", 100, 1e6),
-    Field("Correction", "Trunk: acceleration (°/s²)", "INERTIA_SD_TRUNK", "float", 100, 1e6),
-    Field("Correction", "Body turn: acceleration (°/s²)", "INERTIA_SD_ROOT_ROT", "float", 100, 1e6),
-    Field("Correction", "Body position: acceleration (m/s²)", "INERTIA_SD_ROOT_POS", "float", 0.1, 1000),
-    Field("Correction", "Velocity kept (0 to 1)", "INERTIA_VELOCITY_KEEP", "float", 0, 1),
-    Field("Correction", "Image points may be off by (px)", "IK_SD_PX", "float", 0.1, 100),
-    Field("Correction", "Depth may be off by (m)", "IK_SD_DEPTH_M", "float", 0.005, 10),
-    Field("Correction", "Hold parts at rest", "REST_ON", "bool"),
-    Field("Correction", "At rest: image movement below (% of torso)", "REST_MOVE_PERCENT", "float", 0.1, 50),
-    Field("Correction", "Smoothing (Replay)", "SMOOTH_ON", "bool"),
-    Field("Correction", "Smoothing width (s)", "SMOOTH_SD_S", "float", 0.01, 2),
+    Field(KINEMATIC_TAB, "Whole take at once (Replay)", "CORRECT_WHOLE_TAKE", "bool"),
+    Field(KINEMATIC_TAB, "Inertia", "INERTIA_ON", "bool"),
+    Field(KINEMATIC_TAB, "Limbs: acceleration (°/s², less is steadier)", "INERTIA_SD_LIMBS", "float", 100, 1e6),
+    Field(KINEMATIC_TAB, "Neck: acceleration (°/s²)", "INERTIA_SD_NECK", "float", 100, 1e6),
+    Field(KINEMATIC_TAB, "Trunk: acceleration (°/s²)", "INERTIA_SD_TRUNK", "float", 100, 1e6),
+    Field(KINEMATIC_TAB, "Body turn: acceleration (°/s²)", "INERTIA_SD_ROOT_ROT", "float", 100, 1e6),
+    Field(KINEMATIC_TAB, "Body position: acceleration (m/s²)", "INERTIA_SD_ROOT_POS", "float", 0.1, 1000),
+    Field(KINEMATIC_TAB, "Velocity kept (0 to 1)", "INERTIA_VELOCITY_KEEP", "float", 0, 1),
+    Field(KINEMATIC_TAB, "Image points may be off by (px)", "IK_SD_PX", "float", 0.1, 100),
+    Field(KINEMATIC_TAB, "Depth may be off by (m)", "IK_SD_DEPTH_M", "float", 0.005, 10),
+    Field(KINEMATIC_TAB, "Hold parts at rest", "REST_ON", "bool"),
+    Field(KINEMATIC_TAB, "At rest: image movement below (% of torso)", "REST_MOVE_PERCENT", "float", 0.1, 50),
+    Field(KINEMATIC_TAB, "Smoothing (Replay)", "SMOOTH_ON", "bool"),
+    Field(KINEMATIC_TAB, "Smoothing width (s)", "SMOOTH_SD_S", "float", 0.01, 2),
+    Field(PHYSICAL_TAB, "Physical model (masses, gravity, floor)", "PHYSICAL_MODEL", "bool",
+          shown=False),
+    Field(PHYSICAL_TAB, "Physical: mass-weighted inertia", "PHYS_MASS_INERTIA", "bool"),
+    Field(PHYSICAL_TAB, "Physical: judge foot contacts from MediaPipe points", "PHYS_CONTACTS_MEDIAPIPE", "bool"),
+    Field(PHYSICAL_TAB, "Physical: feet on the floor within (m)", "PHYS_CONTACT_SD_M", "float", 0.001, 1),
+    Field(PHYSICAL_TAB, "Physical: force from nowhere within (body weights, Replay)", "PHYS_FORCE_SD_BW", "float", 0.01, 100),
+    Field(PHYSICAL_TAB, "Physical: balance margin kept above (m, Replay)", "PHYS_BALANCE_MARGIN_M", "float", -1, 1),
+    Field(PHYSICAL_TAB, "Physical: balance margin within (m)", "PHYS_BALANCE_SD_M", "float", 0.001, 10),
+
+    Field("Floor", "Foot on the floor: below (m)", "CONTACT_HEIGHT_M", "float", 0.001, 0.5),
+    Field("Floor", "Foot on the floor: lowest foot below (m)", "CONTACT_LOWEST_M", "float", 0.001, 2),
+    Field("Floor", "Foot on the floor: slower than (m/s)", "CONTACT_SPEED_M_S", "float", 0.01, 10),
+    Field("Floor", "Frames to change contact", "CONTACT_HYSTERESIS_FRAMES", "int", 1, 30),
+    Field("Floor", "Floor drawn with opacity (0 to 1)", "FLOOR_ALPHA", "float", 0, 1),
+    Field("Floor", "Ground force arrow (m per body weight)", "GRF_ARROW_M_PER_BW", "float", 0.01, 10),
 
     Field("Fit", "Steps at most, per stage", "FIT_ITERATIONS", "int", 10, 5000),
     Field("Fit", "Starting poses: frames tried on each side", "FIT_START_FRAMES", "int", 0, 15),

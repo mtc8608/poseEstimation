@@ -15,6 +15,7 @@ as the other widgets of the row leave room, and is scaled to fit, up or down.
 
 import time
 import tkinter as tk
+import tkinter.font as tkfont
 from pathlib import Path
 from tkinter import filedialog
 
@@ -31,19 +32,36 @@ class Timeline:
     """
     on_seek(frame) is called by a click or drag, on_step(frames) by the wheel. With
     on_range(first, last) there are handles at the ends of the range; with on_pick(key)
-    a strip of lanes below shows the chunks, and a click on one picks it.
+    a strip of lanes below shows the chunks, and a click on one picks it. groups: the lanes
+    in groups, top down, (tag, lanes) each, thinner, a gap between groups and each tag left
+    of its group; lanes is then ignored. With legend, the texts and colours of set_legend
+    are rows of coloured squares under the lanes.
     """
 
-    def __init__(self, parent, on_seek, on_step, on_range=None, on_pick=None, lanes=1):
+    def __init__(self, parent, on_seek, on_step, on_range=None, on_pick=None, lanes=1,
+                 groups=None, legend=False):
         self.on_seek, self.on_range, self.on_pick = on_seek, on_range, on_pick
         self.length = 0           # frames; 0: nothing is open
         self.index = 0            # frame shown
         self.range = None         # (first, last), or None
         self.chunks = {}          # key -> (first, last, colour[, lane]); lane 0 without
+        self.legend = {}          # text -> colour, with legend
+        self._legend_on = legend
         self._drag = None         # what the mouse holds: "seek", 0 or 1 (an end of the range)
         self._cursor = None       # its canvas item
-        height = C.TIMELINE_HEIGHT_PX + (lanes * C.TIMELINE_CHUNKS_PX if on_pick else 0)
-        self.canvas = tk.Canvas(parent, height=height, highlightthickness=0)
+        self.groups = list(groups) if groups else [("", lanes)]
+        self.lane_px = C.TIMELINE_GROUP_LANE_PX if groups else C.TIMELINE_CHUNKS_PX
+        self.left = C.TIMELINE_TAG_PX if groups else C.TIMELINE_HANDLE_PX
+        self._tops = []           # y of the top of each lane
+        y = C.TIMELINE_HEIGHT_PX
+        for g, (_tag, count) in enumerate(self.groups):
+            y += C.TIMELINE_GROUP_GAP_PX if g else 0
+            for _ in range(count):
+                self._tops.append(y)
+                y += self.lane_px
+        self._bottom = y if on_pick else C.TIMELINE_HEIGHT_PX     # of the lanes
+        self._font = tkfont.nametofont("TkSmallCaptionFont")
+        self.canvas = tk.Canvas(parent, height=self._bottom, highlightthickness=0)
         self.canvas.bind("<Configure>", lambda _e: self.redraw())
         self.canvas.bind("<Button-1>", self._pressed)
         self.canvas.bind("<B1-Motion>", self._dragged)
@@ -71,17 +89,53 @@ class Timeline:
         self.chunks = chunks
         self.redraw()
 
+    def set_legend(self, entries: dict):
+        """text -> colour, shown under the lanes in this order (with legend)."""
+        self.legend = entries
+        self.redraw()
+
+    def _wide(self) -> int:
+        return max(1, self.canvas.winfo_width() - self.left - C.TIMELINE_HANDLE_PX)
+
     def _x(self, frame) -> float:
         """Where a frame is, in pixels."""
-        pad = C.TIMELINE_HANDLE_PX
-        wide = max(1, self.canvas.winfo_width() - 2 * pad)
-        return pad + wide * frame / max(1, self.length - 1)
+        return self.left + self._wide() * frame / max(1, self.length - 1)
 
     def _frame(self, x) -> int:
-        pad = C.TIMELINE_HANDLE_PX
-        wide = max(1, self.canvas.winfo_width() - 2 * pad)
-        at = round((x - pad) / wide * (self.length - 1))
+        at = round((x - self.left) / self._wide() * (self.length - 1))
         return min(max(at, 0), self.length - 1)
+
+    def _lane_at(self, y):
+        """The lane at a height, None in a gap or below the lanes."""
+        return next((k for k, top in enumerate(self._tops) if top <= y < top + self.lane_px),
+                    None)
+
+    def _draw_tags(self):
+        """Each group's tag, left of its lanes."""
+        k = 0
+        for tag, count in self.groups:
+            if tag and count:
+                middle = (self._tops[k] + self._tops[k + count - 1] + self.lane_px) / 2
+                self.canvas.create_text(self.left / 2, middle, text=tag, font=self._font)
+            k += count
+
+    def _draw_legend(self):
+        """The legend's rows under the lanes; the canvas is as high as they need."""
+        canvas, row, side = self.canvas, C.TIMELINE_LEGEND_ROW_PX, C.TIMELINE_LEGEND_SWATCH_PX
+        right = canvas.winfo_width() - C.TIMELINE_HANDLE_PX
+        x, y = self.left, self._bottom
+        for text, colour in self.legend.items():
+            wide = side + 4 + self._font.measure(text) + 12
+            if x + wide > right and x > self.left:
+                x, y = self.left, y + row
+            top = y + (row - side) / 2
+            canvas.create_rectangle(x, top, x + side, top + side, fill=colour)
+            canvas.create_text(x + side + 4, y + row / 2, text=text, anchor="w",
+                               font=self._font)
+            x += wide
+        height = y + row if self.legend else self._bottom
+        if int(canvas.cget("height")) != height:
+            canvas.config(height=height)
 
     def redraw(self):
         canvas, h = self.canvas, C.TIMELINE_HEIGHT_PX
@@ -92,10 +146,14 @@ class Timeline:
                            middle, width=C.TIMELINE_BAR_PX, fill=C.TIMELINE_BAR_COLOUR)
         if not self.length:
             return
+        if self.on_pick:
+            self._draw_tags()
         for first, last, colour, *lane in self.chunks.values():
-            top = h + (lane[0] if lane else 0) * C.TIMELINE_CHUNKS_PX
+            top = self._tops[lane[0] if lane else 0]
             canvas.create_rectangle(self._x(first), top + 1, self._x(last),
-                                    top + C.TIMELINE_CHUNKS_PX - 1, fill=colour)
+                                    top + self.lane_px - 1, fill=colour)
+        if self._legend_on:
+            self._draw_legend()
         if self.range is not None:
             first, last = map(self._x, self.range)
             canvas.create_rectangle(first, middle - C.TIMELINE_BAR_PX, last,
@@ -112,7 +170,7 @@ class Timeline:
         if not self.length:
             return
         if event.y > C.TIMELINE_HEIGHT_PX:
-            at = int((event.y - C.TIMELINE_HEIGHT_PX) // C.TIMELINE_CHUNKS_PX)
+            at = self._lane_at(event.y)
             hits = [key for key, (first, last, _, *lane) in self.chunks.items()
                     if (lane[0] if lane else 0) == at
                     and self._x(first) <= event.x <= self._x(last)]
@@ -147,12 +205,12 @@ class VideoTab:
     "Hooks". worker: the lib.common.worker.Worker that opens videos. With tree, the
     videos are picked in a tree of the recordings folder (interface/components/file_tree.py) on the
     left, instead of with a Load button; with playback, the controls are in a Playback card
-    (interface/components/playback_card.py), with Loop and the speed. lanes: of the timeline's
-    chunks.
+    (interface/components/playback_card.py), with Loop and the speed. lanes, groups and legend:
+    of the timeline's chunks (Timeline).
     """
 
     def __init__(self, parent, worker, on_range=None, on_pick=None, tree=False,
-                 playback=False, lanes=1):
+                 playback=False, lanes=1, groups=None, legend=False):
         self.worker = worker
         self.take = None          # ReplayTake, or None before the first
         self.index = 0            # frame shown
@@ -187,17 +245,17 @@ class VideoTab:
             self._load_button()
         self.transport = []       # the buttons that need a take
         for text, command in (("|<", lambda: self.go(0)), ("<", lambda: self.step(-1)),
-                              ("Play", self.toggle_play), (">", lambda: self.step(1)),
+                              (C.PLAY_ICON, self.toggle_play), (">", lambda: self.step(1)),
                               (">|", lambda: self.go(len(self.take.times) - 1))):
-            button = tk.Button(self.controls, text=text, width=6 if text == "Play" else 3,
-                               command=command)
+            button = tk.Button(self.controls, text=text, width=3, command=command)
             button.pack(side=tk.LEFT)
             self.transport.append(button)
-            if text == "Play":
+            if text == C.PLAY_ICON:
                 self.btn_play = button
         self.time_label = tk.Label(self.controls, width=18, font=("monospace", 10))
         self.time_label.pack(side=tk.RIGHT, padx=pad)
-        self.timeline = Timeline(self.main, self._sought, self.step, on_range, on_pick, lanes)
+        self.timeline = Timeline(self.main, self._sought, self.step, on_range, on_pick, lanes,
+                                 groups, legend)
         if playback:
             self.playback.finish(self.timeline)
         worker.watch(self._worker_changed)
@@ -287,7 +345,7 @@ class VideoTab:
             button.config(state=tk.NORMAL if self.take else tk.DISABLED)
         if self.btn_load is not None:
             self.btn_load.config(state=tk.NORMAL if self.free else tk.DISABLED)
-        self.btn_play.config(text="Pause" if self.playing else "Play")
+        self.btn_play.config(text=C.PAUSE_ICON if self.playing else C.PLAY_ICON)
         if self.btn_start is not None:
             span = self.timeline.range
             for button in (self.btn_start, self.btn_end):

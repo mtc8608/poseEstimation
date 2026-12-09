@@ -245,10 +245,14 @@ VIDEO_MIN_WIDTH_PX = 160
 RESIZE_DELAY_MS = 100      # after the last change of size, the video and 3D view are drawn again
 PLOT_CURSOR_COLOUR = "#000000"
 REPLAY_SPEED = (0.1, 2.0, 0.1)     # of playing: least, most, step
+# The play button of the tabs that play a video shows these: to play, and to pause while it plays.
+PLAY_ICON = "\u25b6"                 # black right-pointing triangle
+PAUSE_ICON = "\u275a\u275a"          # two heavy vertical bars
 REPLAY_SPEED_SLIDER_PX = 250
 REPLAY_TREE_WIDTH_PX = 260         # of the tree of videos at the start
 REPLAY_TREE_MIN_COLUMN_PX = 220    # its rows are scrolled sideways below this width
 REPLAY_FACTS_ROWS = 11     # of the description below the tree; more are scrolled
+TREE_ANNOTATED_MARK = "✓ "    # before the name of a video in the tree that has annotations (check mark)
 # The table of the ticked signals: rows at the start, width, and that of a signal's name.
 SIGNALS_TABLE_ROWS = 10
 SIGNALS_TABLE_COLUMNS = 104
@@ -283,6 +287,14 @@ TIMELINE_HANDLE_PX = 8
 TIMELINE_BAR_COLOUR = "#b0b0b0"
 TIMELINE_RANGE_COLOUR = "#1f77b4"
 TIMELINE_WHEEL_FRAMES = 5     # per step of the wheel
+# Timelines with groups of lanes (Replay: predicted, then annotated), pixels: height of a lane,
+# gap between groups, left margin that holds a group's tag, height of a row of the legend
+# under the lanes and side of its colour squares.
+TIMELINE_GROUP_LANE_PX = 8
+TIMELINE_GROUP_GAP_PX = 4
+TIMELINE_TAG_PX = 14
+TIMELINE_LEGEND_ROW_PX = 16
+TIMELINE_LEGEND_SWATCH_PX = 10
 CUT_LIST_WIDTH_PX = 620       # of the list of chunks (interface/tabs/cut_tab.py)
 # Colours of the chunks on the timeline.
 CUT_COLOURS = {"new": "#ff7f0e", "edited": "#1f77b4", "saved": "#2ca02c"}
@@ -367,7 +379,19 @@ SIGNAL_REGIONS = {"centre": "Head and trunk", "left_arm": "Left arm",
                   "right_arm": "Right arm", "left_leg": "Left leg",
                   "right_leg": "Right leg"}
 SIGNAL_CATEGORIES = {"position": "Position", "speed": "Speed", "angle": "Angle",
-                     "state": "Model joint angle"}
+                     "state": "Model joint angle", "dynamics": "Forces and torques"}
+# The columns of DYNAMICS_COLUMNS that are signals besides the torques: (label, quantity, a
+# key of lib.ui.signals._AXIS_LABELS).
+SIGNAL_DYNAMICS = {
+    "com_height_m": ("centre of mass height", "height"),
+    "margin_m": ("balance margin", "height"),
+    "grf_vertical_bw": ("ground force up", "force"),
+    "grf_horizontal_bw": ("ground force along the floor", "force"),
+    "residual_force_bw": ("force from nowhere", "force"),
+    "residual_moment_nm_kg": ("moment from nowhere", "torque"),
+    "pelvis_height": ("pelvis height", "body_length"),
+    "pelvis_vertical_speed": ("pelvis vertical speed", "body_speed"),
+}
 # The parts of a side that belong to its arm; the others belong to its leg.
 SIGNAL_ARM_PARTS = ("shoulder", "elbow", "forearm", "wrist", "hand")
 # A point between others, for the angles.
@@ -418,12 +442,12 @@ PLOT_LETTER_WIDTH = 0.62
 PLOT_LINE_HEIGHT = 1.35
 PLOT_NUMBER_LETTERS = 5
 PLOT_TEXT_MIN_PX = 6      # a title or label too long for its place gets smaller down to this
-# How the plots look at first (lib/ui/plot_style.py). Text sizes in pixels, line widths in
-# points; the original's line has a lighter shade.
+# How the plots look at first (lib/ui/plot_style.py). Text sizes in pixels, the line width
+# (the same for every curve) in points; the original's line has a lighter shade.
 PLOT_STYLE = {
     "title_px": 22, "label_px": 20, "tick_px": 18, "legend_px": 18,
     "family": "DejaVu Sans", "bold_titles": False, "text_colour": "#000000",
-    "original_width": 2.4, "corrected_width": 1.2,
+    "line_width": 1.2,
     "cursor_colour": "#000000", "dot_px": 5,
     "background": "#ffffff", "frame": True, "grid": True, "grid_strength": 0.3,
     "legend_place": "upper left", "legend_opacity": 0.5, "legend_per_curve": False}
@@ -689,11 +713,141 @@ CORRECTION_SMOOTHER = {"REST_ON": True, "REST_MOVE_PERCENT": 3.0, "SMOOTH_ON": T
 INERTIA_MAX_GAP_S = 0.25       # no expectation across a longer time between frames
 
 # Correcting a whole take at once: steps at most, and the relative gain to stop at.
-SMOOTH_ITERATIONS = 25
+SMOOTH_ITERATIONS = 10
 SMOOTH_TOLERANCE = 1e-4
 SMOOTH_TRIES = 10             # dampings tried per step, until one lowers the cost
 SMOOTH_SD_LIMIT_DEG = 1.0     # joint limits are this soft meanwhile (the fit's too), then exact
 SMOOTH_LIMIT_MARGIN_DEG = 0.5    # a pose this close to a limit is held by it
+# endregion
+
+
+# region Body segment parameters, floor and dynamics (lib/modeling/dynamics.py)
+# The Physical correction model: segment masses and inertia, gravity from a floor fitted
+# per take, foot contact, and the forces and torques of a movement (inverse dynamics).
+# The Kinematic model (kinematics.PoseSolver) does not use any of this.
+PHYSICAL_MODEL = True     # correct poses with the Physical model, else the Kinematic one
+# The radios that set PHYSICAL_MODEL (Live's View card, Replay beside its Correction
+# button; not in Settings): its value -> name shown.
+CORRECTION_MODELS = {False: "Kinematic", True: "Physical"}
+
+# Segment inertial parameters of Dumas, Cheze and Verriest (2007), J Biomech 40(3):543-553,
+# Table 2, with Head & Neck from their corrigendum, J Biomech 40 (2007) 1651-1652
+# (artifacts/papers/body-segment-parameters/). Per sex and segment: length L (mm), mass
+# (% of body mass), centre of mass (X, Y, Z, % of L) and the inertia tensor's factors
+# (rxx, ryy, rzz, rxy, rxz, ryz, % of L), each element being sign * (r * L)² * mass; a
+# negative factor is the paper's "(i)", a negative product. Axes of their segment frames
+# (ISB): X forward, Y up (from the distal joint to the proximal one), Z to the right; the
+# values are of the right side. Origins: Head & Neck and Torso the cervical joint centre
+# (CJC), Pelvis the lumbar one (LJC), the limbs their proximal joint centre.
+BSIP_DUMAS = {
+    "female": {
+        "head":      (253, 6.7, (-1.6, 57.5, 0.1), (29, 23, 30, -4, 1, 0)),
+        "torso":     (429, 30.4, (-1.6, -43.6, -0.6), (29, 27, 29, 22, 5, -5)),
+        "upper_arm": (243, 2.2, (-7.3, -45.4, -2.8), (33, 17, 33, 3, -5, 14)),
+        "forearm":   (247, 1.3, (2.1, -41.1, 1.9), (26, 14, 25, 10, 4, -13)),
+        "hand":      (71, 0.5, (7.7, -76.8, 4.8), (63, 43, 58, 29, 23, -28)),
+        "pelvis":    (107, 14.6, (-0.9, -23.2, 0.2), (91, 100, 79, -34, -1, -1)),
+        "thigh":     (379, 14.6, (-7.7, -37.7, 0.9), (31, 19, 32, 7, -2, -7)),
+        "shank":     (388, 4.5, (-4.9, -40.4, 3.1), (28, 10, 28, 2, 1, 6)),
+        "foot":      (165, 1.0, (27.0, -21.8, 3.9), (17, 36, 35, -10, 6, -4)),
+    },
+    "male": {
+        "head":      (277, 6.7, (-2.0, 53.6, 0.1), (28, 21, 30, -7, -2, 3)),
+        "torso":     (477, 33.3, (-3.6, -42.0, -0.2), (27, 25, 28, 18, 2, -4)),
+        "upper_arm": (271, 2.4, (1.7, -45.2, -2.6), (31, 14, 32, 6, 5, 2)),
+        "forearm":   (283, 1.7, (1.0, -41.7, 1.4), (28, 11, 27, 3, 2, -8)),
+        "hand":      (80, 0.6, (8.2, -83.9, 7.4), (61, 38, 56, 22, 15, -20)),
+        "pelvis":    (94, 14.2, (2.8, -28.0, -0.6), (101, 106, 95, -25, -12, -8)),
+        "thigh":     (432, 12.3, (-4.1, -42.9, 3.3), (29, 15, 30, 7, -2, -7)),
+        "shank":     (433, 4.8, (-4.8, -41.0, 0.7), (28, 10, 28, -4, -2, 5)),
+        "foot":      (183, 1.2, (38.2, -15.1, 2.6), (17, 37, 36, 13, -8, 0)),
+    },
+}
+# Distances of their Table 1 (and the corrigendum) that place their segments on ours, mm:
+# the shoulder joint centres below the CJC (SJC in the Torso frame), and the 2nd toe tip
+# from the ankle joint centre (TTII in the Foot frame, its X and Y). Our head point is the
+# centre of the ears: assumed to be as high above the CJC as the head's centre of mass.
+BSIP_SHOULDER_BELOW_CJC_MM = {"female": 73, "male": 73}
+BSIP_TOE_FROM_AJC_MM = {"female": (174, 54), "male": (219, 9)}
+GRAVITY_M_S2 = 9.81
+
+# Foot contact: a heel or toe tip is on the floor while it is slower than this along the
+# floor (m/s) and lower than this above it (m), or this close to the lowest of the frame's
+# feet points while that one is lower than CONTACT_LOWEST_M (the poses' depth is unsure, so
+# a standing foot may seem to rise and sink by more); it takes this many frames in a row
+# to change. Assumptions, checked on P001's and P003's takes: still feet jitter up to
+# about 0.35 m/s, a swinging foot moves at over 1 m/s.
+CONTACT_HEIGHT_M = 0.04
+CONTACT_LOWEST_M = 0.20
+CONTACT_SPEED_M_S = 0.5
+CONTACT_HYSTERESIS_FRAMES = 2
+# Half the width of a foot, m: the support area is the contact points widened by it.
+FOOT_HALF_WIDTH_M = 0.045
+# Floor fit (dynamics.static_floor): the person is taken to stand still in these seconds
+# from the start of a take (Live: from the click on Fit floor or Capture), the first that
+# holds at least FLOOR_MIN_FRAMES poses; the floor's up is the mean of their ankles-to-
+# shoulders, its height the median of all four heel and toe points. In none: no floor.
+FLOOR_STATIC_WINDOWS_S = ((1.0, 3.0), (0.0, 2.0))
+FLOOR_MIN_FRAMES = 10
+# The floor's file beside a take (lib/recordings/subjects.py).
+FLOOR_SUFFIX = "_floor.json"
+
+# Velocities and accelerations for the dynamics. Replay: central differences of the
+# corrected poses, smoothed first with a Gaussian of this SD, seconds. Live: a quadratic
+# fitted to the last this many frames (a causal Savitzky-Golay estimate).
+DYN_SMOOTH_SD_S = 0.03
+DYN_LIVE_FRAMES = 7
+
+# Physical correction (kinematics.Correction's fields of the same meaning): the inertia
+# weighted by the mass matrix; feet in contact held on the floor, within this (m); the
+# force from nowhere that the pelvis would need, within this (body weights; whole take);
+# the margin of stability kept above this while both feet are down (m), within its SD.
+# Which feet touch the floor is judged from the Kinematic pose of the same frame (solved
+# beside it, untouched by the floor), or with PHYS_CONTACTS_MEDIAPIPE from MediaPipe's own
+# heel and toe points: their speed from their move in the image at the body's depth, their
+# height only against the frame's lowest (its world points are centred on the hips), so
+# the top of a jump may read as a contact.
+# Assumptions; the contact SD measured on P001 and P003 (0.01 m: 2.5x the pixel error).
+PHYS_MASS_INERTIA = True
+PHYS_CONTACTS_MEDIAPIPE = False
+PHYS_CONTACT_SD_M = 0.03
+PHYS_FORCE_SD_BW = 0.5
+PHYS_BALANCE_MARGIN_M = 0.0
+PHYS_BALANCE_SD_M = 0.05
+
+# The values of a frame's dynamics (PoseResult.dynamics), in this order. Positions are the
+# camera's metres; forces in body weights; torques N·m per kg of body mass, about the
+# joint angles of STATE_COLUMNS with their signs; pelvis height in body lengths relative
+# to its median (Live: so far), its speed in body lengths per second.
+DYNAMICS_TORQUES = ["tau_" + name.removeprefix("q_").removesuffix("_deg")
+                    for name in [
+    "q_trunk_swing_x_deg", "q_trunk_swing_y_deg", "q_trunk_twist_deg",
+    "q_neck_swing_x_deg", "q_neck_swing_y_deg", "q_neck_twist_deg",
+    *[f"q_{s}_{j}_deg" for s in ("left", "right") for j in (
+        "shoulder_swing_x", "shoulder_swing_y", "shoulder_twist", "elbow_flexion",
+        "forearm_twist", "wrist_flexion", "wrist_deviation", "hip_swing_x", "hip_swing_y",
+        "hip_twist", "knee_flexion", "ankle_flexion", "ankle_inversion")]]]
+DYNAMICS_COLUMNS = (["com_x_m", "com_y_m", "com_z_m", "com_height_m", "margin_m",
+                     "grf_x_bw", "grf_y_bw", "grf_z_bw", "grf_vertical_bw", "grf_horizontal_bw",
+                     "cop_x_m", "cop_y_m", "cop_z_m",
+                     "contact_left_heel", "contact_left_toe", "contact_right_heel",
+                     "contact_right_toe"]
+                    + DYNAMICS_TORQUES
+                    + ["residual_force_bw", "residual_moment_nm_kg",
+                       "pelvis_height", "pelvis_vertical_speed"])
+
+# Overlay "Floor and forces": the floor drawn from this far in front of the camera to this
+# far behind the person, this far to each side, metres, with this opacity; the ground
+# force arrow this long per body weight, metres; colours (BGR).
+FLOOR_NEAR_M = 0.5
+FLOOR_BEHIND_M = 2.0
+FLOOR_HALF_WIDTH_M = 2.0
+FLOOR_ALPHA = 0.25
+GRF_ARROW_M_PER_BW = 0.5
+COLOUR_FLOOR = (200, 220, 160)
+COLOUR_COM = (0, 255, 255)
+COLOUR_GRF = (0, 200, 255)
+COLOUR_CONTACT = (60, 60, 230)
 # endregion
 
 
@@ -880,7 +1034,9 @@ MODEL_NET_DEFAULTS = {
 # angles of MODEL_POINT_JOINTS / MODEL_BONE_JOINTS (zeros where a node has fewer), the time
 # step on every node.
 MODEL_INPUTS = {"angles": "Angles", "positions": "Positions", "velocities": "Velocities",
-                "dt": "Frame step"}
+                "dt": "Frame step", "pelvis": "Pelvis height"}
+# "pelvis": the pelvis's height (up the camera's -y, in body lengths) minus its median over
+# the frames the network sees, and its vertical speed; datasets from before it lack root_bl.
 MODEL_INPUTS_START = ("angles", "positions", "velocities", "dt")
 # Training (lib/learning/train.py): epochs, windows per batch, Adam's learning rate.
 TRAIN_EPOCHS = 50
@@ -1066,9 +1222,9 @@ PREDICT_HOLD_MAX = 300
 # (the ticks are kept in settings.json): the model's label per level at the frame shown,
 # the annotated segments over it, the body angle.
 REPLAY_OVERLAYS = {"model": "Predicted poses", "annotations": "Annotations",
-                   "orientation": "Orientation"}
+                   "orientation": "Orientation", "floor": "Floor and forces"}
 # The keys of REPLAY_OVERLAYS that Live shows; their ticks are the same as Replay's.
-LIVE_OVERLAYS = ("model", "orientation")
+LIVE_OVERLAYS = ("model", "orientation", "floor")
 # Predictions on Live: a trained model runs on every Nth corrected pose (frames), the label
 # held on the frames between; during a take those frames are all predicted, never dropped.
 PREDICT_EVERY_FRAMES = 1
@@ -1081,7 +1237,7 @@ PREDICTED_SUFFIX = "_predicted.json"
 # endregion
 
 
-# region Reps (counted on Live from the movement model's labels, lib/learning/reps.py)
+# region Reps (counted on Live and Replay, lib/learning/reps.py)
 # The methods of the Reps card, key -> name shown; the one at first start.
 REPS_METHODS = {"phases": "Phases", "peaks": "Angle peaks", "autocorr": "Autocorrelation",
                 "signal": "Signal peaks"}
@@ -1099,18 +1255,45 @@ REPS_EDGE_PROGRESS = 0.1
 # it is back up past the second (fractions from the top).
 REPS_PEAK_DOWN = 0.7
 REPS_PEAK_UP = 0.3
-# Autocorrelation (of the joint angles' first principal component): seconds of joint angles
-# looked at, the shortest and longest period (seconds), the least correlation at that period, how often it is found again (frames), the
-# rate the angles are resampled to (Hz) and the least SD an angle needs to be used (degrees).
-REPS_AUTOCORR_WINDOW_S = 12.0
+# Autocorrelation and Signal peaks, which need no labels (of the joint angles' first principal
+# component): the shortest and longest period (seconds), how often the period is found again
+# (frames), the rate the angles are resampled to (Hz) and the least SD an angle needs to be
+# used (degrees). The period is the first autocorrelation peak at least REPS_PERIOD_FIRST times
+# the highest one (a signal that repeats every P also repeats every 2P).
 REPS_PERIOD_MIN_S = 0.5
 REPS_PERIOD_MAX_S = 4.0
-REPS_AUTOCORR_MIN = 0.4
 REPS_AUTOCORR_EVERY = 5
 REPS_AUTOCORR_HZ = 30
 REPS_ANGLE_MIN_SD_DEG = 2.0
-# Signal peaks (the peaks of that same principal component, after RecoFit; window, periods, least
-# correlation, rate and how often as Autocorrelation): the least gap between two counted peaks
+REPS_PERIOD_FIRST = 0.8
+# Their start and end of a set, the defaults of the Reps card's boxes (kept in settings.json
+# under live_predict, "reps_periodic"): the windows compared (seconds; the one with the highest
+# autocorrelation peak gives the period); the least peak to start a candidate set; the peak
+# below which a set is ending (lower: hysteresis); seconds a candidate must hold before it
+# counts; seconds below the stop value before the set ends. The one row they count in.
+# One window of 8 s: on 12 annotated takes (2026-12-09) it erred by 12 reps of 171 with Signal
+# peaks and 14 with Autocorrelation, against 31 and 50 with 4, 8 and 12 s; a 4 s window sees
+# periods up to 2 s only, and these exercises take 2 to 4 s a rep.
+REPS_WINDOWS_S = (8.0,)
+REPS_START_R = 0.5
+REPS_STOP_R = 0.3
+REPS_CONFIRM_S = 3.0
+REPS_RESET_S = 4.0
+REPS_ROW = "Repetitions"
+# Bounds of those boxes: the most windows, the longest window (seconds), the longest confirm and
+# reset time (seconds).
+REPS_WINDOWS_MAX = 5
+REPS_WINDOW_MAX_S = 60.0
+REPS_SET_TIME_MAX_S = 60.0
+# Replay counts them over the take in a job of the worker; frames between its progress steps.
+REPS_JOB_STEP_FRAMES = 300
+# Replay's table of every method (interface/components/reps_card.py): the width of its Detail
+# column, in characters (the other columns fit their text).
+REPS_TABLE_DETAIL_CHARS = 16
+# Its first row: the reps annotated on the Annotate tab (reps.annotated), the ground truth.
+REPS_ANNOTATED_ROW = "Annotated"
+# Signal peaks (the peaks of that same principal component, after RecoFit; periods, rate and how
+# often as Autocorrelation): the least gap between two counted peaks
 # (periods); the least height of a peak, a fraction of the typical one, which is this
 # percentile of the peaks' heights; the least height of any peak (z-score); how old a peak
 # must be before it counts (seconds).
@@ -1119,7 +1302,7 @@ REPS_SIGNAL_MIN_HEIGHT = 0.5
 REPS_SIGNAL_TYPICAL = 40
 REPS_SIGNAL_MIN_Z = 0.5
 REPS_SIGNAL_FINAL_S = 0.5
-# Angle peaks, Autocorrelation and Signal peaks: seconds another counted movement must last
+# Angle peaks: seconds another counted movement must last
 # before the counts go to it (the model flickers to another movement for moments in a set).
 REPS_SWITCH_S = 2.0
 # endregion

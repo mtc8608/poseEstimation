@@ -9,13 +9,20 @@ whole take on Replay (count), by one of four methods (C.REPS_METHODS):
                      Concentric, counted when the Concentric ends
     PeakCounter      one joint angle per variant, learned from the model's dataset
                      (learn_peaks): a rep goes down past one part of its swing and back up
-    AutocorrCounter  the period of the joint angles over the last seconds (of their first
-                     principal component): a rep of the movement for every period that passes
-    SignalCounter    the peaks of that same first principal component, at least most of a
-                     period apart and not much lower than a typical one: a rep for each
+    AutocorrCounter  without labels: the period of the joint angles (of their first principal
+                     component) over windows of several lengths; a set starts when the
+                     autocorrelation at that period is high enough for long enough and ends
+                     when it has been low for long enough (Periodic); a rep for every period
+                     that passes within a set
+    SignalCounter    within the same sets, the peaks of that first principal component, at
+                     least most of a period apart and not much lower than a typical one: a
+                     rep for each
 
-    principal, signal_period, period
-                the first principal component of a window of angles, and its period
+    principal, periodicity
+                the first principal component of a window of angles; its autocorrelation
+                peak and period
+    Periodic, parse_periodic, periodic_texts
+                when a set starts and ends, and the Reps card's boxes of it
 
     movements   the top-level labels counted: those with both phases (C.REPS_DOWN_PHASE,
                 C.REPS_UP_PHASE) below them; the rows of the Reps card
@@ -23,19 +30,26 @@ whole take on Replay (count), by one of four methods (C.REPS_METHODS):
     learn_peaks the angle and its top and bottom per variant, from the train split
     make        the counter of a method
     count       a counter run over every frame of a whole take (Replay)
+    count_job   both PERIODIC methods over a whole take in one pass, as a job of the worker
+                (Replay)
+    annotated   the reps of a take's annotated segments, the ground truth (Replay)
 
-Which movement a frame is of is always the model's label at level 1, so every method needs
-the model; frames of other labels (Swing, Nothing) or without one count for nothing. The angles
+For Phases and Angle peaks, which movement a frame is of is always the model's label at level
+1, so they need the model; frames of other labels (Swing, Nothing) or without one count for
+nothing. Autocorrelation and Signal peaks (PERIODIC) read no labels and count in one row,
+C.REPS_ROW. The angles
 are the body model's joint angles of the corrected pose (features.ANGLE_NAMES, degrees). Only
 numpy here: no torch, no user interface.
 """
 
+from collections import deque
 from dataclasses import dataclass
 from pathlib import Path
 
 import numpy as np
 
 import constants as C
+from lib.common.values import parse_number
 from lib.learning.features import ANGLE_NAMES
 
 
@@ -232,131 +246,237 @@ def principal(times, angles, hz: float = C.REPS_AUTOCORR_HZ,
     x = np.stack([np.interp(grid, times, angles[:, j]) for j in range(angles.shape[1])], axis=1)
     x = x[:, ~np.isnan(x).any(axis=0)]
     x = x[:, x.std(axis=0) >= min_sd] if x.size else x
-    if not x.size:
+    if not x.size or len(grid) < 3:
         return grid, None
     x = x - x.mean(axis=0)
     x = x @ np.linalg.svd(x, full_matrices=False)[2][0]
-    return grid, (x - x.mean()) / x.std()
+    sd = x.std()
+    return grid, (x - x.mean()) / sd if sd > 0 else None
 
 
-def signal_period(x, hz: float = C.REPS_AUTOCORR_HZ, low: float = C.REPS_PERIOD_MIN_S,
-                  high: float = C.REPS_PERIOD_MAX_S,
-                  least: float = C.REPS_AUTOCORR_MIN) -> float | None:
-    """The period in seconds of x (z-scored, sampled at hz), None if there is none: the first
-    lag between low and high where its autocorrelation peaks at least at least."""
+def periodicity(x, hz: float = C.REPS_AUTOCORR_HZ, low: float = C.REPS_PERIOD_MIN_S,
+                high: float = C.REPS_PERIOD_MAX_S, first: float = C.REPS_PERIOD_FIRST):
+    """
+    (r, period in seconds) of x (sampled at hz): r is the highest local peak of its
+    autocorrelation at lags between low and high, and at most half its length (two periods in
+    view); the period is the lag of the first peak at least first times r. (0.0, None) if
+    there is no peak. Each lag's correlation is the Pearson r of x and x lagged, so a window
+    that is short or does not stay level still gives values between -1 and 1.
+    """
     n = len(x)
-    first, last = max(int(np.ceil(low * hz)), 2), min(int(high * hz), n * 2 // 3)
-    if last <= first:
-        return None
-    r = {lag: float(np.mean(x[:-lag] * x[lag:])) for lag in range(first - 1, last + 2)
-         if lag < n}
-    for lag in range(first, last + 1):
-        if (lag + 1 in r and r[lag] >= least and r[lag] >= r[lag - 1]
-                and r[lag] >= r[lag + 1]):
-            return lag / hz
-    return None
+    lo, hi = max(int(np.ceil(low * hz)), 2), min(int(high * hz), n // 2)
+    if hi <= lo:
+        return 0.0, None
+    x = np.asarray(x, float)
+    lags = np.arange(lo - 1, min(hi + 2, n - 1))
+    # Pearson r of x[:n-L] and x[L:] for every lag L at once, from running sums.
+    c1 = np.concatenate(([0.0], np.cumsum(x)))
+    c2 = np.concatenate(([0.0], np.cumsum(x * x)))
+    cross = np.correlate(x, x, "full")[n - 1 + lags]
+    m = n - lags
+    ma, mb = c1[n - lags] / m, (c1[n] - c1[lags]) / m
+    va = c2[n - lags] / m - ma ** 2
+    vb = (c2[n] - c2[lags]) / m - mb ** 2
+    with np.errstate(invalid="ignore", divide="ignore"):
+        r = (cross / m - ma * mb) / np.sqrt(va * vb)
+    r = np.where((va > 1e-12) & (vb > 1e-12) & np.isfinite(r), r, -1.0)
+    peaks = [i for i in range(1, len(lags) - 1) if r[i] >= r[i - 1] and r[i] >= r[i + 1]]
+    if not peaks:
+        return 0.0, None
+    best = max(r[i] for i in peaks)
+    if best <= 0:
+        return 0.0, None
+    i = next(i for i in peaks if r[i] >= first * best)
+    return float(best), float(lags[i] / hz)
 
 
-def period(times, angles, hz: float = C.REPS_AUTOCORR_HZ, low: float = C.REPS_PERIOD_MIN_S,
-           high: float = C.REPS_PERIOD_MAX_S, least: float = C.REPS_AUTOCORR_MIN,
-           min_sd: float = C.REPS_ANGLE_MIN_SD_DEG) -> float | None:
-    """The period in seconds of angles (n, k) at times (n,), None if there is none: that of
-    their first principal component (principal, signal_period)."""
-    times = np.asarray(times, float)
-    if len(times) < 2 or times[-1] - times[0] < 2 * low:
-        return None
-    _grid, x = principal(times, angles, hz, min_sd)
-    return None if x is None else signal_period(x, hz, low, high, least)
+@dataclass(frozen=True)
+class Periodic:
+    """When Autocorrelation and Signal peaks start and end a set (the Reps card's boxes)."""
+
+    windows_s: tuple = C.REPS_WINDOWS_S
+    start_r: float = C.REPS_START_R
+    stop_r: float = C.REPS_STOP_R
+    confirm_s: float = C.REPS_CONFIRM_S
+    reset_s: float = C.REPS_RESET_S
+
+
+# The Reps card's boxes of Periodic: field -> (label, least, most); windows_s is a list.
+PERIODIC_BOXES = {"windows_s": ("Windows s", 2 * C.REPS_PERIOD_MIN_S, C.REPS_WINDOW_MAX_S),
+                  "start_r": ("Start r", 0.0, 1.0),
+                  "stop_r": ("Stop r", 0.0, 1.0),
+                  "confirm_s": ("Confirm s", 0.0, C.REPS_SET_TIME_MAX_S),
+                  "reset_s": ("Reset s", 0.0, C.REPS_SET_TIME_MAX_S)}
+
+
+def periodic_texts(settings: Periodic = Periodic()) -> dict:
+    """{field: text of its box} of settings, as the Reps card shows and stores them."""
+    return {"windows_s": ", ".join(f"{w:g}" for w in settings.windows_s),
+            **{key: f"{getattr(settings, key):g}" for key in PERIODIC_BOXES if key != "windows_s"}}
+
+
+def parse_periodic(texts: dict) -> tuple:
+    """(Periodic, "", "") of the Reps card's texts (a missing one: its default), else (None,
+    the field that is wrong, why)."""
+    default, values = periodic_texts(), {}
+    for key, (_label, lo, hi) in PERIODIC_BOXES.items():
+        raw = str(texts.get(key, default[key]))
+        try:
+            if key == "windows_s":
+                parts = [p for p in raw.replace(",", " ").split() if p]
+                if not 1 <= len(parts) <= C.REPS_WINDOWS_MAX:
+                    raise ValueError(f"must be 1 to {C.REPS_WINDOWS_MAX} numbers")
+                values[key] = tuple(sorted({parse_number(p, lo, hi) for p in parts}))
+            else:
+                values[key] = parse_number(raw, lo, hi)
+        except ValueError as err:
+            return None, key, str(err)
+    if values["stop_r"] > values["start_r"]:
+        return None, "stop_r", "must not be above Start r"
+    return Periodic(**values), "", ""
+
+
+IDLE, CANDIDATE, COUNTING = "Idle", "Candidate", "Counting"
 
 
 class AutocorrCounter(Counter):
     """
-    The period of the joint angles over the last window_s seconds, found again every every
-    frames; each time a period has passed, a rep of the last counted movement seen. The angles
-    of every frame with a pose are kept, whatever its label: the model often calls the pause
-    between two reps Nothing. It starts over when another counted movement has lasted
-    C.REPS_SWITCH_S (shorter ones are flicker of the model), or when none has been seen for
-    window_s. The first time a period is found after starting over, the whole periods the kept
-    angles already span are counted at once: those reps happened before there was a period.
+    Repetitions of whatever the body repeats, without labels: the period of the joint angles'
+    first principal component, found again every every frames over each window of
+    settings.windows_s seconds; the window whose autocorrelation peak r is highest gives the
+    period. A set starts as a candidate once r reaches start_r, and counts once r has stayed
+    at least stop_r for confirm_s; then the whole periods since its onset (the start of the
+    window that found it, not before the last set ended) are counted at once, as Levy and
+    Wolf (2015) count the repetitions of their first block. While a set counts, every frame
+    adds its time over the period (RepNet's integration), as long as r stays at least stop_r.
+    Once r has stayed below stop_r for reset_s, or there was no pose for that long, the set
+    ends. All reps are counted in one row, C.REPS_ROW; the labels are not used.
     """
 
-    def __init__(self, nodes, window_s: float = C.REPS_AUTOCORR_WINDOW_S,
+    def __init__(self, nodes=(), settings: Periodic = Periodic(),
                  every: int = C.REPS_AUTOCORR_EVERY):
         super().__init__(nodes)
-        self.window_s, self.every = window_s, every
-        self.movement = None
-        self.seen_t = None        # time the movement was last seen
-        self._restart()
-
-    def _restart(self):
-        self.times, self.angles = [], []
-        self.period = None
-        self.passed = 0.0         # periods passed since the last rep
-        self.credited = False     # the reps before the first period were counted
+        self.counts = {C.REPS_ROW: 0}
+        self.settings, self.every = settings, every
+        self.times, self.angles = deque(), deque()
         self.frames = 0
-        self.last_t = None
+        self.r, self.period, self.window = 0.0, None, None
+        self.state = IDLE
+        self.ended_t = -np.inf    # when the last set ended
+        self.onset = self.since = self.low_since = None
+        self.passed = 0.0         # periods passed since the last rep
+        self.last_t = self.pose_t = None
+        self._grid = self._x = None     # the longest window's signal, for SignalCounter
 
-    def _keep(self, path, state, t, valid) -> bool:
-        """Settle the movement, start over where needed, keep the frame's angles; whether it
-        was kept (a frame with a pose while a movement is counted for)."""
-        seen = self._movement(path)
-        movement = self._settle(seen, t)
-        if movement != self.movement:
-            self.movement = movement
-            self._restart()
-        if movement is not None and seen == movement:
-            self.seen_t = t
-        elif movement is not None and t - self.seen_t > self.window_s:
-            self.movement = self.settled = None
-            self._restart()
-        if self.movement is None or not valid:
+    @property
+    def status(self) -> str:
+        """The state, r, period and window, for the Reps card."""
+        period = f"{self.period:.2f} s" if self.period is not None else "-"
+        window = f"{self.window:g} s" if self.window is not None else "-"
+        return f"{self.state}   r {self.r:.2f}   period {period}   window {window}"
+
+    def _keep(self, state, t, valid) -> bool:
+        """Keep a frame's angles if it has a pose; whether it did."""
+        if valid:
+            self.pose_t = t
+            self.times.append(t)
+            self.angles.append(np.asarray(state, float))
+            longest = max(self.settings.windows_s)
+            while self.times[-1] - self.times[0] > longest:
+                self.times.popleft()
+                self.angles.popleft()
+        elif self.pose_t is not None and t - self.pose_t >= self.settings.reset_s:
+            self.times.clear()
+            self.angles.clear()
+            self.r, self.period, self.window = 0.0, None, None
+            self.pose_t = None
+            if self.state != IDLE:
+                self._end(t)
+        return bool(valid)
+
+    def _measure(self):
+        """r, period and window of the kept angles, the best of the windows."""
+        self.r, self.period, self.window = 0.0, None, None
+        self._grid = self._x = None
+        times = np.asarray(self.times)
+        if len(times) < 2 or times[-1] - times[0] < 2 * C.REPS_PERIOD_MIN_S:
+            return
+        angles = np.stack(self.angles)
+        for window in sorted(self.settings.windows_s):
+            keep = times >= times[-1] - window
+            grid, x = principal(times[keep], angles[keep])
+            if x is None:
+                continue
+            self._grid, self._x = grid, x
+            r, period = periodicity(x)
+            if period is not None and r > self.r:
+                self.r, self.period, self.window = r, period, window
+
+    def _end(self, t):
+        self.state, self.ended_t = IDLE, t
+        self.onset = self.since = self.low_since = None
+        self.passed = 0.0
+
+    def _update(self, t) -> bool:
+        """Move the state on at t; whether a set has just been confirmed."""
+        s = self.settings
+        if self.state == IDLE:
+            if self.period is not None and self.r >= s.start_r:
+                self.state, self.since = CANDIDATE, t
+                self.onset = max(t - self.window, self.ended_t)
             return False
-        self.times.append(t)
-        self.angles.append(np.asarray(state, float))
-        while self.times[-1] - self.times[0] > self.window_s:
-            self.times.pop(0)
-            self.angles.pop(0)
-        return True
+        if self.r < s.stop_r or self.period is None:
+            if self.state == CANDIDATE:
+                self._end(self.ended_t)       # a false start: the last set's end stays
+                return False
+            if self.low_since is None:
+                self.low_since = t
+            elif t - self.low_since >= s.reset_s:
+                self._end(t)
+            return False
+        self.low_since = None
+        if self.state == CANDIDATE and t - self.since >= s.confirm_s:
+            self.state = COUNTING
+            return True
+        return False
 
     def step(self, path, state, t, valid):
-        if not self._keep(path, state, t, valid):
-            return
-        if self.frames % self.every == 0:
-            self.period = period(self.times, np.stack(self.angles))
-        self.frames += 1
-        if self.period is not None and self.last_t is not None:
+        if self._keep(state, t, valid):
+            if self.frames % self.every == 0:
+                self._measure()
+            self.frames += 1
+        confirmed = self._update(t)
+        if confirmed:
+            whole = (t - self.onset) / self.period
+            self.counts[C.REPS_ROW] += int(whole)
+            self.passed = whole - int(whole)
+        elif (self.state == COUNTING and self.low_since is None and self.last_t is not None):
             self.passed += (t - self.last_t) / self.period
             while self.passed >= 1:
-                self.counts[self.movement] += 1
+                self.counts[C.REPS_ROW] += 1
                 self.passed -= 1
-        if self.period is not None and not self.credited:
-            self.credited = True
-            self.counts[self.movement] += int((self.times[-1] - self.times[0]) / self.period)
         self.last_t = t
 
 
 class SignalCounter(AutocorrCounter):
     """
-    The peaks of the joint angles' first principal component over the last window_s seconds,
-    as RecoFit counts (Morris et al. 2014): kept as AutocorrCounter keeps them and found again
-    as often, with its period; a rep for each peak at least gap periods after the last one
-    counted, once it is final_s old (it can no longer grow). The peaks are the local maxima
-    above least_z, the highest first, none closer than gap periods to a higher one, and none
-    lower than height times the typical-th percentile of their heights (the half reps between).
-    The side of the signal taken is the one it passes beyond 1 SD more often: with a pause at
-    one end of a rep (standing between squats), the other end. The reps already in the window
-    when the first period is found are counted then, as their peaks are.
+    The peaks of the joint angles' first principal component, as RecoFit counts (Morris et al.
+    2014), within the sets AutocorrCounter finds: the signal of the longest window, found again
+    as often, at the period of the best window; a rep for each peak since the set's onset and
+    at least gap periods after the last one counted, once it is final_s old (it can no longer
+    grow). The peaks are the local maxima above least_z, the highest first, none closer than
+    gap periods to a higher one, and none lower than height times the typical-th percentile of
+    their heights (the half reps between). The side of the signal taken is the one it passes
+    beyond 1 SD more often: with a pause at one end of a rep (standing between squats), the
+    other end. The reps already in the window when the set is confirmed are counted then.
     """
 
-    def __init__(self, nodes, gap: float = C.REPS_SIGNAL_MIN_GAP,
+    def __init__(self, nodes=(), settings: Periodic = Periodic(), gap: float = C.REPS_SIGNAL_MIN_GAP,
                  height: float = C.REPS_SIGNAL_MIN_HEIGHT, least_z: float = C.REPS_SIGNAL_MIN_Z,
                  final_s: float = C.REPS_SIGNAL_FINAL_S, typical: float = C.REPS_SIGNAL_TYPICAL):
+        super().__init__(nodes, settings)
         self.gap, self.height, self.least_z = gap, height, least_z
         self.final_s, self.typical = final_s, typical
-        super().__init__(nodes)
-
-    def _restart(self):
-        super()._restart()
         self.last_peak = -np.inf      # time of the last peak counted
 
     def peaks(self, grid, x) -> list[float]:
@@ -376,41 +496,82 @@ class SignalCounter(AutocorrCounter):
                 if x[k] >= low and grid[k] < grid[-1] - self.final_s]
 
     def step(self, path, state, t, valid):
-        if not self._keep(path, state, t, valid):
-            return
-        if self.frames % self.every == 0:
-            self.period = None
-            times = np.asarray(self.times)
-            if times[-1] - times[0] >= 2 * C.REPS_PERIOD_MIN_S:
-                grid, x = principal(times, np.stack(self.angles))
-                self.period = None if x is None else signal_period(x)
-                if self.period is not None:
-                    for when in self.peaks(grid, x):
-                        if when > self.last_peak + self.gap * self.period:
-                            self.counts[self.movement] += 1
-                            self.last_peak = when
-        self.frames += 1
+        measured = False
+        if self._keep(state, t, valid):
+            measured = self.frames % self.every == 0
+            if measured:
+                self._measure()
+            self.frames += 1
+        self._update(t)
+        if (measured and self.state == COUNTING and self.low_since is None
+                and self._x is not None):
+            for when in self.peaks(self._grid, self._x):
+                if when >= self.onset and when > self.last_peak + self.gap * self.period:
+                    self.counts[C.REPS_ROW] += 1
+                    self.last_peak = when
+        self.last_t = t
 
 
-def make(method: str, nodes, peaks) -> Counter:
+PERIODIC = ("autocorr", "signal")     # the methods that count without labels
+
+
+def make(method: str, nodes, peaks, settings: Periodic = Periodic()) -> Counter:
     """The counter of method (key of C.REPS_METHODS) over nodes; peaks: learn_peaks' answer,
-    or the text of why it failed."""
+    or the text of why it failed; settings: the start and end of a set of the PERIODIC ones."""
     if method == "peaks":
         if isinstance(peaks, str):
             return Counter(nodes, peaks)
         return PeakCounter(nodes, peaks)
     if method == "autocorr":
-        return AutocorrCounter(nodes)
+        return AutocorrCounter(nodes, settings)
     if method == "signal":
-        return SignalCounter(nodes)
+        return SignalCounter(nodes, settings)
     return PhaseCounter(nodes)
 
 
-def count(method: str, nodes, peaks, paths, state, times, valid) -> Counter:
+def count(method: str, nodes, peaks, paths, state, times, valid,
+          settings: Periodic = Periodic()) -> Counter:
     """The counter of method (as make) after every frame of a take: paths its held label paths
-    (None: none), state its angles (n, ANGLE_NAMES), times in seconds, valid whether it has a
-    pose."""
-    counter = make(method, nodes, peaks)
+    (None: none; the PERIODIC methods do not read them), state its angles (n, ANGLE_NAMES),
+    times in seconds, valid whether it has a pose."""
+    counter = make(method, nodes, peaks, settings)
+    if paths is None:
+        paths = [None] * len(times)
     for path, angles, t, ok in zip(paths, state, times, valid):
         counter.step(path, angles, float(t), bool(ok))
     return counter
+
+
+def annotated(segments) -> dict[str, int]:
+    """The reps of a take's annotated segments (lib.recordings.annotations.Segment), per
+    top-level label, by the rule of PhaseCounter without its least length: in the order the
+    phase segments start, a Concentric counts when an Eccentric of the same movement came just
+    before it. The ground truth of Replay's table."""
+    counts = {}
+    movement, down = None, False
+    phases = [s for s in segments
+              if len(s.labels) > 1 and s.labels[-1] in (C.REPS_DOWN_PHASE, C.REPS_UP_PHASE)]
+    for segment in sorted(phases, key=lambda s: (s.first, s.last)):
+        if segment.labels[0] != movement:
+            movement, down = segment.labels[0], False
+        if segment.labels[-1] == C.REPS_DOWN_PHASE:
+            down = True
+        elif down:
+            counts[movement] = counts.get(movement, 0) + 1
+            down = False
+    return counts
+
+
+def count_job(state, times, valid, settings: Periodic = Periodic()):
+    """Generator of (fraction done, text) that returns {method: ({row: reps}, problem)} of
+    every PERIODIC method over a whole take (as count, without labels), in one pass: Replay's
+    job of the worker."""
+    counters = {method: make(method, (), {}, settings) for method in PERIODIC}
+    n = len(times)
+    for i, (angles, t, ok) in enumerate(zip(state, times, valid)):
+        for counter in counters.values():
+            counter.step(None, angles, float(t), bool(ok))
+        if i % C.REPS_JOB_STEP_FRAMES == 0:
+            yield i / max(n, 1), f"frame {i} / {n}"
+    return {method: (dict(counter.counts), counter.problem)
+            for method, counter in counters.items()}

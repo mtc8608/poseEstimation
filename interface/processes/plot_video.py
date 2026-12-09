@@ -24,7 +24,7 @@ from matplotlib.colors import to_rgb
 
 import constants as C
 from interface.processes.plot_process import SignalFigure, cursor_at
-from lib.common.drawing import draw_poses, put_label
+from lib.common.drawing import draw_floor, draw_poses, put_label
 from lib.modeling import kinematics
 from lib.recordings import video
 from lib.ui.body_scene import BodyScene
@@ -72,7 +72,9 @@ def _draw_cursors(picture, marks, times, t, style):
 def _camera(take, i, size, show):
     """Frame i of the camera's video as on Replay, whole, in a picture of a size."""
     image = take.reader.frame(i).copy()
-    draw_poses(image, take.results[i], take.corrected[i], *show)
+    if len(show) > 2 and show[2] and take.corrected[i] is not None:
+        draw_floor(image, take.corrected[i].overlay)
+    draw_poses(image, take.results[i], take.corrected[i], *show[:2])
     (width, height), scale = size, min(size[0] / take.w, size[1] / take.h)
     w, h = round(take.w * scale), round(take.h * scale)
     picture = np.full((height, width, 3), C.PLOT_VIDEO_BAR_COLOUR, np.uint8)

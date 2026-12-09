@@ -6,7 +6,7 @@ What can be plotted over time, and its values:
     Signal   one thing that can be plotted
     SIGNALS  all of them, by id
     axis_label  the text of an axis with some of them
-    History  the poses of the frames so far, original and corrected
+    History  the poses of the frames so far, original and corrected, with their forces
     Track    one version's poses over a stretch of frames
     margin_s how long before a curve's start the smoothing of a speed must begin
     curve    the values of a signal over a track
@@ -65,6 +65,12 @@ def _all_signals() -> dict[str, Signal]:
         name = column.removeprefix("q_").removesuffix("_deg")
         out.append(Signal(column, name.replace("_", " "), _region(name),
                           "state", "state", False))
+    for column in C.DYNAMICS_TORQUES:
+        name = column.removeprefix("tau_")
+        out.append(Signal(column, f"{name} torque".replace("_", " "), _region(name),
+                          "dynamics", "torque", False))
+    for column, (label, quantity) in C.SIGNAL_DYNAMICS.items():
+        out.append(Signal(column, label, "centre", "dynamics", quantity, False))
     return {s.id: s for s in out}
 
 
@@ -78,12 +84,24 @@ _AXIS_LABELS = {
     "speed": (("speed (m/s)", "m/s"), ("speed (px/s)", "px/s")),
     "angle": (("angle (°)", "°"), ("angle (°, 2D)", "°")),
     "state": (("model joint angle (°)", "°"),) * 2,
+    "torque": (("torque (N·m/kg)", "N·m/kg"),) * 2,
+    "force": (("force (body weights)", "BW"),) * 2,
+    "height": (("height (m)", "m"),) * 2,
+    "body_length": (("pelvis height (body lengths)", "BL"),) * 2,
+    "body_speed": (("pelvis speed (body lengths/s)", "BL/s"),) * 2,
 }
 
 
-def axis_label(ids, unit: str) -> str:
-    """The text of an axis with these signals: their quantity, or the units of several."""
-    labels = [_AXIS_LABELS[SIGNALS[key].quantity][unit != "m"] for key in ids]
+# Forces and torques with the person's mass (History.mass_kg), instead of per kg.
+_ABSOLUTE_LABELS = {"torque": ("torque (N·m)", "N·m"), "force": ("force (N)", "N")}
+
+
+def axis_label(ids, unit: str, absolute: bool = False) -> str:
+    """The text of an axis with these signals: their quantity, or the units of several.
+    absolute: forces and torques with the person's mass."""
+    labels = [_ABSOLUTE_LABELS[SIGNALS[key].quantity]
+              if absolute and SIGNALS[key].quantity in _ABSOLUTE_LABELS
+              else _AXIS_LABELS[SIGNALS[key].quantity][unit != "m"] for key in ids]
     texts = list(dict.fromkeys(text for text, _ in labels))
     if len(texts) == 1:
         return texts[0]
@@ -98,17 +116,21 @@ class Track(NamedTuple):
     pos: np.ndarray      # (N, 18, 3) PoseResult.pos, NaN without a pose
     score: np.ndarray    # (N, 18), 0 without a pose
     state: np.ndarray    # (N, 32) PoseResult.state, NaN without one
+    dynamics: np.ndarray  # (N, len(C.DYNAMICS_COLUMNS)) PoseResult.dynamics, NaN without
+    mass_kg: float | None = None    # forces and torques with this mass, None: per kg
 
 
 class History:
     """
     The poses of the frames so far, in arrays that grow as needed, so that a curve of
-    many frames is made without a loop over them.
+    many frames is made without a loop over them. mass_kg: the person's, to show forces
+    in N and torques in N·m; None: per kg (body weights, N·m/kg).
     """
 
     VERSIONS = ("original", "corrected")
 
-    def __init__(self):
+    def __init__(self, mass_kg: float | None = None):
+        self.mass_kg = mass_kg
         self._start, self._end = 0, 0      # the frames kept are between these
         self._allocate(256)
 
@@ -122,6 +144,7 @@ class History:
             data[v, "pos"] = np.full((size, points, 3), np.nan, np.float32)
             data[v, "score"] = np.zeros((size, points), np.float32)
             data[v, "state"] = np.full((size, states), np.nan, np.float32)
+            data[v, "dynamics"] = np.full((size, len(C.DYNAMICS_COLUMNS)), np.nan, np.float32)
         if old is not None:
             for key, values in data.items():
                 values[:count] = old[key][kept]
@@ -146,6 +169,8 @@ class History:
                 self._data[version, "score"][k] = res.score
                 if res.state is not None:
                     self._data[version, "state"][k] = res.state
+                if getattr(res, "dynamics", None) is not None:
+                    self._data[version, "dynamics"][k] = res.dynamics
 
     def drop_before(self, t: float):
         self._start += int(np.searchsorted(self.t, t))
@@ -155,7 +180,8 @@ class History:
         first = self._start + int(np.searchsorted(self.t, since))
         part = slice(first, self._end)
         return Track(self._data["t"][part], *(self._data[version, key][part]
-                                              for key in ("pos", "score", "state")))
+                                              for key in ("pos", "score", "state",
+                                                          "dynamics")), self.mass_kg)
 
 
 # ----------------------------------------------------------------------------
@@ -213,6 +239,13 @@ def curve(signal_id: str, track: Track, unit: str) -> np.ndarray:
     signal = SIGNALS[signal_id]
     if signal.category == "state":
         return track.state[:, C.STATE_COLUMNS.index(signal_id) - 7].astype(float)
+    if signal.category == "dynamics":
+        values = track.dynamics[:, C.DYNAMICS_COLUMNS.index(signal_id)].astype(float)
+        if track.mass_kg is not None and signal.quantity == "force":
+            values *= track.mass_kg * C.GRAVITY_M_S2       # body weights to N
+        elif track.mass_kg is not None and signal.quantity == "torque":
+            values *= track.mass_kg                         # per kg to N·m
+        return values
     dims = 3 if unit == "m" else 2      # a 2D model has no z
     name = signal_id.rpartition(".")[0]
     if signal.category == "position":

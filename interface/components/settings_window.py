@@ -33,7 +33,8 @@ class SettingsWindow(Popup):
         self.notebook = ttk.Notebook(self.win)
         self.notebook.pack(side=tk.TOP, fill=tk.BOTH, expand=True, padx=PAD, pady=PAD)
         for field in settings.FIELDS:
-            self._add_row(field)
+            if field.shown:
+                self._add_row(field)
 
         tk.Label(self.win, text="* applies at next launch", anchor="w") \
             .pack(side=tk.TOP, fill=tk.X, padx=PAD)
@@ -122,8 +123,10 @@ class SettingsWindow(Popup):
         """Check every field; store them all, or mark the bad ones and stay open."""
         self._clear_errors()
         values, errors, text = check_form(
-            settings.FIELDS, settings.parse,
+            [f for f in settings.FIELDS if f.shown], settings.parse,
             {key: var.get() for key, var in self.vars.items()}, self.entries)
+        # Those set on the tabs keep their value.
+        values.update({f.key: settings.current()[f.key] for f in settings.FIELDS if not f.shown})
         if errors:
             self.error.config(text=text)
             self.notebook.select(next(self.tabs[f.tab] for f in settings.FIELDS

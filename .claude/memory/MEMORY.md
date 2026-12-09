@@ -11,7 +11,7 @@
 - [Plots window plan](plots-window-plan.md): one plots window for Live and Replay, file description, Playback and View cards; coded, user check pending
 - [Movement model plan](movement-model-plan.md): approved plan for 1 s annotated windows, a causal TCN/GCN, a Train tab and predictions on Replay; coded, torch parts untested
 - [Idea ledger](idea-ledger.md): adopted, parked and rejected ideas; movement datasets of 1 s windows and the causal TCN model adopted 2026-12-05
-- [Custom plots plan](custom-plots-plan.md): approved plan for plot layouts edited in pop-ups, a Signals window and the body angle on the video; coded, user check pending
+- [Custom plots plan](custom-plots-plan.md): approved plan for plot layouts edited in pop-ups, a Signals window and the body angle on the video; built-in Squat and Arms (curl, pull-down) layouts; coded, user check pending
 - [Explain in full sentences](explain-in-full-sentences.md): explanations in full sentences, and say what a thing is and why, not only how
 - [Network config plan](network-config-plan.md): approved plan for one Train tab per network kind with its own settings; coded, user check pending
 - [Rep counting plan](rep-counting-plan.md): approved plan for counting reps on Live and Replay by phases, learned angle peaks, autocorrelation or signal peaks (added 2026-12-08), in a Reps card; coded, webcam check pending

@@ -561,6 +561,14 @@ class Correction:
     rest_move: float          # image movement at rest, percent of the torso's length
     smooth: bool
     smooth_s: float           # SD of the weights, seconds
+    # The Physical model (lib/modeling/dynamics.py); the Kinematic one ignores these.
+    physical: bool            # correct with the Physical model
+    mass_inertia: bool        # inertia weighted by the mass matrix
+    contacts_mediapipe: bool  # contacts judged from MediaPipe's points, else the Kinematic pose
+    contact_sd: float         # feet in contact held on the floor, metres
+    force_sd: float           # force from nowhere, body weights (whole take)
+    balance_margin: float     # margin of stability kept above, metres (whole take)
+    balance_sd: float
 
     # Field -> constant, in the order of the Settings fields.
     CONSTANTS = {"whole": "CORRECT_WHOLE_TAKE", "inertia": "INERTIA_ON",
@@ -569,7 +577,11 @@ class Correction:
                  "root_pos": "INERTIA_SD_ROOT_POS", "keep": "INERTIA_VELOCITY_KEEP",
                  "sd_px": "IK_SD_PX", "sd_depth": "IK_SD_DEPTH_M", "rest": "REST_ON",
                  "rest_move": "REST_MOVE_PERCENT", "smooth": "SMOOTH_ON",
-                 "smooth_s": "SMOOTH_SD_S"}
+                 "smooth_s": "SMOOTH_SD_S", "physical": "PHYSICAL_MODEL",
+                 "mass_inertia": "PHYS_MASS_INERTIA",
+                 "contacts_mediapipe": "PHYS_CONTACTS_MEDIAPIPE", "contact_sd": "PHYS_CONTACT_SD_M",
+                 "force_sd": "PHYS_FORCE_SD_BW", "balance_margin": "PHYS_BALANCE_MARGIN_M",
+                 "balance_sd": "PHYS_BALANCE_SD_M"}
 
     @classmethod
     def defaults(cls) -> "Correction":
@@ -1017,13 +1029,40 @@ class _Run:
 
     def cost(self, qs):
         v = self._velocities(qs)
-        total = float((self._accelerations(v) ** 2).sum()
+        total = float(self._acceleration_cost(qs, v)
                       + ((v / self.rest_sd)[self.held] ** 2).sum())
         for q, frame in zip(qs, self.frames):
             p = self.body.points(q)
             total += _data_cost(p, frame, self.camera, self.correction.sd_px,
                                 self.correction.sd_depth) + _limit_cost(self.body, q)
-        return total
+        return total + self.extra_cost(qs)
+
+    def _acceleration_cost(self, qs, v):
+        """The accelerations' share of the cost; qs for a subclass that weighs them by pose."""
+        del qs
+        return (self._accelerations(v) ** 2).sum()
+
+    def _acceleration_system(self, qs, v, bands, g):
+        """Add the accelerations' share to the bands and J'r; qs as for _acceleration_cost."""
+        del qs
+        nv = self.body.nv
+        for k, acc in enumerate(self._accelerations(v)):
+            before, after = self.dt[k], self.dt[k + 1]
+            scale = 1 / ((before + after) / 2) / self.sd
+            c = np.array([1 / before, -1 / before - 1 / after, 1 / after])[:, None] * scale
+            for i in range(3):
+                g[k + i] += c[i] * acc
+                for j in range(i + 1):
+                    bands[k + i, i - j][np.diag_indices(nv)] += c[i] * c[j]
+
+    def extra_cost(self, qs) -> float:
+        """Terms a subclass adds (lib/modeling/dynamics.py); none here."""
+        del qs
+        return 0.0
+
+    def extra_system(self, qs, bands, g):
+        """Their share of the bands and J'r, added before the joint limits; none here."""
+        del qs, bands, g
 
     def system(self, qs):
         """Generator, one step per frame; returns the bands of J'J (n, 3, nv, nv) and J'r."""
@@ -1045,14 +1084,8 @@ class _Run:
             bands[k, 0] += on
             bands[k + 1, 0] += on
             bands[k + 1, 1] -= on
-        for k, acc in enumerate(self._accelerations(v)):
-            before, after = self.dt[k], self.dt[k + 1]
-            scale = 1 / ((before + after) / 2) / self.sd
-            c = np.array([1 / before, -1 / before - 1 / after, 1 / after])[:, None] * scale
-            for i in range(3):
-                g[k + i] += c[i] * acc
-                for j in range(i + 1):
-                    bands[k + i, i - j][np.diag_indices(nv)] += c[i] * c[j]
+        self._acceleration_system(qs, v, bands, g)
+        self.extra_system(qs, bands, g)
         # A pose on a limit must not be pushed through it, so that limit counts too.
         for i, q in enumerate(qs):
             r, j = _limit_rows(self.body, q, g[i])
@@ -1110,12 +1143,13 @@ def _smooth(body: Body, qs, times, sd: float):
     return out
 
 
-def correct_take(solver: PoseSolver, results, times):
+def correct_take(solver: PoseSolver, results, times, make_run=None):
     """
     Generator of (fraction done, text) that returns the corrected pose of every frame of
     a take (None without one), as solver.correction says. It starts from the poses that
     PoseSolver.solve gives; with whole it then fits the frames together, so that those
-    after a frame count as well.
+    after a frame count as well. make_run(solver, frames, times, poses): the problem of a
+    run of frames, a _Run by default (lib/modeling/dynamics.py has its own).
     """
     body, n = solver.body, len(results)
     frames = [solver.observed(res) for res in results]
@@ -1139,9 +1173,14 @@ def correct_take(solver: PoseSolver, results, times):
                 runs.append((at, i))
             at = i if i < n and qs[i] is not None else None
     correction = solver.correction
-    together = correction.whole and (correction.inertia or correction.rest)
+    together = correction.whole and (correction.inertia or correction.rest
+                                     or make_run is not None)
     for number, (first, end) in enumerate(runs if together else ()):
-        run = _Run(solver, frames[first:end], np.asarray(times[first:end]))
+        if make_run is None:
+            run = _Run(solver, frames[first:end], np.asarray(times[first:end]))
+        else:
+            run = make_run(solver, frames[first:end], np.asarray(times[first:end]),
+                           qs[first:end])
         x, damping = qs[first:end], 1e-3
         cost = run.cost(x)
         for step in range(C.SMOOTH_ITERATIONS):
@@ -1315,13 +1354,16 @@ def vary_movement(body: Body, qs, times, seed: int, variation: Variation):
 
 
 def retarget(model: dict, corrected, w: int, h: int, hfov_deg: float, times=None,
-             noise_seed=None, variation: Variation | None = None, with_times=False):
+             noise_seed=None, variation: Variation | None = None, with_times=False,
+             keep=None):
     """
     The corrected poses of a take (PoseResults with q, configurations, or None) on the body
     of another kinematic_model block: the same joint angles and root, other lengths. Both are
     posed at C.IK_BODY_M, so the root of q fits any body. No solving: forward kinematics only.
     With noise_seed, the movement is varied first (vary_movement, at the frames' times).
     with_times: (poses, shown), shown as vary_movement's (times itself without noise).
+    keep(body, configurations, times): the Physical model's last step, which holds the feet
+    on the floor (dynamics.keeper); None: none, the Kinematic model.
     """
     solver = PoseSolver(model, w, h, hfov_deg)
     start = time.perf_counter()
@@ -1332,6 +1374,8 @@ def retarget(model: dict, corrected, w: int, h: int, hfov_deg: float, times=None
     else:
         shown = np.where([q is None for q in qs], np.nan, np.asarray(
             times if times is not None else np.arange(len(qs)), float))
+    if keep is not None and times is not None:
+        qs = keep(solver.body, qs, times)
     poses = [None if q is None else solver.result(q, start) for q in qs]
     return (poses, shown) if with_times else poses
 

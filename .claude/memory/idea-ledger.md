@@ -8,7 +8,7 @@ metadata:
 # Adopted
 
 - **Movement datasets of 1 s windows from virtual subjects (2026-12-05)**
-  Context: takes now carry annotated segments (Annotate tab); the Dataset tab labelled whole takes by their note. Literature read in `artifacts/papers/` and `artifacts/papers/new/`.
+  Context: takes now carry annotated segments (Annotate tab); the Dataset tab labelled whole takes by their note. Literature read in `artifacts/papers/` (now by theme: `action-segmentation/`, `action-recognition/`, `rep-counting/`, `datasets-and-form-assessment/`).
   Verdict:
   - Samples are 1 s windows; each next window starts a random 0.5-1 s later (overlap at most 0.5 s).
   - Virtual subjects only: a new body (`draw_subject`) with movement noise for every sample, never the person's own model.
